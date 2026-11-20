@@ -1159,7 +1159,65 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
                 "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True,
                           **(command_knobs() if drive == "command" else {})},
             }}
+    inbound = internet_client_persona(pit, serves)
+    if inbound:
+        out[INTERNET_CLIENT_PERSONA] = inbound
     return out
+
+
+#: The persona that plays the internet's CLIENTS, run on an internet-sink host.
+INTERNET_CLIENT_PERSONA = "cast-internet-client"
+
+
+def internet_client_persona(pit: dict, serves: dict) -> Optional[dict]:
+    """Inbound north-south traffic: external peers that OPENED conversations to local services.
+
+    The sink stands in for the internet as a responder only, so a cast reproduced outbound
+    traffic and dropped inbound entirely -- measured on `tier-test` (2026-11-20), where an
+    internet client browses the DMZ web server every few seconds and the cast had nothing that
+    could start a flow from outside. This persona is that initiator: one emit per (local role,
+    port) external entities were seen dialling, paced at the observed total rate (it runs on ONE
+    sink host, `cli.py` assigns it), `drive: command` when every protocol has a real tool.
+    """
+    from aximprint.synth.services import app_token, edge_tokens
+
+    pit_row = (pit.get("ir_pit") or [{}])[0]
+    span = float((pit_row.get("observed_to") or 0) - (pit_row.get("observed_from") or 0))
+    if span <= 0:
+        return None
+    ents = {e["entity_key"]: e for e in pit.get("ir_entity") or []}
+    flows: Counter = Counter()
+    for ed in pit.get("ir_edge") or []:
+        src, dst = ents.get(ed.get("src_key")), ents.get(ed.get("dst_key"))
+        if not src or not dst or src.get("locality") == "local":
+            continue
+        if dst.get("locality") != "local" or not dst.get("role"):
+            continue
+        tokens = edge_tokens(ed.get("proto"))
+        for spec in json.loads(dst.get("listen_ports") or "[]"):
+            port, _, transport = spec.partition("/")
+            pn = int(port)
+            if serves.get(pn) != dst["role"]:
+                continue
+            tok = app_token(pn, transport or "tcp")
+            wanted = set(_IR_PROTO_ALIASES.get(_PORT_PROTO.get(pn, ""), ())) | {tok}
+            if tok and wanted & tokens:
+                flows[(dst["role"], pn, transport or "tcp")] += int(ed.get("flows") or 0)
+    if not flows:
+        return None
+    emits = []
+    for (role, pn, transport), n in sorted(flows.items()):
+        cadence, volume = pace_for(n / span)
+        emits.append({"proto": _PORT_PROTO.get(pn, transport), "ports": [pn], "peer_role": role,
+                      "transport": transport, "direction": "NS", "optional": True,
+                      "cadence": cadence, "volume": volume})
+    drive = "command" if all(e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted"
+    return {"persona": {
+        "id": INTERNET_CLIENT_PERSONA, "os_family": "linux", "drive": drive, "emits": emits,
+        "requires": [],
+        "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True,
+                  **(command_knobs() if drive == "command" else {})},
+    }}
 
 
 def node_instances(node: dict) -> list[str]:

@@ -933,8 +933,14 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             return False
         if aview is not None and aview.host_fields(entity["entity_key"]):
             return False
+        addrs = json.loads(entity.get("addresses") or "[]")
+        # A router leg named by its MAC (IR `1.7`): an address whose own frames carry a MAC some
+        # routed flow arrived from. Catches the legs `.1` does not -- a transit link's second
+        # router, a gateway on another host number.
+        if len(addrs) == 1 and addrs[0] in mac_router_legs:
+            return True
         gw_ip = str(ipaddress.ip_network(seg, strict=False).network_address + 1)
-        return json.loads(entity.get("addresses") or "[]") == [gw_ip]
+        return addrs == [gw_ip]
 
     # The sink's own numbers, from THIS PIT (they were CorpAPCN's -- "85%", "7 of 132 hosts,
     # max 53" -- printed into every cast's caveat and provenance whatever it was cast from).
@@ -947,6 +953,9 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
         ext_fanout[_src] += 1
     ext_over = [n for n in ext_fanout.values() if n > sum(SINK_BUCKETS)]
 
+    from aximprint.synth.routers import router_leg_addresses
+
+    mac_router_legs = router_leg_addresses(pit.get("ir_route") or [], pit.get("ir_l2") or [])
     gateway_legs = sorted(e["entity_key"] for e in placed if _is_gateway_leg(e))
     if gateway_legs:
         placed = [e for e in placed if e["entity_key"] not in gateway_legs]
@@ -1284,6 +1293,7 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
 
 
     segments, pruned_segments, unmeasured_segments = [], [], []
+    seg_name_of: dict[str, str] = {}      # observed CIDR -> emitted segment name (router tree)
     asserted_segment_names: list[str] = []
     for seg in all_segments:
         if seg["cidr"] not in live_cidrs:
@@ -1319,6 +1329,7 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             if pit_row.get("vantage"):
                 seg_entry["vantage"] = pit_row["vantage"]
         segments.append(seg_entry)
+        seg_name_of[seg["cidr"]] = name_value
         if name_record is not None:
             aview.mark("override", seg["cidr"], "name")
             # `name` has no provenance row on a segment nobody asserted, and gains one only here.
@@ -2128,7 +2139,20 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # only when there is a segment for it to be on — a router with an empty `nets:` is not a
     # degraded twin, it is an invalid document, and emitting one would turn "this filter left
     # nothing" into a schema error at deploy time instead of a caveat here.
-    if segments:
+    # TIERED ROUTERS, when the routed-topology evidence (IR `1.7`: TTL hops and router MACs)
+    # shows more than one router between the twin's segments -- `synth/routers.py` rebuilds the
+    # tree. Otherwise the single synthetic `gw` below, exactly as before (a Zeek source carries
+    # no TTL, and a one-router network needs no tree).
+    tree = None
+    if segments and pit.get("ir_route"):
+        from aximprint.synth.routers import build_router_tree
+
+        tree = build_router_tree(pit["ir_route"],
+                                 [c for c in seg_name_of if c != SINK_CIDR])
+    if segments and tree is not None:
+        _emit_router_tree(tree, pit, nodes, segments, seg_name_of, conduits_ref=None,
+                          prov=prov, caveats=caveats, cidr_of=_cidr, pit_row=pit_row)
+    elif segments:
         gw_idx = len(nodes)
         # EVERY segment, INCLUDING the internet sink's — and that contradicts
         # `docs/JOURNAL_corpapcn_fidelity.md` GAP-C17, which specified "a segment the gw does
@@ -2673,6 +2697,88 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
                            "population": population_block,
                            "fields": dict(sorted(provenance.items()))},
             "caveats": caveats}
+
+
+def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, prov, caveats,
+                      cidr_of, pit_row) -> None:
+    """Emit the rebuilt routers (and the transit segments between them) in place of `gw`.
+
+    Naming is by size, not by guess: the router with the most legs is `gw` (the name every
+    downstream reader already expects for "the" router), the rest `gw-2`, `gw-3`, ... in order of
+    legs then tree id. A segment no routed flow placed in the tree hangs off `gw`; the internet
+    sink hangs off the router the near external peers were seen behind (`routers.EXT`), else `gw`.
+    Observed transit links keep the /24 their router legs' addresses fall in; links nobody
+    captured get /29s from `routers.INVENTED_TRANSIT_SPACE`.
+    """
+    from aximprint.synth.routers import (EXT, invented_transit_cidrs, transit_cidr)
+    from aximprint.windowing.segments import segment_name
+
+    routers = tree.routers
+    order = sorted(routers, key=lambda r: (-len(routers[r]), r[0], int(r[1:])))
+    names = {r: (GATEWAY_NAME if i == 0 else f"{GATEWAY_NAME}-{i + 1}")
+             for i, r in enumerate(order)}
+    live = [sg["cidr"] for sg in segments]
+    _obs, transit_macs = _route_transits(pit["ir_route"])
+    leg_name: dict[str, str] = {c: n for c, n in seg_name_of.items()}
+    invented = [v for v in tree.invented_transits()]
+    new_cidrs = invented_transit_cidrs(len(invented), live + [SINK_CIDR])
+    for vid, cidr in zip(invented, new_cidrs):
+        name = f"transit-{vid[1:]}"
+        segments.append({"name": name, "cidr": cidr, "zone_type": ZONE_TYPE,
+                         "source": "unconfirmed"})
+        prov(f"twin_config.segments[{len(segments) - 1}].cidr", COMPILER_CLASS,
+             "synth/routers.py INVENTED_TRANSIT_SPACE",
+             reason="synthetic: a router-to-router link the hop counts imply and no capture "
+                    "crossed; its address is invented")
+        leg_name[vid] = name
+    for vid in sorted(v for v in tree.kind if v.startswith("X:")):
+        cidr = transit_cidr(vid, transit_macs.get(vid, ()), pit.get("ir_l2") or [])
+        if cidr and cidr in seg_name_of:
+            leg_name[vid] = seg_name_of[cidr]
+            continue
+        if not cidr or any(ipaddress.ip_network(cidr).overlaps(ipaddress.ip_network(c))
+                           for c in live + [SINK_CIDR]):
+            cidr = invented_transit_cidrs(1, [sg["cidr"] for sg in segments] + [SINK_CIDR])[0]
+        name = segment_name(cidr)
+        segments.append({"name": name, "cidr": cidr_of(cidr), "zone_type": ZONE_TYPE,
+                         "source": "discovered",
+                         **({"vantage": pit_row["vantage"]} if pit_row.get("vantage") else {})})
+        prov(f"twin_config.segments[{len(segments) - 1}].cidr", "observed",
+             "ir_route transit + ir_l2",
+             reason="a router-to-router link captured mid-path: both sides of its flows arrived "
+                    "routed, and its two router MACs bind to addresses in this /24")
+        leg_name[vid] = name
+    sink_router = next((r for r in order if EXT in routers[r]), order[0])
+    placed = {leg_name[v] for r in order for v in routers[r] if v in leg_name}
+    for i, r in enumerate(order):
+        legs = [leg_name[v] for v in routers[r] if v in leg_name]
+        if i == 0:
+            legs += [sg["name"] for sg in segments
+                     if sg["name"] not in placed and sg["cidr"] != SINK_CIDR]
+        if r == sink_router and any(sg["cidr"] == SINK_CIDR for sg in segments):
+            legs.append(SINK_SEGMENT_NAME)
+        idx = len(nodes)
+        nodes.append({"name": names[r], "role": "gw", "kind": "router",
+                      "image": DEFAULT_NODE["image"],
+                      "nets": [{"segment": n} for n in dict.fromkeys(legs)],
+                      "source": "discovered",
+                      **({"vantage": pit_row["vantage"]} if pit_row.get("vantage") else {})})
+        prov(f"twin_config.nodes[{idx}]", "observed", "ir_route (TTL hops) + router MACs",
+             reason="a router of the tree the TTL hop counts and router-leg MACs force "
+                    "(synth/routers.py)")
+    caveats.append(
+        f"{len(order)} routers rebuilt from TTL hop counts and router-leg MACs "
+        f"({', '.join(names[r] for r in order)}); {len(invented)} transit link(s) between them "
+        f"were never captured and carry invented /29s. "
+        + (f"{len(tree.mismatches)} observed distance(s) the tree does not reproduce: "
+           f"{tree.mismatches[:5]}." if tree.mismatches else
+           "Every observed router distance is reproduced."))
+
+
+def _route_transits(routes) -> tuple:
+    from aximprint.synth.routers import _observations
+
+    return _observations(routes, set())
 
 
 def to_yaml(doc: dict) -> str:

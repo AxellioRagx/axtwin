@@ -794,6 +794,10 @@ def _prune_unused_sink(out: dict, personas: dict, used: set) -> None:
     tc = out["twin_config"]["twin_config"]
     dialled = {e.get("peer_role") for pid in used if pid in personas
                for e in personas[pid]["persona"].get("emits", [])}
+    # A sink group that RUNS an assigned persona (the internet's clients) is used too.
+    hosting = {a.get("node") for a in (out.get("traffic_profile") or {})
+               .get("traffic-profile", {}).get("assignments", []) if a.get("node")}
+    dialled |= {n.get("role") for n in tc.get("nodes", []) if n.get("name") in hosting}
     nodes = tc.get("nodes", [])
     drop = {i for i, n in enumerate(nodes)
             if str(n.get("role", "")).startswith(SINK_ROLE + "-") and n["role"] not in dialled}
@@ -986,6 +990,17 @@ def cmd_cast(args) -> int:
         personas = {pid: doc for pid, doc in personas.items()
                     if pid in used or not pid.endswith(suffixes)}
 
+        # The internet's clients (`personas.internet_client_persona`) run on ONE sink host --
+        # the smallest group, `internet-sink-1`, when the compiler emitted it.
+        from aximprint.synth.personas import INTERNET_CLIENT_PERSONA, SINK_ROLE
+
+        if INTERNET_CLIENT_PERSONA in personas:
+            host = next((n["name"] for n in nodes_all
+                         if n.get("role") == f"{SINK_ROLE}-1"), None)
+            if host:
+                prof["assignments"].append({"node": host, "persona": INTERNET_CLIENT_PERSONA,
+                                            "schedule": "24x7"})
+                used.add(INTERNET_CLIENT_PERSONA)
         _install_client_tools(nodes_all, prof["assignments"], personas)
         _prune_unused_sink(out, personas, used)
 

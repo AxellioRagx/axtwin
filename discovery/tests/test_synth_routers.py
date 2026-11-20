@@ -1,0 +1,118 @@
+"""The router tree a cast rebuilds from TTL hops and router MACs (`synth/routers.py`, IR `1.7`).
+
+Fixture: `catalog/twins/tier-test`'s shape -- edge (inet, dmz, t-edge), core (t-edge, t-a, t-b,
+srv), dist-a (t-a, users-a), dist-b (t-b, users-b, lab-b) -- with each flow captured where that
+twin's tap plan captures it (srv, lab-b, dmz, t-edge).
+"""
+from aximprint.synth.routers import (
+    EXT, build_router_tree, invented_transit_cidrs, router_leg_addresses, transit_cidr,
+)
+
+UA, UB, SRV, LAB, DMZ, INET = ("10.74.31.0/24", "10.74.41.0/24", "10.74.20.0/24",
+                               "10.74.42.0/24", "10.74.10.0/24", "100.66.0.0/24")
+HOSTS = {UA, UB, SRV, LAB, DMZ}
+
+
+def r(s, d, hs, hd, ms, md, f=100):
+    return dict(src_segment=s, dst_segment=d, src_hops=hs, dst_hops=hd, src_mac=ms, dst_mac=md,
+                flows=f)
+
+
+ROUTES = [r(UA, SRV, 2, 0, "core-srv", "h1"), r(UB, SRV, 2, 0, "core-srv", "h1"),
+          r(UA, LAB, 3, 0, "distb-lab", "h2"), r(UB, LAB, 1, 0, "distb-lab", "h2"),
+          r(UA, INET, 2, 1, "core-te", "edge-te"), r(UB, INET, 2, 1, "core-te", "edge-te"),
+          r(INET, DMZ, 1, 0, "edge-dmz", "h3"),
+          r(SRV, "65.182.224.0/24", 0, 14, "h1", "core-srv", 5)]   # the real internet, via WAN
+
+
+def _by_segments(tree):
+    return sorted(sorted(v for v in legs if not v.startswith("T")) for legs in
+                  tree.routers.values())
+
+
+def test_the_tiered_tree_is_rebuilt_router_for_router():
+    tree = build_router_tree(ROUTES, HOSTS)
+    assert len(tree.routers) == 4
+    assert _by_segments(tree) == sorted([
+        [UA],                                     # dist-a (+ its invented link to core)
+        [SRV, "X:core-te|edge-te"],              # core: srv, the captured t-edge
+        [UB, LAB],                                # dist-b
+        [DMZ, EXT, "X:core-te|edge-te"],         # edge: dmz, the emulated internet, t-edge
+    ])
+    assert len(tree.invented_transits()) == 2     # core-dist-a and core-dist-b, never captured
+    assert tree.mismatches == []
+
+
+def test_two_lans_equally_far_from_the_servers_are_not_merged_without_evidence():
+    """Minimal sharing: users-a and users-b are both two routers from srv; only the lab
+    distances (3 vs 1) separate their routers, and without them they still share only core."""
+    tree = build_router_tree([x for x in ROUTES if x["dst_segment"] != LAB], HOSTS)
+    gw_of = {seg: r for r, legs in tree.routers.items() for seg in legs}
+    assert gw_of[UA] != gw_of[UB]
+
+
+def test_a_one_router_network_keeps_the_single_gateway():
+    one = [r(UA, SRV, 1, 0, "gw-srv", "h1"), r(UB, SRV, 1, 0, "gw-srv", "h1")]
+    assert build_router_tree(one, HOSTS) is None
+    assert build_router_tree([], HOSTS) is None
+
+
+def test_the_far_internet_does_not_become_a_chain_of_routers():
+    tree = build_router_tree(ROUTES, HOSTS)
+    assert all(not v.startswith("65.") for legs in tree.routers.values() for v in legs)
+
+
+def test_router_legs_are_the_addresses_whose_own_mac_a_routed_side_arrived_with():
+    l2 = [{"address": "10.74.20.1", "mac": "core-srv", "flows": 9},
+          {"address": "10.74.20.12", "mac": "h1", "flows": 9}]
+    assert router_leg_addresses(ROUTES, l2) == {"10.74.20.1"}
+
+
+def test_an_observed_transit_takes_the_slash24_its_router_legs_bind_to():
+    l2 = [{"address": "10.74.0.1", "mac": "edge-te", "flows": 3},
+          {"address": "10.74.0.2", "mac": "core-te", "flows": 4}]
+    assert transit_cidr("X:core-te|edge-te", ("core-te", "edge-te"), l2) == "10.74.0.0/24"
+
+
+def test_invented_transits_avoid_live_space():
+    got = invented_transit_cidrs(3, ["10.254.0.0/28"])
+    assert got == ["10.254.0.16/29", "10.254.0.24/29", "10.254.0.32/29"]
+
+
+def test_the_compiler_emits_the_tree_in_place_of_the_single_gateway():
+    from aximprint.synth.compiler import _emit_router_tree, SINK_CIDR, SINK_SEGMENT_NAME
+
+    tree = build_router_tree(ROUTES, HOSTS)
+    names = {UA: "seg-ua", UB: "seg-ub", SRV: "seg-srv", LAB: "seg-lab", DMZ: "seg-dmz"}
+    segments = [{"name": n, "cidr": c} for c, n in names.items()]
+    segments.append({"name": SINK_SEGMENT_NAME, "cidr": SINK_CIDR})
+    nodes, caveats, provs = [], [], []
+    pit = {"ir_route": ROUTES, "ir_l2": [{"address": "10.74.0.1", "mac": "edge-te", "flows": 3}]}
+    _emit_router_tree(tree, pit, nodes, segments, dict(names), conduits_ref=None,
+                      prov=lambda *a, **k: provs.append(a[0]), caveats=caveats,
+                      cidr_of=lambda c: c, pit_row={})
+    legs = {n["name"]: {x["segment"] for x in n["nets"]} for n in nodes}
+    assert set(legs) == {"gw", "gw-2", "gw-3", "gw-4"}
+    assert legs["gw"] >= {"seg-srv", "seg-10-74-0-0"}            # the core, most legs
+    edge = next(n for n, s in legs.items() if "seg-dmz" in s)
+    assert SINK_SEGMENT_NAME in legs[edge]                         # the sink sits behind edge
+    assert {s["name"] for s in segments} >= {"seg-10-74-0-0", "transit-1", "transit-2"}
+    assert "Every observed router distance is reproduced" in caveats[-1]
+
+
+def test_inbound_internet_clients_become_a_sink_side_persona():
+    from aximprint.synth.personas import INTERNET_CLIENT_PERSONA, synthesize_personas
+
+    pit = {"ir_pit": [{"observed_from": 0.0, "observed_to": 3600.0}],
+           "ir_entity": [
+               {"entity_key": "address:100.66.0.20", "locality": "external", "role": None,
+                "listen_ports": "[]", "dial_ports": '["443/tcp"]'},
+               {"entity_key": "address:10.74.10.10", "locality": "local", "role": "web-tier",
+                "segment": DMZ, "listen_ports": '["443/tcp","80/tcp"]', "dial_ports": "[]"}],
+           "ir_edge": [{"src_key": "address:100.66.0.20", "dst_key": "address:10.74.10.10",
+                        "proto": "tls", "flows": 720}],
+           "ir_traffic_profile": []}
+    doc = synthesize_personas(pit)[INTERNET_CLIENT_PERSONA]["persona"]
+    assert doc["drive"] == "command"
+    assert [(e["proto"], e["peer_role"], e["direction"], e["cadence"]) for e in doc["emits"]] \
+        == [("https", "web-tier", "NS", "cyclic:10s")]
