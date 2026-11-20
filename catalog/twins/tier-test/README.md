@@ -64,3 +64,26 @@ transits in 10.254.0.0/16). `discovery/scripts/compare_cast_to_twin.py`:
 
 The internet (`inet`, 3 hosts) is cast as the synthetic sink (3 hosts); the transit links carry
 different addresses (observed as a /24, or invented /29s) by design.
+
+## Live round trip (both twins on one sensor, 2026-11-20)
+
+`tier-cast-r75` deployed beside `tier-test` (`tier-cast-r75-6d35b3c1`, 211 ops ok, taps on the same
+four vantage segments), one hour of both imprinted together and compared with
+`discovery/scripts/compare_imprints.py <ir> <ir> --map 10.74.10=10.75.0,10.74.20=10.75.1,10.74.31=10.75.2,10.74.41=10.75.3,10.74.42=10.75.4`.
+
+- **03:00–04:00 UTC** (`~/.axrange/tier-rt/live`): hosts, roles and router hops all equal, all 12
+  client flows (EW and NS) B/A = 1.00. The cast's SERVERS over-sent: NTP 7x the original, and
+  DNS/HTTP/ICMP from the lab web server the original never sent. Cause: 2-flows-an-hour OS
+  background (timesyncd, the host's resolver) cast as persona emits clamped UP to one fire per
+  600 s, on top of the cast OS's own. Fixed (`f1d41bd`, `personas.below_persona_floor`): such a
+  conversation gets no emit, a group with nothing else gets no persona, and the `internet-sink-2`
+  group that existed only to answer it is gone. Re-cast, traffic re-applied 04:08 UTC (the two
+  `internet-sink-2` VMs remain deployed, idle -- no incremental node removal).
+- **05:00–06:00 UTC** (`~/.axrange/tier-rt/live2`), converged:
+
+| axis | original | cast |
+|---|---|---|
+| hosts (role, listen) on 5 segments | dmz 1 web / srv dns, web, file / users 3+3 / lab 1 web | identical |
+| router hops, 7 measured pairs | EXT-dmz 1, EXT-users 3, srv-users 2, users-a-lab 3, users-b-lab 1 | identical |
+| 12 client flows per host per hour | DNS 5679 / 2877, HTTPS 720, HTTP 720 ×3, NS HTTPS 480, HTTP 360, NS DNS 240, SMB 240 / 120, ICMP 240 | all B/A 0.997–1.003 |
+| server background | NTP 1–2/h, file-server apt 8/h | NTP 1–2/h (cast OS's own) |
