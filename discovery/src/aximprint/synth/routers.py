@@ -38,6 +38,10 @@ from typing import Iterable, Optional
 #: An external peer this many routers or fewer from a captured segment is part of the routed site
 #: (it hangs off one of its routers); farther is the internet beyond a WAN uplink.
 MAX_SITE_HOPS = 3
+#: A segment pair needs at least this many flows, and this share of all routed flows, before its
+#: distance constrains the tree (`_observations`' support floor).
+MIN_PAIR_FLOWS = 20
+MIN_PAIR_SHARE = 0.002
 #: The pseudo-segment every near external peer is folded into; where it lands is where the sink goes.
 EXT = "EXT"
 #: Address space for transit links the evidence implies but never captured. Fixed content (like
@@ -162,8 +166,16 @@ def _observations(routes: Iterable[dict], segments: set[str]):
             note(a, key, 2 * hs, w)
             note(b, key, 2 * hd, w)
         note(a, b, 2 * (hs + hd), w)
+    # SUPPORT FLOOR. A pair carried by a handful of flows does not constrain the tree: every
+    # twin router has its own WAN uplink, so a host's background internet traffic (a resolver,
+    # apt, NTP) leaves through whatever router it sits behind -- measured on `tier-test`
+    # (2026-11-20): lab-web's 7 flows to 1.1.1.1 read as an external peer 2 routers from the lab
+    # and pulled the lab's router onto the edge, against ~2,000-flow pairs saying otherwise.
+    total = sum(sum(c.values()) for c in dist.values())
+    floor = max(MIN_PAIR_FLOWS, MIN_PAIR_SHARE * total)
+    kept = {k: c for k, c in dist.items() if sum(c.values()) >= floor}
     # One distance per pair: the one most flows agree on (a stray mis-read TTL must not split it).
-    return ({k: c.most_common(1)[0][0] for k, c in dist.items()}, transits)
+    return ({k: c.most_common(1)[0][0] for k, c in kept.items()}, transits)
 
 
 # --------------------------------------------------------------------------------------------

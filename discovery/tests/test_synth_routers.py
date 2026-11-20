@@ -161,3 +161,12 @@ def test_a_role_on_several_segments_is_qualified_per_segment():
         == ["web-tier-10-74-10", "web-tier-10-74-20"]
     assert [e["role"] for e in view["ir_entity"]] == ["web-tier-10-74-20", "web-tier-10-74-10"]
     assert pit["ir_entity"][0]["role"] == "web-tier"          # the IR itself is untouched
+
+
+def test_a_hosts_background_internet_traffic_does_not_move_its_router():
+    """Every twin router has its own WAN, so the lab's resolver reaching 1.1.1.1 through its
+    own router reads as an external peer 2 routers away; 7 flows must not out-vote thousands."""
+    noisy = ROUTES + [r(LAB, "1.1.1.0/24", 0, 2, "h2", "distb-lab", f=7)]
+    tree = build_router_tree(noisy, HOSTS)
+    assert tree.mismatches == []
+    assert _by_segments(tree) == _by_segments(build_router_tree(ROUTES, HOSTS))
