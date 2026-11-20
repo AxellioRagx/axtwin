@@ -83,7 +83,9 @@ _LIBVIRT_TO_PROXMOX: dict[str, dict[str, tuple[str, ...]]] = {
                           "render_install"),
         # render_vrrp: the VyOS high-availability vrrp sets (design D5, 2026-11-21), guest-side like render_routing
         "fabric_render": ("render_routing", "render_vrrp"),
-        "rest": ("ROUTER_NAT_SCRIPT", "WINDOWS_OSREADY_MARKER", "_render_userdata", "_render_windows_userdata"),
+        # router_routes_script: the tiered-routing guest installer, pure like ROUTER_NAT_SCRIPT
+        "rest": ("ROUTER_NAT_SCRIPT", "WINDOWS_OSREADY_MARKER", "_render_userdata", "_render_windows_userdata",
+                 "router_routes_script"),
         "ssh": ("SshBackend", "_tc_mirror_cmd", "apply_vyos_sets", "gretap_add_cmd", "gretap_heal_cmd",
                 "gretap_offload_cmd", "gretap_qdisc_cmd", "gretap_show_cmd", "gretap_up_cmd", "mirror_path_mtu_cmd",
                 "run_ssh_guest"),

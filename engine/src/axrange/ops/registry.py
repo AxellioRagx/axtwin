@@ -492,7 +492,10 @@ _OPS: list[OpDefinition] = [
         # which is what a capture window gets labelled with (§6).
         outputs={"configured": "bool", "wan_ip": "ip:str", "wan_gw": "ip:str",
                  "wan_iface": "str", "lan_ifaces": "list",
-                 "egress_phase": "egress-phase:str"},
+                 "egress_phase": "egress-phase:str",
+                 # Debian only, and only when the planner derived routes for a
+                 # multi-router twin (`planner/routes.py`): how many were installed.
+                 "routes": "int"},
         after=("host-ready[$host]",),
         cleanup_strategy=CleanupStrategy.REDO,
         # INFRA, not CONFIG: routed to the REST/QGA backend (Model-C check-then-act,

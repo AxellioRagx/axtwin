@@ -1223,6 +1223,18 @@ exit 0
                 error_class="router-config-failed",
             )
         result: dict[str, Any] = {"configured": True}
+        routes = inp.get("static_routes") or []
+        if routes:
+            rres = ga.exec(vmid, ["/bin/bash", "-c", router_routes_script(routes)],
+                           timeout_s=op.timeout_s or 300)
+            rout = (rres.stdout or "") + (rres.stderr or "")
+            if rres.exit_code != 0 or f"AXR_ROUTES_OK n={len(routes)}" not in rout:
+                raise AdapterError(
+                    f"configure-router: vmid={vmid} static routes failed (exit "
+                    f"{rres.exit_code}): {rout[:300]}",
+                    error_class="router-config-failed",
+                )
+            result["routes"] = len(routes)
         phase = self._apply_egress_policy(vmid, inp.get("egress"), ga, op)
         if phase is not None:
             result["egress_phase"] = phase
@@ -1477,6 +1489,49 @@ ROUTER_NAT_SCRIPT = (
     "/usr/local/sbin/axr-router-nat.sh\n"
     'echo AXR_ROUTER_OK wan=$wan forward=$(cat /proc/sys/net/ipv4/ip_forward)\n'
 )
+
+
+def router_routes_script(routes: list[dict]) -> str:
+    """The guest-side installer for a Debian router's static routes (`planner/routes.py`) --
+    a PURE string, shared by the Proxmox and libvirt adapters like `ROUTER_NAT_SCRIPT`.
+
+    Reboot-persistent the same way the NAT is: a helper plus a systemd oneshot ordered after
+    the network, re-applying `ip route replace` (idempotent) on every boot. Every value is
+    re-parsed with `ipaddress` before it reaches the shell, so nothing but a CIDR and an
+    address can land on a command line; a malformed route raises here, at render time.
+    """
+    import ipaddress as _ip
+
+    lines = []
+    for r in routes:
+        to = str(_ip.ip_network(str(r["to"]), strict=False))
+        via = str(_ip.ip_address(str(r["via"])))
+        lines.append(f"ip route replace {to} via {via}")
+    body = "\n".join(lines)
+    return (
+        "set -e\n"
+        "cat > /usr/local/sbin/axr-router-routes.sh <<'EOS'\n"
+        "#!/bin/sh\n"
+        f"{body}\n"
+        "EOS\n"
+        "chmod +x /usr/local/sbin/axr-router-routes.sh\n"
+        "cat > /etc/systemd/system/axr-router-routes.service <<'EOS'\n"
+        "[Unit]\n"
+        "Description=axRange router static routes\n"
+        "After=network-online.target axr-router-nat.service\n"
+        "Wants=network-online.target\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "ExecStart=/usr/local/sbin/axr-router-routes.sh\n"
+        "RemainAfterExit=yes\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+        "EOS\n"
+        "systemctl daemon-reload >/dev/null 2>&1 || true\n"
+        "systemctl enable axr-router-routes.service >/dev/null 2>&1 || true\n"
+        "/usr/local/sbin/axr-router-routes.sh\n"
+        f"echo AXR_ROUTES_OK n={len(lines)}\n"
+    )
 
 
 # The Windows local Administrator password now comes from

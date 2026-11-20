@@ -50,6 +50,8 @@ _EXPECTED_IDS = {
     "three-tier-dc-manual",
     # Ground truth for the discovery round trip (catalog/twins/pace-test, 2026-11-19).
     "pace-test",
+    # Tiered-router ground truth (catalog/twins/tier-test, 2026-11-20).
+    "tier-test",
 }
 
 
