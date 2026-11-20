@@ -318,6 +318,12 @@ _MIN_INTERVAL_S, _MAX_INTERVAL_S = 5, 600
 
 
 def emit_flow_rates(pit: dict, bands: Optional[dict] = None) -> dict[tuple[str, str, str], float]:
+    """`{(group, "port/transport", peer): flows per member host per second}` -- see
+    `_flow_evidence`, which also yields the external fan-out."""
+    return _flow_evidence(pit, bands)[0]
+
+
+def _flow_evidence(pit: dict, bands: Optional[dict] = None) -> tuple[dict, dict]:
     """`{(group, "port/transport", peer): flows per member host per second}`.
 
     `peer` is the destination ROLE for a local destination and `SINK_ROLE` for an external one
@@ -331,8 +337,9 @@ def emit_flow_rates(pit: dict, bands: Optional[dict] = None) -> dict[tuple[str, 
     pit_row = (pit.get("ir_pit") or [{}])[0]
     span = float((pit_row.get("observed_to") or 0) - (pit_row.get("observed_from") or 0))
     if span <= 0:
-        return {}
+        return {}, {}
     ents = {e["entity_key"]: e for e in pit.get("ir_entity") or []}
+    ext_peers: dict = defaultdict(set)      # (group, spec) -> {(src, external dst)}
     members: Counter = Counter()
     group_of: dict[str, str] = {}
     for key, e in ents.items():
@@ -367,7 +374,11 @@ def emit_flow_rates(pit: dict, bands: Optional[dict] = None) -> dict[tuple[str, 
             wanted = set(_IR_PROTO_ALIASES.get(_PORT_PROTO.get(parsed[0], ""), ())) | {tok}
             if (tok and wanted & tokens) or (tok is None and spec in dst_listens):
                 flows[(group, spec, peer)] += int(ed.get("flows") or 0)
-    return {k: n / members[k[0]] / span for k, n in flows.items() if members[k[0]]}
+                if peer == SINK_ROLE:
+                    ext_peers[(group, spec)].add((ed["src_key"], ed["dst_key"]))
+    rates = {k: n / members[k[0]] / span for k, n in flows.items() if members[k[0]]}
+    fan = {k: len(v) / members[k[0]] for k, v in ext_peers.items() if members[k[0]]}
+    return rates, fan
 
 
 def pace_for(rate_per_host: float, *, peers: int = 1,
@@ -977,7 +988,12 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
     flow_rates = emit_flow_rates(pit, bands)
 
     out: dict[str, dict] = {}
+    _rates_all, sink_fan = _flow_evidence(pit, bands)
     for group, ports in sorted(dial_counts.items()):
+        evidence = _evidence_persona(group, flow_rates, sink_fan, image_of)
+        if evidence is not None:
+            out[f"cast-{group}"] = evidence
+            continue
         # How many emits this group's observed edge-row count supports. Replaces a fixed
         # `most_common(12)`, which over-served `generic-endpoint` (8 rows/host vs the
         # source's 3) and under-served `corp-workstation` (5 vs 16) simultaneously.
@@ -1165,6 +1181,61 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
     return out
 
 
+def _evidence_persona(group: str, rates: dict, sink_fan: dict,
+                      image_of: Optional[dict]) -> Optional[dict]:
+    """A persona composed straight from what the group was OBSERVED doing, or `None` when the
+    edge table has no paced evidence for it (the budget/quota composer then runs as before).
+
+    One emit per observed `(port, peer)` -- a local role, or the internet sink -- each paced at
+    its own observed rate (`pace_for`). The budget composer below exists to match CorpAPCN's
+    edge-ROW statistics when rates were unknowable; with exact per-conversation flow counts it
+    loses real conversations instead: it keeps ONE emit per port, so a host that dials 443 both
+    to the data-centre web tier and to the internet kept only one of them (measured on
+    `tier-test`, 2026-11-20, where all north-south traffic vanished from the cast). A sink emit
+    fans out to the largest sink sub-group not exceeding the observed distinct external peers
+    per host, and divides the rate across them.
+    """
+    keys = sorted((k for k in rates if k[0] == group), key=lambda k: (-rates[k], k[1], k[2]))
+    if not keys:
+        return None
+    emits = []
+    for _g, spec, peer in keys:
+        if spec == "icmp":
+            continue                                  # added below, command clients only
+        port, _, transport = spec.partition("/")
+        pn = int(port)
+        emit = {"proto": _PORT_PROTO.get(pn, transport or "tcp"), "ports": [pn],
+                "transport": transport or "tcp", "direction": "NS" if peer == SINK_ROLE else "EW",
+                "optional": True}
+        fanout = 1
+        if peer == SINK_ROLE:
+            seen = sink_fan.get((group, spec), 1.0)
+            fanout = max([b for b in sorted(SINK_BUCKETS) if b <= max(1, round(seen))] or [1])
+            emit.update(peer_role=sink_sub_role(fanout), peer_scope="all")
+        else:
+            emit["peer_role"] = peer
+        emit["cadence"], emit["volume"] = pace_for(rates[(group, spec, peer)], peers=fanout)
+        emits.append(emit)
+    img = (image_of or {}).get(group, "")
+    os_family = "windows" if "win" in img else "linux"
+    drive = ("command" if os_family == "linux" and emits
+             and all(e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted")
+    if drive == "command":
+        for _g, spec, peer in keys:
+            if spec == "icmp" and peer != SINK_ROLE:
+                c, v = pace_for(rates[(group, spec, peer)])
+                emits.append({"proto": "icmp", "peer_role": peer, "direction": "EW",
+                              "optional": True, "cadence": c, "volume": v})
+    if not emits:
+        return None
+    return {"persona": {
+        "id": f"cast-{group}", "os_family": os_family, "drive": drive, "emits": emits,
+        "requires": [],
+        "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True,
+                  **(command_knobs() if drive == "command" else {})},
+    }}
+
+
 #: The persona that plays the internet's CLIENTS, run on an internet-sink host.
 INTERNET_CLIENT_PERSONA = "cast-internet-client"
 
@@ -1197,8 +1268,11 @@ def internet_client_persona(pit: dict, serves: dict) -> Optional[dict]:
         for spec in json.loads(dst.get("listen_ports") or "[]"):
             port, _, transport = spec.partition("/")
             pn = int(port)
-            if serves.get(pn) != dst["role"]:
+            if pn >= _EPHEMERAL_FLOOR:
                 continue
+            # The destination's OWN role, not the port's majority server (`serves`): with a
+            # role per segment there are several 443 servers, and the one the internet reached
+            # is the one it reached.
             tok = app_token(pn, transport or "tcp")
             wanted = set(_IR_PROTO_ALIASES.get(_PORT_PROTO.get(pn, ""), ())) | {tok}
             if tok and wanted & tokens:

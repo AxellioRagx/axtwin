@@ -2151,7 +2151,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
                                  [c for c in seg_name_of if c != SINK_CIDR])
     if segments and tree is not None:
         _emit_router_tree(tree, pit, nodes, segments, seg_name_of, conduits_ref=None,
-                          prov=prov, caveats=caveats, cidr_of=_cidr, pit_row=pit_row)
+                          prov=prov, caveats=caveats, cidr_of=_cidr, pit_row=pit_row,
+                          relocated=bool(reloc))
     elif segments:
         gw_idx = len(nodes)
         # EVERY segment, INCLUDING the internet sink's — and that contradicts
@@ -2700,7 +2701,7 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
 
 
 def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, prov, caveats,
-                      cidr_of, pit_row) -> None:
+                      cidr_of, pit_row, relocated: bool = False) -> None:
     """Emit the rebuilt routers (and the transit segments between them) in place of `gw`.
 
     Naming is by size, not by guess: the router with the most legs is `gw` (the name every
@@ -2736,11 +2737,14 @@ def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, 
         if cidr and cidr in seg_name_of:
             leg_name[vid] = seg_name_of[cidr]
             continue
-        if not cidr or any(ipaddress.ip_network(cidr).overlaps(ipaddress.ip_network(c))
-                           for c in live + [SINK_CIDR]):
+        # A relocated cast moves every observed segment out of the source's space; a transit's
+        # /24 is not in the relocation map, so it moves to the invented space instead.
+        if relocated or not cidr or any(
+                ipaddress.ip_network(cidr).overlaps(ipaddress.ip_network(c))
+                for c in live + [SINK_CIDR]):
             cidr = invented_transit_cidrs(1, [sg["cidr"] for sg in segments] + [SINK_CIDR])[0]
         name = segment_name(cidr)
-        segments.append({"name": name, "cidr": cidr_of(cidr), "zone_type": ZONE_TYPE,
+        segments.append({"name": name, "cidr": cidr, "zone_type": ZONE_TYPE,
                          "source": "discovered",
                          **({"vantage": pit_row["vantage"]} if pit_row.get("vantage") else {})})
         prov(f"twin_config.segments[{len(segments) - 1}].cidr", "observed",

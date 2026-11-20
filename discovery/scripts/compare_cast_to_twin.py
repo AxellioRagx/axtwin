@@ -89,6 +89,12 @@ def summarize(bundle: Path):
     conduits = sorted(tuple(sorted((segs[c["from"]], segs[c["to"]]))) for c in te.get("conduits", []))
     traffic = {}
     for a in tfc.get("assignments", []):
+        if not a.get("role"):
+            # a node-targeted assignment: read it as that node's role (instances share the group)
+            node = next((n for n in te["nodes"]
+                         if a.get("node") == n["name"] or str(a.get("node", "")).startswith(n["name"])),
+                        None)
+            a = dict(a, role=(node or {}).get("role", a.get("node")))
         p = persona(bundle, a["persona"])
         if not p:
             traffic[a["role"]] = {"error": f"persona {a['persona']} not found"}
@@ -113,6 +119,56 @@ def summarize(bundle: Path):
             "routers": routers, "conduits": conduits, "recipes": recipes, "traffic": traffic}
 
 
+SINK_CIDR = "10.200.254.0/24"
+
+
+def _seg_label(cidr):
+    """External segments (non-private, or the cast's sink) all read as EXT."""
+    if cidr == SINK_CIDR or not ipaddress.ip_network(cidr).is_private:
+        return "EXT"
+    return cidr
+
+
+def router_shape(bundle: Path):
+    """`(routers, hops)`: each router's segments (router-only segments read `transit`, external
+    ones `EXT`), and routers-on-path between every pair of host segments."""
+    te, _ = load(bundle)
+    segs = {s["name"]: s["cidr"] for s in te.get("segments", [])}
+    occupied = {x for n in te.get("nodes", []) if n.get("kind") != "router" for x in legs(n)}
+
+    def label(name):
+        if segs[name] == SINK_CIDR or not ipaddress.ip_network(segs[name]).is_private:
+            return "EXT"
+        return segs[name] if name in occupied else "transit"
+
+    routers = {n["name"]: sorted(label(x) for x in legs(n))
+               for n in te.get("nodes", []) if n.get("kind") == "router"}
+    adj = {}
+    for n in te.get("nodes", []):
+        if n.get("kind") != "router":
+            continue
+        for x in legs(n):
+            adj.setdefault(("s", x), set()).add(("r", n["name"]))
+            adj.setdefault(("r", n["name"]), set()).add(("s", x))
+    host_names = sorted(x for x in segs if x in occupied or label(x) == "EXT")
+    hops = {}
+    for a in host_names:
+        seen, frontier = {("s", a): 0}, [("s", a)]
+        while frontier:
+            nxt = []
+            for v in frontier:
+                for w in adj.get(v, ()):
+                    if w not in seen:
+                        seen[w] = seen[v] + 1
+                        nxt.append(w)
+            frontier = nxt
+        for b in host_names:
+            la, lb = label(a), label(b)
+            if lb > la and ("s", b) in seen:
+                hops[f"{la} <-> {lb}"] = seen[("s", b)] // 2
+    return routers, hops
+
+
 def compare(a, b):
     out = {}
     sa, sb = set(a["segments"]), set(b["segments"])
@@ -131,7 +187,14 @@ def compare(a, b):
 def main():
     args = [x for x in sys.argv[1:] if not x.startswith("--")]
     a, b = summarize(Path(args[0])), summarize(Path(args[1]))
-    print(json.dumps(compare(a, b), indent=1, default=str))
+    out = compare(a, b)
+    (ra, ha), (rb, hb) = router_shape(Path(args[0])), router_shape(Path(args[1]))
+    out["routers"] = {"original": ra, "cast": rb,
+                      "count": [len(ra), len(rb)],
+                      "segment_sets_match": sorted(map(tuple, ra.values())) ==
+                      sorted(map(tuple, rb.values()))}
+    out["router_hops"] = {k: [ha.get(k), hb.get(k)] for k in sorted(set(ha) | set(hb))}
+    print(json.dumps(out, indent=1, default=str))
 
 
 if __name__ == "__main__":

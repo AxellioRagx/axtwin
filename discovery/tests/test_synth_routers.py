@@ -116,3 +116,48 @@ def test_inbound_internet_clients_become_a_sink_side_persona():
     assert doc["drive"] == "command"
     assert [(e["proto"], e["peer_role"], e["direction"], e["cadence"]) for e in doc["emits"]] \
         == [("https", "web-tier", "NS", "cyclic:10s")]
+
+
+def test_one_port_to_a_local_server_and_to_the_internet_keeps_both_emits():
+    """The budget composer kept one emit per port, so 443 to srv-web OR to the internet; the
+    evidence composer keeps each observed (port, peer)."""
+    from aximprint.synth.personas import synthesize_personas
+
+    ents = [{"entity_key": f"address:10.74.31.{i}", "locality": "local", "role": "generic-endpoint",
+             "segment": UA, "listen_ports": "[]", "dial_ports": '["443/tcp"]'} for i in (2, 3)]
+    ents += [{"entity_key": "address:10.74.20.12", "locality": "local", "role": "web-tier",
+              "segment": SRV, "listen_ports": '["443/tcp"]', "dial_ports": "[]"},
+             {"entity_key": "address:100.66.0.10", "locality": "external", "role": "web-tier",
+              "listen_ports": '["443/tcp"]', "dial_ports": "[]"}]
+    edges = []
+    for i in (2, 3):
+        edges += [{"src_key": f"address:10.74.31.{i}", "dst_key": "address:10.74.20.12",
+                   "proto": "tls", "flows": 720},
+                  {"src_key": f"address:10.74.31.{i}", "dst_key": "address:100.66.0.10",
+                   "proto": "tls", "flows": 480}]
+    pit = {"ir_pit": [{"observed_from": 0.0, "observed_to": 3600.0}], "ir_entity": ents,
+           "ir_edge": edges, "ir_traffic_profile": []}
+    doc = synthesize_personas(pit)["cast-generic-endpoint"]["persona"]
+    got = sorted((e["peer_role"], e["direction"], e["cadence"]) for e in doc["emits"])
+    assert got == [("internet-sink-1", "NS", "cyclic:15s"), ("web-tier", "EW", "cyclic:10s")]
+
+
+def test_a_role_on_several_segments_is_qualified_per_segment():
+    from aximprint.cli import _qualify_split_roles
+
+    out = {"twin_config": {"twin_config": {
+        "segments": [{"name": "seg-10-74-20-0", "cidr": SRV}, {"name": "seg-10-74-10-0", "cidr": DMZ}],
+        "nodes": [{"name": "w1", "role": "web-tier", "net": "seg-10-74-20-0"},
+                  {"name": "w2", "role": "web-tier", "net": "seg-10-74-10-0"},
+                  {"name": "gw", "role": "gw", "kind": "router", "nets": []}]}},
+        "traffic_profile": {"traffic-profile": {"assignments": [{"role": "web-tier", "persona": "x"}]}},
+        "caveats": []}
+    pit = {"ir_entity": [{"entity_key": "a", "role": "web-tier", "locality": "local", "segment": SRV},
+                         {"entity_key": "b", "role": "web-tier", "locality": "local", "segment": DMZ}]}
+    view = _qualify_split_roles(out, pit)
+    roles = [n["role"] for n in out["twin_config"]["twin_config"]["nodes"]]
+    assert roles == ["web-tier-10-74-20", "web-tier-10-74-10", "gw"]
+    assert sorted(a["role"] for a in out["traffic_profile"]["traffic-profile"]["assignments"]) \
+        == ["web-tier-10-74-10", "web-tier-10-74-20"]
+    assert [e["role"] for e in view["ir_entity"]] == ["web-tier-10-74-20", "web-tier-10-74-10"]
+    assert pit["ir_entity"][0]["role"] == "web-tier"          # the IR itself is untouched

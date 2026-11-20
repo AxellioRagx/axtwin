@@ -754,6 +754,56 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
             f"server half exists to remove.")
 
 
+def _qualify_split_roles(out: dict, pit: dict) -> dict:
+    """Rename every role that sits on more than one segment to `<role>-<segment suffix>`, in the
+    twin config's nodes and `role:` assignments, and return a COPY of `pit` whose local entities
+    carry the same qualified roles (the original PIT is the IR and is never rewritten)."""
+    import copy
+
+    from aximprint.synth.compiler import _node_suffix
+    from aximprint.windowing.segments import segment_name
+
+    tc = out["twin_config"]["twin_config"]
+    seg_cidr = {sg["name"]: sg["cidr"] for sg in tc.get("segments", [])}
+    name_to_obs = {}
+    for e in pit.get("ir_entity") or []:
+        if e.get("segment"):
+            name_to_obs[segment_name(e["segment"])] = e["segment"]
+    segs_of: dict = {}
+    for n in tc.get("nodes", []):
+        if n.get("kind") == "router" or not n.get("role") or not n.get("net"):
+            continue
+        segs_of.setdefault(n["role"], set()).add(n["net"])
+    split = {r for r, ss in segs_of.items() if len(ss) > 1}
+    if not split:
+        return pit
+
+    def qual(role: str, seg_name: str) -> str:
+        obs = name_to_obs.get(seg_name) or seg_cidr.get(seg_name, seg_name)
+        return f"{role}-{_node_suffix(obs)}"
+
+    for n in tc.get("nodes", []):
+        if n.get("role") in split and n.get("net"):
+            n["role"] = qual(n["role"], n["net"])
+    prof = out["traffic_profile"]["traffic-profile"]
+    new_assignments = []
+    for a in prof.get("assignments", []):
+        if a.get("role") in split:
+            for seg in sorted(segs_of[a["role"]]):
+                new_assignments.append(dict(a, role=qual(a["role"], seg)))
+        else:
+            new_assignments.append(a)
+    prof["assignments"] = new_assignments
+    out["caveats"].append(
+        f"role(s) {sorted(split)} sit on more than one segment and are qualified per segment "
+        f"(`<role>-<segment>`), so personas address and are assigned to each group separately.")
+    view = copy.deepcopy(pit)
+    for e in view.get("ir_entity") or []:
+        if e.get("role") in split and e.get("locality") == "local" and e.get("segment"):
+            e["role"] = qual(e["role"], segment_name(e["segment"]))
+    return view
+
+
 def _drop_indexed(out: dict, list_path: str, items: list, drop: set) -> list:
     """`items` without the indices in `drop`, re-keying `out["provenance"]["fields"]` so every
     surviving `<list_path>[i]...` key follows its item to the new index and the dropped items'
@@ -954,10 +1004,19 @@ def cmd_cast(args) -> int:
                                           activity_bands, local_population, plan_assignments,
                                           synthesize_personas)
 
+    # ONE ROLE, SEVERAL SEGMENTS -> one role per segment. A persona addresses its peers by role
+    # alone, and a twin node's role is what a persona is assigned by, so a `web-tier` on three
+    # segments was one undifferentiated target and two user LANs were one 6-host persona
+    # (measured on `tier-test`, 2026-11-20: the internet's clients aimed at the lab web server
+    # instead of the DMZ's). Done HERE, after `compile_twin`, because the compiler's catalog
+    # lookups (image, installs, recipes) need the base role; done to the persona synthesis's
+    # view of the PIT too, so personas, peers and assignments all speak the qualified names.
+    persona_pit = _qualify_split_roles(out, pit)
+
     image_of = {n.get("role"): n.get("image", "")
                 for n in out["twin_config"]["twin_config"].get("nodes", [])
                 if n.get("role")}
-    personas = synthesize_personas(pit, image_of=image_of, chatter=not args.no_chatter)
+    personas = synthesize_personas(persona_pit, image_of=image_of, chatter=not args.no_chatter)
     if personas:
         nodes_all = out["twin_config"]["twin_config"].get("nodes", [])
         # Re-point every assignment at its synthesized persona. A role with no dial evidence
@@ -975,7 +1034,7 @@ def cmd_cast(args) -> int:
         # assignment covers every host of a role alike, which is exactly the flattening both
         # exist to undo.
         prof["assignments"] = plan_assignments(
-            nodes_all, personas, local_population(pit, activity_bands(pit)),
+            nodes_all, personas, local_population(persona_pit, activity_bands(persona_pit)),
             prof.get("assignments", []))
         _drop_unsynthesized_roles(prof, personas, out["caveats"])
 
