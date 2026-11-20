@@ -1,6 +1,6 @@
 # SPEC — the network IR: a point-in-time structural representation
 
-**STATUS:** **VERSIONED — schema `1.6`.** This is the only versioned schema **in this project's
+**STATUS:** **VERSIONED — schema `1.7`.** This is the only versioned schema **in this project's
 data plane**, and the only place an `ir`-owned version field is permitted (`LES-001`, amended).
 Everything else — the event model, feature shapes, the plugin contract, the belief store — stays
 **incubating** and carries no version. Do not read this document as precedent for versioning any of
@@ -104,6 +104,7 @@ never named the artifact for the structural half.
 | `1.4` | `EVIDENCE_CLASSES` gains `asserted` and `imported` **and becomes a precedence order**; `ir_entity.listen_ports`/`.dial_ports` (added 2026-08-27, never bumped) recorded here | **additive** → MINOR |
 | `1.5` | `ir_pit.name`: a mutable label beside the identity (2026-10-28, user). The step that writes a PIT is called **bake** (`aximprint bake`; `materialize` stays as an alias). A `1.4` store gains the column on open, backfilled with the id | **additive** → MINOR |
 | `1.6` | `ir_pit.derived_from`: the id a save-as copy came from (`aximprint pit copy`, `docs/design/imprint-twin-split.md` §3.1). `NULL` on a baked PIT | **additive** → MINOR |
+| `1.7` | `ir_route` and `ir_l2` tables added: TTL-derived router hops and frame source MACs, the evidence a tree of routers is rebuilt from (2026-11-20, the tiered round trip). A `1.6` store gains both, empty, on open | **additive** → MINOR |
 
 **Why `1.4` exists, and why it carries two changes rather than one.**
 `docs/WORK_ORDER_reference_ingest.md` D1/D2/D-a.
@@ -575,6 +576,43 @@ docstring names this exact ambiguity — "pooling raw values, weighting by `n`, 
 entirely" — and declines to resolve it, leaving the choice to whoever builds the `tfc` compiler.
 This table is that choice, made once, here, rather than silently by whichever caller reads
 `profile_facts` first.)
+
+### `ir_route` — one row per (PIT, routed-topology key)
+
+**Added at `1.7`.** For flows whose two endpoints sit on different /24s: how many routers each
+side's packets crossed before the vantage, and the source MAC each side's frames carried there.
+A sender's hops are its received TTL read against the smallest standard initial TTL at or above
+it (64, 128, 255; more than 30 hops is dropped as non-standard). A ROUTED sender's frames arrive
+from the router leg on the captured segment, so `src_mac`/`dst_mac` name the router a side came
+through; a zero-hop side's MAC is its own. `src_hops + dst_hops` is the number of routers between
+the two segments. Summed from the per-window `route_observations` table over the PIT's span.
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `src_segment` | VARCHAR | the originator's /24 (`windowing.segments.segment_of`), whatever its locality |
+| `dst_segment` | VARCHAR | the responder's /24 |
+| `src_hops` | INTEGER | routers between the originator and the vantage |
+| `dst_hops` | INTEGER | routers between the responder and the vantage; `NULL` when no reply carried a TTL |
+| `src_mac` | VARCHAR | the originator side's frame source MAC at the vantage; `''` when the sensor gave none |
+| `dst_mac` | VARCHAR | the responder side's |
+| `flows` | BIGINT | flows with this key over the span |
+| `windows` | INTEGER | windows in which the key was seen |
+| `evidence_class` | VARCHAR | `observed` |
+
+### `ir_l2` — one row per (PIT, address, MAC)
+
+**Added at `1.7`.** An address and the MAC its OWN frames carried: taken from ARP, and from flows
+whose side arrived with zero routed hops (so on the captured segment). This is how a router
+leg's MAC in `ir_route` is tied to the leg's address. Summed from `l2_bindings`.
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `address` | VARCHAR | |
+| `mac` | VARCHAR | lower-case |
+| `flows` | BIGINT | |
+| `evidence_class` | VARCHAR | `observed` |
 
 ## Combining PITs
 

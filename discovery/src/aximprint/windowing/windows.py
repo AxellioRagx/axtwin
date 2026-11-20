@@ -545,6 +545,33 @@ class WindowResult:
     #: six-field construction (production and test) keeps working. `[]` is the honest reading —
     #: a window that learned no merge, which is nearly all of them.
     entity_merges: list = field(default_factory=list)
+    #: Routed-topology evidence (2026-11-20, the tiered round trip). `routes`: one dict per
+    #: `(src_segment, dst_segment, src_hops, dst_hops, src_mac, dst_mac)` with its flow count --
+    #: how many routers each side's packets crossed before the vantage (`hops_from_ttl`) and the
+    #: frame source MAC each side arrived with. `l2`: `{address, mac, flows}` for an address seen
+    #: ON the captured segment (zero hops, or ARP), i.e. its own MAC -- which is how a router
+    #: leg's MAC is tied to its address. Both defaulted, like the channels above.
+    routes: list = field(default_factory=list)
+    l2: list = field(default_factory=list)
+
+
+#: Initial TTLs real stacks use (Linux/macOS 64, Windows 128, network gear 255). A received TTL
+#: is read against the smallest of these at or above it.
+_INITIAL_TTLS = (64, 128, 255)
+#: More routers than this between a sender and the vantage is not a LAN's topology -- it is a
+#: TTL the stack did not start from a standard value, and it is dropped rather than believed.
+_MAX_ROUTED_HOPS = 30
+
+
+def hops_from_ttl(ttl: Optional[int]) -> Optional[int]:
+    """Routers crossed between a sender and the vantage, from the TTL its packet arrived with."""
+    if ttl is None or ttl <= 0:
+        return None
+    for initial in _INITIAL_TTLS:
+        if ttl <= initial:
+            hops = initial - ttl
+            return hops if hops <= _MAX_ROUTED_HOPS else None
+    return None
 
 
 class WindowManager:
@@ -617,6 +644,8 @@ class WindowManager:
         self._cur_start: float | None = None
         self._nodes: dict[str, NodeAcc] = {}
         self._edges: dict[tuple, EdgeAcc] = {}
+        self._routes: Counter = Counter()
+        self._l2: Counter = Counter()
         self._identity_delta: list[dict] = []
         self._counts: Counter = Counter()
         self._loss_pct: list[float] = []
@@ -849,7 +878,25 @@ class WindowManager:
                 # decline that leaves no trace is indistinguishable from no traffic.
                 self._segments_declined += 1
 
+    def _add_route_evidence(self, ev: FlowEvent) -> None:
+        """Accumulate `WindowResult.routes`/`.l2` from one flow's TTL and MAC fields."""
+        arp = (ev.service or "").lower() == "arp"
+        h_src, h_dst = hops_from_ttl(ev.ttl_src), hops_from_ttl(ev.ttl_dst)
+        if arp or h_src == 0:
+            if ev.mac_src:
+                self._l2[(ev.src_ip, ev.mac_src)] += 1
+        if arp or h_dst == 0:
+            if ev.mac_dst:
+                self._l2[(ev.dst_ip, ev.mac_dst)] += 1
+        if arp or h_src is None:
+            return
+        s_seg, d_seg = segment_of(ev.src_ip), segment_of(ev.dst_ip)
+        if not s_seg or not d_seg or s_seg == d_seg:
+            return
+        self._routes[(s_seg, d_seg, h_src, h_dst, ev.mac_src, ev.mac_dst)] += 1
+
     def _add_flow(self, ev: FlowEvent) -> None:
+        self._add_route_evidence(ev)
         src = self.resolver.resolve(ev.src_ip, ev.ts)
         dst = self.resolver.resolve(ev.dst_ip, ev.ts)
         # floor(), not int(): int() truncates TOWARD ZERO, so a flow up to one
@@ -1169,7 +1216,15 @@ class WindowManager:
         }
         result = WindowResult(self._cur_start, self.window_seconds, nodes, edges,
                               self._identity_delta, health, capture_profile,
-                              self.resolver.take_merges())
+                              self.resolver.take_merges(),
+                              routes=[{"src_segment": k[0], "dst_segment": k[1],
+                                       "src_hops": k[2], "dst_hops": k[3],
+                                       "src_mac": k[4], "dst_mac": k[5], "flows": n}
+                                      for k, n in sorted(self._routes.items(),
+                                                         key=lambda kv: tuple(map(str, kv[0])))],
+                              l2=[{"address": a, "mac": m, "flows": n}
+                                  for (a, m), n in sorted(self._l2.items())])
+        self._routes, self._l2 = Counter(), Counter()
         self._nodes, self._edges = {}, {}
         self._identity_delta, self._counts, self._loss_pct = [], Counter(), []
         self._sensor_health, self._late = {}, 0

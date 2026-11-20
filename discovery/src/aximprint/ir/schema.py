@@ -60,7 +60,10 @@ import json
 #:     — and only those two — must be detected by column-presence, never by version. Verified on
 #:     disk: six CorpAPCN IR stores written before 2026-08-27 say `1.3` and lack them; the
 #:     2026-09-02 re-materialization says `1.3` and carries them.
-SCHEMA_VERSION = "1.6"
+#: **`1.7`** (2026-11-20, the tiered round trip): `ir_route` and `ir_l2` added -- the routed-
+#: topology evidence (TTL-derived router hops and frame source MACs) the compiler rebuilds a tree
+#: of routers from. Additive, MINOR. A `1.6` store gains both tables (empty) on open.
+SCHEMA_VERSION = "1.7"
 
 #: Evidence classes an IR row may carry, **in PRECEDENCE ORDER — the tuple IS the ranking**
 #: (`docs/WORK_ORDER_reference_ingest.md` D1; axRange `docs/design/14-operator-assertions.md` §2).
@@ -209,6 +212,12 @@ CREATE TABLE IF NOT EXISTS ir_traffic_profile (
 CREATE TABLE IF NOT EXISTS ir_capture_profile (
   pit_id VARCHAR, parameter VARCHAR, stat VARCHAR, value DOUBLE, unit VARCHAR,
   windows INTEGER, evidence_class VARCHAR);
+CREATE TABLE IF NOT EXISTS ir_route (
+  pit_id VARCHAR, src_segment VARCHAR, dst_segment VARCHAR,
+  src_hops INTEGER, dst_hops INTEGER, src_mac VARCHAR, dst_mac VARCHAR,
+  flows BIGINT, windows INTEGER, evidence_class VARCHAR);
+CREATE TABLE IF NOT EXISTS ir_l2 (
+  pit_id VARCHAR, address VARCHAR, mac VARCHAR, flows BIGINT, evidence_class VARCHAR);
 """
 
 #: Table -> ordered column names, parsed from `_SCHEMA` so the two can never disagree. This is

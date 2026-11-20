@@ -228,7 +228,25 @@ _FLOW_FIELDS = (
     "flow.transport", "flow.proto",
     "flow.orig_bytes", "flow.resp_bytes", "flow.orig_pkts", "flow.resp_pkts",
     "flow.orig_vlan_id", "flow.resp_vlan_id", "tcp.orig_flags", "tcp.resp_flags",
+    # Routed-topology evidence (FlowEvent.ttl_*/mac_*): asked for since 2026-11-20, when the
+    # tiered round trip needed the router tree the IP five-tuple alone cannot show.
+    "flow.orig_ttl", "flow.resp_ttl", "flow.orig_mac", "flow.resp_mac",
 )
+
+
+def _ttl(raw) -> Optional[int]:
+    """A TTL as the sensor reported it; `None` for absent or nonsense (ARP carries none)."""
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return v if 0 < v <= 255 else None
+
+
+def _mac(raw) -> str:
+    """A MAC, lower-cased; `""` for absent or the all-zero placeholder (which names no one)."""
+    m = str(raw or "").strip().lower()
+    return "" if not m or m.replace(":", "").replace("0", "") == "" else m
 
 
 def _event_start(r: dict) -> Optional[float]:
@@ -535,6 +553,8 @@ class AxQueryPlugin(IngestPlugin):
             vlan_src=_vlan(r.get("flow.orig_vlan_id")),
             vlan_dst=_vlan(r.get("flow.resp_vlan_id")),
             local_src=None, local_dst=None,
+            ttl_src=_ttl(r.get("flow.orig_ttl")), ttl_dst=_ttl(r.get("flow.resp_ttl")),
+            mac_src=_mac(r.get("flow.orig_mac")), mac_dst=_mac(r.get("flow.resp_mac")),
         )
 
     # -- endpoints --------------------------------------------------------------

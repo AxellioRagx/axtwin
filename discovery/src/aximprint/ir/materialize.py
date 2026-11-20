@@ -532,6 +532,23 @@ def _profile_facts(store, since, as_of) -> list[tuple]:
         params).fetchall()
 
 
+def _route_rows(store, since, as_of) -> tuple:
+    """`route_observations` summed over the span, one row per routed-topology key (`1.7`)."""
+    cond, params = _bound(since, as_of)
+    return tuple(store.con.execute(
+        "SELECT src_segment, dst_segment, src_hops, dst_hops, src_mac, dst_mac, sum(flows), "
+        f"count(DISTINCT window_start) FROM route_observations {cond} "
+        "GROUP BY ALL ORDER BY ALL", params).fetchall())
+
+
+def _l2_rows(store, since, as_of) -> tuple:
+    """`l2_bindings` summed over the span: an address and the MAC its own frames carried."""
+    cond, params = _bound(since, as_of)
+    return tuple(store.con.execute(
+        f"SELECT address, mac, sum(flows) FROM l2_bindings {cond} GROUP BY ALL ORDER BY ALL",
+        params).fetchall())
+
+
 def _capture_profile(rows: list[tuple]) -> list[dict]:
     """D7: `profile_facts` reaches the IR as `ir_capture_profile`, pooled across the span.
 
@@ -628,6 +645,11 @@ class EvidenceSnapshot:
     #: a snapshot whose upper bound is unset cannot be ordered against another one.
     since: Optional[float]
     as_of: float
+    #: `_route_rows` / `_l2_rows` (`1.7`): the routed-topology evidence, already reduced to one
+    #: row per key over the span. Defaulted so a snapshot built without them (an older caller,
+    #: a test) still constructs; `resolve()` copies values into fresh dicts.
+    routes: tuple = ()
+    l2: tuple = ()
 
 
 def snapshot_evidence(store, as_of: Optional[float] = None,
@@ -669,6 +691,8 @@ def snapshot_evidence(store, as_of: Optional[float] = None,
         profile_facts=_profile_facts(store, since, resolved_as_of),
         since=since,
         as_of=resolved_as_of,
+        routes=_route_rows(store, since, resolved_as_of),
+        l2=_l2_rows(store, since, resolved_as_of),
     )
 
 
@@ -935,7 +959,14 @@ def resolve(ev: EvidenceSnapshot) -> dict:
     capture_rows = _capture_profile(ev.profile_facts)
     out = {"ir_pit": [pit], "ir_entity": entities, "ir_segment": segments,
            "ir_edge": edges, "ir_identity": identity, "ir_unseen": unseen,
-           "ir_traffic_profile": traffic_rows, "ir_capture_profile": capture_rows}
+           "ir_traffic_profile": traffic_rows, "ir_capture_profile": capture_rows,
+           # `1.7`: routed-topology evidence, already sorted by the reads' ORDER BY ALL.
+           "ir_route": [{"src_segment": r[0], "dst_segment": r[1], "src_hops": r[2],
+                         "dst_hops": r[3], "src_mac": r[4], "dst_mac": r[5],
+                         "flows": int(r[6]), "windows": int(r[7]),
+                         "evidence_class": "observed"} for r in ev.routes],
+           "ir_l2": [{"address": r[0], "mac": r[1], "flows": int(r[2]),
+                      "evidence_class": "observed"} for r in ev.l2]}
     for table, rows in out.items():
         for row in rows:
             row["pit_id"] = pit["pit_id"]

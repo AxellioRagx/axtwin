@@ -151,6 +151,11 @@ CREATE TABLE IF NOT EXISTS window_health (
   window_start DOUBLE, window_seconds INTEGER, health JSON);
 CREATE TABLE IF NOT EXISTS profile_facts (
   window_start DOUBLE, parameter VARCHAR, stat VARCHAR, value DOUBLE, unit VARCHAR);
+CREATE TABLE IF NOT EXISTS route_observations (
+  window_start DOUBLE, src_segment VARCHAR, dst_segment VARCHAR,
+  src_hops INTEGER, dst_hops INTEGER, src_mac VARCHAR, dst_mac VARCHAR, flows BIGINT);
+CREATE TABLE IF NOT EXISTS l2_bindings (
+  window_start DOUBLE, address VARCHAR, mac VARCHAR, flows BIGINT);
 CREATE TABLE IF NOT EXISTS runs (
   started_at DOUBLE, finished_at DOUBLE, windows INTEGER,
   source VARCHAR, plugin VARCHAR, window_seconds INTEGER, subbuckets INTEGER,
@@ -295,6 +300,19 @@ class BeliefStore:
                       b["identifier"], b["scope"], b["entity"], b["from_ts"], b["to_ts"],
                       b["first_seen"], b["last_seen"], b["lease_seconds"], b["record_ttl"],
                       b["count"]) for b in win.identity_delta])
+            # Routed-topology evidence (WindowResult.routes/.l2). `getattr`, because a
+            # WindowResult built by an older caller (or a test) need not carry the channels.
+            routes = getattr(win, "routes", None) or []
+            if routes:
+                self.con.executemany(
+                    "INSERT INTO route_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(ws, r["src_segment"], r["dst_segment"], r["src_hops"], r["dst_hops"],
+                      r["src_mac"], r["dst_mac"], r["flows"]) for r in routes])
+            l2 = getattr(win, "l2", None) or []
+            if l2:
+                self.con.executemany(
+                    "INSERT INTO l2_bindings VALUES (?, ?, ?, ?)",
+                    [(ws, b["address"], b["mac"], b["flows"]) for b in l2])
             self.con.execute("INSERT INTO window_health VALUES (?, ?, ?)",
                              (ws, win.window_seconds, json.dumps(win.health)))
         except BaseException:
