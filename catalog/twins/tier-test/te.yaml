@@ -1,0 +1,176 @@
+# Twin config: tier-test (catalog/twins/tier-test/README.md)
+#
+# GROUND TRUTH for the tiered round trip. Router tree (static routes derived by
+# the planner, `engine/src/axrange/planner/routes.py`):
+#
+#        inet 100.66.0.0/24 ---+                       +--- users-a 10.74.31.0/24
+#                              edge --t-edge-- core --t-a-- dist-a
+#        dmz  10.74.10.0/24 ---+        |       |
+#                                       |       +--t-b-- dist-b --- users-b 10.74.41.0/24
+#                              srv 10.74.20.0/24          |
+#                                                         +--- lab-b   10.74.42.0/24
+#   transit: t-edge 10.74.0.0/29, t-a 10.74.0.8/29, t-b 10.74.0.16/29
+#
+# `inet` is addressed OUTSIDE private space (100.64.0.0/10 shared space, which
+# no locality test calls private), so the sensor and the discovery see it as
+# the internet: traffic to and from it is north-south. It never leaves the
+# twin -- edge is connected to it, so its routes win over the WAN default.
+#
+#   inet    ext-web .10 (nginx 80/443), ext-dns .11 (bind9), ext-client .20
+#   dmz     dmz-web .10 (nginx 80/443)
+#   srv     srv-dns .11 (bind9), srv-web .12 (nginx), srv-file .13 (Samba)
+#   users-a cli-a x3     users-b cli-b x3     lab-b lab-web .10 (nginx)
+#
+# Traffic (tfc): EW users -> srv (2 routers), users-a -> lab-b (3 routers),
+# users-b -> lab-b (1 router); NS out users -> ext-web/ext-dns (3 routers);
+# NS in ext-client -> dmz-web (1 router).
+twin_config:
+  id: tier-test
+  description: |
+    Tiered enterprise ground truth: edge, core and two distribution Debian
+    routers in a tree over three transit links; servers in a data-centre LAN,
+    a DMZ and a lab LAN; two user LANs; an emulated internet with its own
+    servers and a client that comes in to the DMZ.
+
+  default_agents: false
+
+  segments:
+    - { name: inet,    cidr: 100.66.0.0/24,  gateway: 100.66.0.1,  zone_type: simple }
+    - { name: dmz,     cidr: 10.74.10.0/24,  gateway: 10.74.10.1,  zone_type: simple }
+    - { name: t-edge,  cidr: 10.74.0.0/29,   zone_type: simple }
+    - { name: t-a,     cidr: 10.74.0.8/29,   zone_type: simple }
+    - { name: t-b,     cidr: 10.74.0.16/29,  zone_type: simple }
+    - { name: srv,     cidr: 10.74.20.0/24,  gateway: 10.74.20.1,  zone_type: simple }
+    - { name: users-a, cidr: 10.74.31.0/24,  gateway: 10.74.31.1,  zone_type: simple }
+    - { name: users-b, cidr: 10.74.41.0/24,  gateway: 10.74.41.1,  zone_type: simple }
+    - { name: lab-b,   cidr: 10.74.42.0/24,  gateway: 10.74.42.1,  zone_type: simple }
+
+  nodes:
+    # ---- routers ---------------------------------------------------------
+    - name: edge
+      role: edge-router
+      kind: router
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: inet }, { segment: dmz }, { segment: t-edge }]
+    - name: core
+      role: core-router
+      kind: router
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: t-edge }, { segment: t-a }, { segment: t-b }, { segment: srv }]
+    - name: dist-a
+      role: dist-router
+      kind: router
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: t-a }, { segment: users-a }]
+    - name: dist-b
+      role: dist-router
+      kind: router
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: t-b }, { segment: users-b }, { segment: lab-b }]
+
+    # ---- the emulated internet --------------------------------------------
+    - name: ext-web
+      role: ext-web
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: inet, ip: 100.66.0.10 }]
+      install: [{ pkg: nginx }, { pkg: openssl }, { script: scripts/serve-web.sh }]
+      listen: [{ port: 80, proto: tcp }, { port: 443, proto: tcp }]
+    - name: ext-dns
+      role: ext-dns
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: inet, ip: 100.66.0.11 }]
+      install: [{ pkg: bind9 }, { pkg: bind9-utils }, { script: scripts/serve-dns.sh }]
+      listen: [{ port: 53, proto: udp }, { port: 53, proto: tcp }]
+    - name: ext-client
+      role: ext-client
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: inet, ip: 100.66.0.20 }]
+      install: [{ pkg: curl }]
+
+    # ---- DMZ -------------------------------------------------------------
+    - name: dmz-web
+      role: dmz-web
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: dmz, ip: 10.74.10.10 }]
+      install: [{ pkg: nginx }, { pkg: openssl }, { script: scripts/serve-web.sh }]
+      listen: [{ port: 80, proto: tcp }, { port: 443, proto: tcp }]
+
+    # ---- data-centre servers --------------------------------------------------
+    - name: srv-dns
+      role: dns-resolver
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: srv, ip: 10.74.20.11 }]
+      install: [{ pkg: bind9 }, { pkg: bind9-utils }, { script: scripts/serve-dns.sh }]
+      listen: [{ port: 53, proto: udp }, { port: 53, proto: tcp }]
+    - name: srv-web
+      role: web-tier
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: srv, ip: 10.74.20.12 }]
+      install: [{ pkg: nginx }, { pkg: openssl }, { script: scripts/serve-web.sh }]
+      listen: [{ port: 80, proto: tcp }, { port: 443, proto: tcp }]
+    - name: srv-file
+      role: file-server
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: srv, ip: 10.74.20.13 }]
+      install: [{ pkg: samba }, { script: scripts/serve-smb.sh }]
+      listen: [{ port: 445, proto: tcp }]
+
+    # ---- lab ---------------------------------------------------------------
+    - name: lab-web
+      role: lab-web
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      nets: [{ segment: lab-b, ip: 10.74.42.10 }]
+      install: [{ pkg: nginx }, { pkg: openssl }, { script: scripts/serve-web.sh }]
+      listen: [{ port: 80, proto: tcp }, { port: 443, proto: tcp }]
+
+    # ---- users -------------------------------------------------------------
+    - name: cli-a
+      role: users-a
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      count: 3
+      nets: [{ segment: users-a }]
+      install: [{ pkg: dnsutils }, { pkg: curl }, { pkg: smbclient }]
+    - name: cli-b
+      role: users-b
+      image: debian-12-cloud@v1
+      requires: [linux]
+      resources: { cpu: 1, ram: 1Gi, disk: 10Gi }
+      count: 3
+      nets: [{ segment: users-b }]
+      install: [{ pkg: dnsutils }, { pkg: curl }, { pkg: smbclient }]
+
+  # Who may talk to whom (documentation; implemented by router chains).
+  conduits:
+    - { from: users-a, to: srv }
+    - { from: users-b, to: srv }
+    - { from: users-a, to: lab-b }
+    - { from: users-b, to: lab-b }
+    - { from: users-a, to: inet }
+    - { from: users-b, to: inet }
+    - { from: inet,    to: dmz }

@@ -1,0 +1,13 @@
+# A client on the internet coming IN to the DMZ web server: north-south
+# inbound, one router (edge) between.
+persona:
+  id: tier-ext-client
+  os_family: linux
+  drive: command
+  emits:
+    - { proto: https, ports: [443], peer_role: dmz-web, direction: NS, cadence: "cyclic:5s",  volume: low }
+    - { proto: http,  ports: [80],  peer_role: dmz-web, direction: NS, cadence: "cyclic:20s", volume: low }
+  requires: [dmz-web]
+  knobs:
+    schedule: 24x7
+    seed_jitter: true

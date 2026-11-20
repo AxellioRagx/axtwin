@@ -1,0 +1,18 @@
+# tier-test -- the root manifest. Ground truth for the TIERED discovery round
+# trip: 9 segments behind 4 Debian routers in a tree (edge, core, two
+# distribution routers), real protocol servers, real-tool clients, EW and NS.
+twin:
+  id: tier-test
+  description: >
+    Tiered enterprise ground truth: edge router (internet + DMZ), core router
+    (data-centre servers), two distribution routers (user LANs, a lab LAN),
+    joined by three transit links. Clients drive DNS/HTTP/HTTPS/SMB/ICMP east-
+    west and out to an emulated internet; an internet client comes in to the DMZ.
+  containment: uncontained
+  tiers:
+    te:
+      default: te.yaml
+    tap:
+      default: tap/default.yaml
+    tfc:
+      default: tfc/default.yaml

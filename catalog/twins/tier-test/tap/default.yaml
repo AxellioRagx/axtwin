@@ -1,0 +1,17 @@
+# Tap plan: tier-test / default -- placed so EVERY flow is captured exactly
+# once (a segment tap captures a flow on each tapped segment it crosses):
+#   srv     users -> data-centre servers
+#   lab-b   users -> lab
+#   dmz     internet client -> DMZ (never crosses t-edge)
+#   t-edge  users -> internet (the core<->edge transit)
+tap-plan:
+  target: tier-test
+  bindings:
+    - selector: { scope: segment, target: srv }
+      sensors: [XPress-SW-A]
+    - selector: { scope: segment, target: lab-b }
+      sensors: [XPress-SW-A]
+    - selector: { scope: segment, target: dmz }
+      sensors: [XPress-SW-A]
+    - selector: { scope: segment, target: t-edge }
+      sensors: [XPress-SW-A]
