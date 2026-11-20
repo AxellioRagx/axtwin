@@ -381,6 +381,19 @@ def _flow_evidence(pit: dict, bands: Optional[dict] = None) -> tuple[dict, dict]
     return rates, fan
 
 
+def below_persona_floor(rate_per_host: float, *, peers: int = 1) -> bool:
+    """True when even the smallest fire (`low`, 2 messages) to each peer could not be paced at
+    or under the 10-minute ceiling: fewer than ~12 flows a peer an hour.
+
+    Such a conversation is the host's own background (systemd-timesyncd NTP, apt, its resolver),
+    which the cast's own OS image reproduces unprompted. Clamping it UP to one fire per 600 s
+    over-offers it on top of that background -- measured on `tier-test` (2026-11-20): NTP from
+    every cast server at 7x the original's 2 flows an hour, and DNS/HTTP from the lab web
+    server that the original never sent beyond its 7 resolver lookups."""
+    per_peer = rate_per_host / max(1, peers)
+    return per_peer <= 0 or _TIER_MESSAGES["low"] / per_peer > _MAX_INTERVAL_S
+
+
 def pace_for(rate_per_host: float, *, peers: int = 1,
              min_tier: str = "low") -> tuple[str, str]:
     """`(cadence, volume)` reproducing `rate_per_host` flows a second across `peers` peers.
@@ -992,7 +1005,8 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
     for group, ports in sorted(dial_counts.items()):
         evidence = _evidence_persona(group, flow_rates, sink_fan, image_of)
         if evidence is not None:
-            out[f"cast-{group}"] = evidence
+            if evidence:
+                out[f"cast-{group}"] = evidence
             continue
         # How many emits this group's observed edge-row count supports. Replaces a fixed
         # `most_common(12)`, which over-served `generic-endpoint` (8 rows/host vs the
@@ -1214,6 +1228,8 @@ def _evidence_persona(group: str, rates: dict, sink_fan: dict,
             emit.update(peer_role=sink_sub_role(fanout), peer_scope="all")
         else:
             emit["peer_role"] = peer
+        if below_persona_floor(rates[(group, spec, peer)], peers=fanout):
+            continue
         emit["cadence"], emit["volume"] = pace_for(rates[(group, spec, peer)], peers=fanout)
         emits.append(emit)
     img = (image_of or {}).get(group, "")
@@ -1227,7 +1243,9 @@ def _evidence_persona(group: str, rates: dict, sink_fan: dict,
                 emits.append({"proto": "icmp", "peer_role": peer, "direction": "EW",
                               "optional": True, "cadence": c, "volume": v})
     if not emits:
-        return None
+        # Observed, but only OS background: no persona at all, NOT the budget composer (which
+        # would re-add the same sparse conversations at its own cadence).
+        return {}
     return {"persona": {
         "id": f"cast-{group}", "os_family": os_family, "drive": drive, "emits": emits,
         "requires": [],

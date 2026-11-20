@@ -170,3 +170,20 @@ def test_a_hosts_background_internet_traffic_does_not_move_its_router():
     tree = build_router_tree(noisy, HOSTS)
     assert tree.mismatches == []
     assert _by_segments(tree) == _by_segments(build_router_tree(ROUTES, HOSTS))
+
+
+def test_a_hosts_sparse_os_background_gets_no_persona():
+    """2 NTP flows an hour per server (systemd-timesyncd) is reproduced by the cast's own OS;
+    clamping it up to one fire per 600 s over-offered it 7x on the live `tier-test` round trip."""
+    from aximprint.synth.personas import below_persona_floor, synthesize_personas
+
+    assert below_persona_floor(2 / 3600) and not below_persona_floor(240 / 3600)
+    ents = [{"entity_key": "address:10.74.20.11", "locality": "local", "role": "dns-resolver",
+             "segment": SRV, "listen_ports": '["53/udp"]', "dial_ports": '["123/udp"]'},
+            {"entity_key": "address:185.125.190.56", "locality": "external", "role": None,
+             "listen_ports": '["123/udp"]', "dial_ports": "[]"}]
+    pit = {"ir_pit": [{"observed_from": 0.0, "observed_to": 3600.0}], "ir_entity": ents,
+           "ir_edge": [{"src_key": "address:10.74.20.11", "dst_key": "address:185.125.190.56",
+                        "proto": "ntp", "flows": 2}],
+           "ir_traffic_profile": []}
+    assert "cast-dns-resolver" not in synthesize_personas(pit)
