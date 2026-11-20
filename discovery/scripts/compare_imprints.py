@@ -44,7 +44,29 @@ def load(store, segs):
             continue
         flows[(f"{segs[sv[1]]}:{sv[2] or '-'}", dst, proto)] += n
     rate = {k: n / members[tuple(k[0].split(":", 1))] / hours for k, n in flows.items()}
-    return {"pit": pid, "hours": round(hours, 2), "hosts": hosts, "rate": rate}
+    # Routed shape (IR 1.7): the dominant router-hop count between mapped segment pairs, and from
+    # each mapped segment to the internet (any unmapped /24 -- the original's emulated internet,
+    # the cast's sink). Far peers (more than 3 routers) are the real internet beyond a WAN.
+    hop_votes = defaultdict(Counter)
+    try:
+        rows = c.execute("select src_segment, dst_segment, src_hops, dst_hops, flows from ir_route "
+                         "where pit_id=?", [pid]).fetchall()
+    except duckdb.Error:
+        rows = []
+    for s_seg, d_seg, hs, hd, n in rows:
+        if hs is None or hd is None:
+            continue
+        a, b = segs.get(s_seg), segs.get(d_seg)
+        if a is None and b is None:
+            continue
+        if (a is None or b is None) and (hs if a is None else hd) > 3:
+            continue
+        key = tuple(sorted((a or "EXT", b or "EXT")))
+        if key[0] != key[1]:
+            hop_votes[key][hs + hd] += n
+    hops = {k: v.most_common(1)[0][0] for k, v in hop_votes.items()
+            if sum(v.values()) >= 20}
+    return {"pit": pid, "hours": round(hours, 2), "hosts": hosts, "rate": rate, "hops": hops}
 
 
 def main():
@@ -61,6 +83,10 @@ def main():
         for k in keys:
             na, nb = A["hosts"][s][k], B["hosts"][s][k]
             print(f"  {s} {k[0]:<18} {k[1]:<22} A={na} B={nb} {'OK' if na == nb else 'DIFF'}")
+    print("\nROUTER HOPS between segments (from TTL): A vs B")
+    for k in sorted(set(A["hops"]) | set(B["hops"])):
+        ha, hb = A["hops"].get(k), B["hops"].get(k)
+        print(f"  {k[0]} <-> {k[1]:<4} A={ha} B={hb} {'OK' if ha == hb else 'DIFF'}")
     print("\nFLOWS per source host per hour: A vs B (B/A)")
     keys = sorted(set(A["rate"]) | set(B["rate"]), key=lambda k: -(A["rate"].get(k, 0)))
     for k in keys:
