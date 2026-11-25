@@ -30,10 +30,12 @@ from axrange.ir.schema import Node
 from axrange.ops.registry import IdempotencyClass, OpKind, get_op
 from axrange.overlays.default_agents import (
     UNCONDITIONAL_DEFAULT_KINDS,
+    default_adversary_entry,
     default_defense_entry,
     default_exporter_entry,
     is_opted_out,
     resolve_default_kinds,
+    resolve_default_on,
 )
 from axrange.planner import build_plan
 from axrange.planner.cluster import ClusterContext
@@ -573,3 +575,126 @@ def test_ref_240_flags_non_host_adversary_target(manifests):
 def test_ref_240_silent_for_host_target(manifests):
     result = validate_full(text=_ADV_SCN_TEXT, manifests=manifests)
     assert "REF-240" not in _ids(result)
+
+
+# ---------------------------------------------------------------------------
+# per-node agent controls: default_agents_on (adversary opt-in) / _off
+# ---------------------------------------------------------------------------
+
+
+def test_registry_resolve_default_on_and_adversary_entry():
+    assert resolve_default_on(Node(id="h")) == []
+    assert resolve_default_on(Node(id="h", default_agents_on=["adversary"])) == ["adversary"]
+    assert resolve_default_on({"default_agents_on": ["adversary", "bogus"]}) == ["adversary"]
+    assert resolve_default_on({}) == []
+    assert default_adversary_entry("h1") == {"id": "default-adversary-h1", "group": "red"}
+
+
+def _sweep_plan(manifests, on_a=False, off_b=None):
+    text = _DEFAULTS_TEXT.format(flag="")
+    if on_a:
+        text = text.replace(
+            "{ id: h-a, kind: host,", "{ id: h-a, kind: host, default_agents_on: [adversary],", 1)
+    if off_b is not None:
+        text = text.replace("default_agents_off: [exporter]", f"default_agents_off: {off_b}")
+    parsed = parse_ir(text=text)
+    ctx = ClusterContext.single_node("pxtest1", sensor_transport_ip="10.255.255.10")
+    plan = build_plan(parsed.ir, manifests, ctx, raw_ir=parsed.raw)
+    plan.freeze()
+    return plan
+
+
+def _adv_ops(plan):
+    return [
+        o for o in plan.ops.values()
+        if o.op_name == "install-agent" and o.inputs_resolved.get("agent_kind") == "adversary"
+    ]
+
+
+def test_default_agents_on_adversary_emits_one_op_per_opted_host(manifests):
+    ops = _adv_ops(_sweep_plan(manifests, on_a=True))
+    assert len(ops) == 1
+    r = ops[0].inputs_resolved
+    assert r["host_id"] == "h-a" and r["server"] == ""
+    assert r["agent_entry"] == {"id": "default-adversary-h-a", "group": "red"}
+
+
+def test_adversary_opt_in_survives_scenario_default_agents_false(manifests):
+    """Per-node adversary opt-in is decoupled from `scenario.default_agents`:
+    `false` kills only the blanket defense/exporter sweep."""
+    text = _DEFAULTS_TEXT.format(flag=", default_agents: false").replace(
+        "{ id: h-a, kind: host,", "{ id: h-a, kind: host, default_agents_on: [adversary],", 1)
+    parsed = parse_ir(text=text)
+    ctx = ClusterContext.single_node("pxtest1", sensor_transport_ip="10.255.255.10")
+    plan = build_plan(parsed.ir, manifests, ctx, raw_ir=parsed.raw)
+    plan.freeze()
+    adv = _adv_ops(plan)
+    assert len(adv) == 1 and adv[0].inputs_resolved["host_id"] == "h-a"
+    assert [o for o in plan.ops.values() if o.op_name == "install-defense-agent"] == []
+    assert [
+        o for o in plan.ops.values()
+        if o.op_name == "install-agent" and o.inputs_resolved.get("agent_kind") == "exporter"
+    ] == []
+
+
+def test_default_agents_on_absent_emits_no_adversary_and_keeps_defaults(manifests):
+    plan = _sweep_plan(manifests)
+    assert _adv_ops(plan) == []
+    defense = [o for o in plan.ops.values() if o.op_name == "install-defense-agent"]
+    exporter = [
+        o for o in plan.ops.values()
+        if o.op_name == "install-agent" and o.inputs_resolved.get("agent_kind") == "exporter"
+    ]
+    assert len(defense) == 2 and len(exporter) == 1  # h-b opted out of exporter
+
+
+def test_default_agents_off_defense_drops_the_op(manifests):
+    plan = _sweep_plan(manifests, off_b="[defense]")
+    defense = [o for o in plan.ops.values() if o.op_name == "install-defense-agent"]
+    assert {o.inputs_resolved["host_id"] for o in defense} == {"h-a"}
+
+
+def test_install_agent_adversary_server_falls_back_to_adapter_caldera():
+    fake = _FakeGA()
+    be = ConfigBackend(
+        AdapterConfig(o2_endpoints={"caldera": "http://10.9.9.9:8888"}),
+        rest_client=object(), guest_agent_factory=lambda client, node, **kw: fake,
+    )
+    out = be.run(
+        _agent_op("adversary"),
+        {"vmid": 101, "agent_id": "red1", "agent_kind": "adversary",
+         "agent_entry": {"id": "red1"}, "server": ""},
+        _ctx(),
+    )
+    assert out == {"agent_installed": True}
+    assert "10.9.9.9" in fake.written[agent_script_path("red1")]
+
+
+def test_install_agent_adversary_no_server_anywhere_still_errors():
+    with pytest.raises(AdapterError) as e:
+        _backend(_FakeGA()).run(
+            _agent_op("adversary"),
+            {"vmid": 101, "agent_id": "red1", "agent_kind": "adversary",
+             "agent_entry": {"id": "red1"}, "server": ""},
+            _ctx(),
+        )
+    assert e.value.error_class == "agent-no-server"
+
+
+def test_ref_290_300_reject_bad_agent_values(manifests):
+    text = _DEFAULTS_TEXT.format(flag="").replace(
+        "default_agents_off: [exporter]", "default_agents_off: [adversary, exporter],"
+        " default_agents_on: [defense]")
+    result = validate_full(text=text, manifests=manifests)
+    f290 = [f for f in result.findings if f.rule_id == "REF-290"]
+    f300 = [f for f in result.findings if f.rule_id == "REF-300"]
+    assert [f.extra["value"] for f in f290] == ["adversary"]
+    assert [f.extra["value"] for f in f300] == ["defense"]
+
+
+def test_ref_290_300_silent_for_valid_values(manifests):
+    text = _DEFAULTS_TEXT.format(flag="").replace(
+        "default_agents_off: [exporter]", "default_agents_off: [exporter],"
+        " default_agents_on: [adversary]")
+    ids = _ids(validate_full(text=text, manifests=manifests))
+    assert "REF-290" not in ids and "REF-300" not in ids

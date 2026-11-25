@@ -107,6 +107,10 @@ export interface TeNode {
   countValue: number;
   nets: TeNet[];
   requires: string[];
+  /** `default_agents_off:` -- baked-in agents (`defense`, `exporter`) this host opts out of. */
+  defaultAgentsOff: string[];
+  /** `default_agents_on:` -- opt-in agents (`adversary`, the Sandcat agent) this host takes. */
+  defaultAgentsOn: string[];
   resources: Record<string, string | number> | null;
   members: TeMember[];
   source: TeSource | null;
@@ -176,8 +180,8 @@ export function nodeOfEnd(te: Pick<TeModel, "nodes">, device: string): { node: T
   return null;
 }
 
-const NODE_KEY_ORDER = ["name", "role", "kind", "stp", "image", "requires", "resources", "count", "net", "nets", "routing", "members", "source", "confidence", "vantage", "when", "install", "provides", "joins", "persona", "observation"];
-const KNOWN_NODE_KEYS = new Set(["name", "role", "kind", "image", "count", "net", "nets", "requires", "resources", "routing", "members", "source", "confidence", "vantage"]);
+const NODE_KEY_ORDER = ["name", "role", "kind", "stp", "image", "requires", "resources", "count", "net", "nets", "routing", "members", "source", "confidence", "vantage", "when", "install", "provides", "joins", "default_agents_off", "default_agents_on", "persona", "observation"];
+const KNOWN_NODE_KEYS = new Set(["name", "role", "kind", "image", "count", "net", "nets", "requires", "resources", "routing", "members", "source", "confidence", "vantage", "default_agents_off", "default_agents_on"]);
 
 function routingOf(raw: YNode | null): TeRouting | null {
   if (!raw || raw.kind !== "map") return null;
@@ -295,6 +299,8 @@ export function readTe(text: string): TeModel {
         countValue: c.value,
         nets: netsOf(it.value),
         requires: stringList(get(it.value, "requires")),
+        defaultAgentsOff: stringList(get(it.value, "default_agents_off")),
+        defaultAgentsOn: stringList(get(it.value, "default_agents_on")),
         resources: res ? resources : null,
         members,
         source: sourceOf(get(it.value, "source")),
@@ -601,11 +607,26 @@ export function unlinkSegment(text: string, name: string): string {
 /** Set (or with `null`, remove) a scalar field of a node group, keeping the
  *  node's other lines; a new key lands at its conventional place. */
 export function setNodeField(text: string, name: string, key: "name" | "role" | "image" | "count" | "kind" | "stp", value: string | number | null): string {
+  const raw = value === null ? null : typeof value === "number" ? String(value) : key === "count" && /^\$\{.*\}$/.test(value) ? JSON.stringify(value) : encodeScalar(value);
+  return setNodeRaw(text, name, key, raw);
+}
+
+/** Add or remove one member of a node's agent list (`default_agents_off` / `default_agents_on`); the
+ *  key is created as a flow sequence on first use and removed when the list empties. */
+export function setNodeListMember(text: string, name: string, key: "default_agents_off" | "default_agents_on", value: string, present: boolean): string {
+  const node = readTe(text).nodes.find((n) => n.name === name);
+  if (!node) throw new Error(`no node group named '${name}'`);
+  const cur = key === "default_agents_off" ? node.defaultAgentsOff : node.defaultAgentsOn;
+  const next = present ? (cur.includes(value) ? cur : [...cur, value]) : cur.filter((x) => x !== value);
+  if (next.length === cur.length && next.every((x, i) => x === cur[i])) return text;
+  return setNodeRaw(text, name, key, next.length ? `[${next.map(encodeScalar).join(", ")}]` : null);
+}
+
+function setNodeRaw(text: string, name: string, key: string, raw: string | null): string {
   const t = new TeText(text);
   const it = t.node(name);
   const m = it.value as YMap;
   const e = entry(m, key);
-  const raw = value === null ? null : typeof value === "number" ? String(value) : key === "count" && /^\$\{.*\}$/.test(value) ? JSON.stringify(value) : encodeScalar(value);
   // A node written as one flow line is rewritten in place (2026-11-21: the line splices below cut it
   // apart, as `setNodeNets` once did -- an image switch on `- { name: agg-2, ... }` broke the node).
   if (m.flow && m.flowLine !== undefined) {

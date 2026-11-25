@@ -21,6 +21,10 @@ kind, in which case the default is skipped (dedup, code-review mandatory fix,
 2026-07-11 -- two `install-defense-agent` ops would both write
 `/var/ossec/etc/ossec.conf`; see `hosts_with_explicit_defense_tool`).
 
+Adversary (Sandcat) is a per-node OPT-IN (`node.default_agents_on: ["adversary"]`),
+not a blanket default; it now also has a te-side deploy-time path (server
+resolved at exec from the adapter's o2_endpoints["caldera"]).
+
 Pure data/lookup helpers only -- no adapter/config_exec/planner imports (see
 the package docstring); consumed by `planner/pass1_emit.py`.
 """
@@ -65,6 +69,23 @@ def is_opted_out(node: Any, kind: str) -> bool:
     if off is None and isinstance(node, dict):
         off = node.get("default_agents_off")
     return kind in (off or [])
+
+
+OPT_IN_KINDS: tuple[str, ...] = ("adversary",)
+
+
+def default_adversary_entry(host_id: str) -> dict[str, Any]:
+    """A synthesized agent-entry dict for `host_id`'s opt-in Sandcat agent,
+    consumed by `install-agent` (agent_kind="adversary")."""
+    return {"id": f"default-adversary-{host_id}", "group": "red"}
+
+
+def resolve_default_on(node: Any) -> list[str]:
+    """Recognized opt-IN kinds listed in `node.default_agents_on` (dict or Node)."""
+    on = getattr(node, "default_agents_on", None)
+    if on is None and isinstance(node, dict):
+        on = node.get("default_agents_on")
+    return [k for k in OPT_IN_KINDS if k in (on or [])]
 
 
 def resolve_default_kinds(node: Any) -> list[str]:

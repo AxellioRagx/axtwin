@@ -38,6 +38,7 @@ import {
   renameNode as teRenameNode,
   renameSegment as teRenameSegment,
   setNodeField as teSetNodeField,
+  setNodeListMember as teSetNodeListMember,
   setNodeNets,
   setSegmentField as teSetSegmentField,
   setTwinDescription,
@@ -173,7 +174,7 @@ export function withExternalGroups(model: DocModel): TeModel {
     ...model.te,
     nodes: [...model.te.nodes, ...ext.map((e): TeNode => ({
       name: e.group, kind: "host", role: e.role, image: "", count: e.count, countValue: e.count,
-      nets: [{ segment: e.segment!, ip: null }], requires: [], resources: null, members: [],
+      nets: [{ segment: e.segment!, ip: null }], requires: [], defaultAgentsOff: [], defaultAgentsOn: [], resources: null, members: [],
       source: EMULATED_SOURCE, confidence: null, routing: null, otherKeys: [],
     }))],
   };
@@ -328,6 +329,10 @@ export function setAttachmentAddress(doc: WorkingDoc, model: DocModel, node: str
 
 export function setNodeField(doc: WorkingDoc, node: string, key: "role" | "image" | "count" | "kind" | "stp", value: string | number | null): Files {
   return withTe(doc, (t) => teSetNodeField(t, node, key, value));
+}
+
+export function setNodeAgent(doc: WorkingDoc, node: string, key: "default_agents_off" | "default_agents_on", value: string, present: boolean): Files {
+  return withTe(doc, (t) => teSetNodeListMember(t, node, key, value, present));
 }
 
 export function renameNode(doc: WorkingDoc, model: DocModel, from: string, to: string): Files {

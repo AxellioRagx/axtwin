@@ -172,6 +172,19 @@ def test_install_generates_app_and_binding():
     }
 
 
+def test_per_node_agent_controls_round_trip_into_ir():
+    cfg = _flat_config()
+    cfg["twin_config"]["nodes"][1]["default_agents_off"] = ["exporter"]
+    cfg["twin_config"]["nodes"][1]["default_agents_on"] = ["adversary"]
+    ir, _ = expand_twin_config_raw(cfg)
+    nodes = {n["id"]: n for n in ir["layers"]["infra"]["nodes"]}
+    for nid in ("ws01", "ws02"):
+        assert nodes[nid]["default_agents_off"] == ["exporter"]
+        assert nodes[nid]["default_agents_on"] == ["adversary"]
+    assert "default_agents_off" not in nodes["gw"]
+    assert "default_agents_on" not in nodes["gw"]
+
+
 # ---------------------------------------------------------------------------
 # `tap_points:` is REMOVED (`docs/WORK_ORDER_tap_eligibility.md` D3,
 # Authority: user, 2026-07-28) -- a twin config authors no tap-related

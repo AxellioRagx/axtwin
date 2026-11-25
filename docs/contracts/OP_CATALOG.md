@@ -1220,7 +1220,12 @@ The three optional overlay dimensions (IR §8). Each is materialized only when t
     Emitted either from a declared `overlays.adversary[].targets:` entry
     (agent_kind=adversary) or from the default-agent-set sweep when
     `scenario.default_agents` is not `false` (agent_kind=exporter; per-node
-    `default_agents_off` opts a host out). One op per (agent, host) pair.
+    `default_agents_off` opts a host out). Also emitted at twin-deploy time as the
+    per-node adversary OPT-IN: `node.default_agents_on: ["adversary"]` yields an
+    agent_kind=adversary op regardless of `scenario.default_agents` (2026-11-25).
+    For agent_kind=adversary `server` comes from the overlay entry, or -- when empty --
+    from the adapter's `o2_endpoints["caldera"]` (`O2_CALDERA_URL`) at exec time.
+    One op per (agent, host) pair.
   inputs:
     agent_id: agent-id:str
     agent_kind: str                      # "exporter" | "adversary"

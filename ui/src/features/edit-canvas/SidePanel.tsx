@@ -39,6 +39,7 @@ import {
   setLinkField,
   setMemberRole,
   setNodeField,
+  setNodeAgent,
   setPersona,
   setSegmentField,
   setSensorsOnTaps,
@@ -1073,6 +1074,20 @@ function TeNodePanel(p: SidePanelProps & { name: string }) {
           </Field>
         );
       })()}
+      {n.kind === "host" ? (
+        <>
+          <h5>Agents</h5>
+          {([
+            { id: "exporter", label: "Prometheus exporter", key: "default_agents_off" as const, value: "exporter", on: !n.defaultAgentsOff.includes("exporter"), invert: true, hint: undefined },
+            { id: "defense", label: "Wazuh (defense)", key: "default_agents_off" as const, value: "defense", on: !n.defaultAgentsOff.includes("defense"), invert: true, hint: undefined },
+            { id: "sandcat", label: "Sandcat (Caldera attack agent)", key: "default_agents_on" as const, value: "adversary", on: n.defaultAgentsOn.includes("adversary"), invert: false, hint: "installs at deploy, beacons to the O2 Caldera server" },
+          ]).map((a) => (
+            <Field key={a.id} label={a.label} hint={a.hint}>
+              <input type="checkbox" aria-label={a.label} data-testid={`agent-${a.id}`} checked={a.on} disabled={ro} onChange={() => p.apply(`agents of ${n.name}`, (d) => setNodeAgent(d, n.name, a.key, a.value, a.invert ? a.on : !a.on))} />
+            </Field>
+          ))}
+        </>
+      ) : null}
       {n.kind === "host" ? <TrafficLines {...p} group={n.name} /> : null}
       {bound ? (
         <>

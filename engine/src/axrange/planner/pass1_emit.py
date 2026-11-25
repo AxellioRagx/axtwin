@@ -56,10 +56,12 @@ from axrange.manifest.schema import BindingVersion
 from axrange.overlays.default_agents import (
     DEFAULT_DEFENSE_TOOL,
     EXPORTER_TOOL_ALIASES,
+    default_adversary_entry,
     default_defense_entry,
     default_exporter_entry,
     hosts_with_explicit_defense_tool,
     resolve_default_kinds,
+    resolve_default_on,
 )
 from axrange.ops.registry import (
     CleanupStrategy,
@@ -1660,9 +1662,19 @@ def _emit_overlays(
     # nodes), not the `nodes` param -- that also carries synthesized sensor/
     # router-injected nodes which are not default-agent targets in Stage A.
     default_agents_flag = ir.scenario.default_agents if ir.scenario is not None else None
-    if default_agents_flag is not False and ir.layers is not None:
-        explicit_wazuh_hosts = hosts_with_explicit_defense_tool(ir, DEFAULT_DEFENSE_TOOL)
-        explicit_exporter_hosts = hosts_with_explicit_defense_tool(ir, *EXPORTER_TOOL_ALIASES)
+    #
+    # The per-node Sandcat OPT-IN (`default_agents_on: [adversary]`) is
+    # decoupled from the scenario flag: it is a true per-node opt-in and is
+    # ALWAYS emitted, even under `scenario.default_agents: false`. Only the
+    # blanket defense + exporter sweep is gated on the flag.
+    blanket_on = default_agents_flag is not False
+    if ir.layers is not None:
+        explicit_wazuh_hosts = (
+            hosts_with_explicit_defense_tool(ir, DEFAULT_DEFENSE_TOOL) if blanket_on else set()
+        )
+        explicit_exporter_hosts = (
+            hosts_with_explicit_defense_tool(ir, *EXPORTER_TOOL_ALIASES) if blanket_on else set()
+        )
         for node in ir.layers.infra.nodes:
             host_id = node.id
             if host_id is None:
@@ -1672,7 +1684,7 @@ def _emit_overlays(
             image_id, _ = _binding_for_node(node, manifests)
             os_family = _os_family(image_id, manifests) or "linux"
             clone_id = _op_id(plan_id, "clone-vm", {"host": host_id})
-            for kind in resolve_default_kinds(node):
+            for kind in (resolve_default_kinds(node) if blanket_on else ()):
                 if kind == "defense":
                     if host_id in explicit_wazuh_hosts:
                         continue  # already covered by a hand-authored entry
@@ -1720,6 +1732,24 @@ def _emit_overlays(
                             inputs_from_outputs={"vmid": (clone_id, "vmid")},
                         )
                     )
+            if "adversary" in resolve_default_on(node):
+                a_entry = default_adversary_entry(host_id)
+                plan.add_op(
+                    _make_op(
+                        plan_id,
+                        "install-agent",
+                        {"agent": a_entry["id"], "host": host_id, "kind": "adversary"},
+                        inputs_resolved={
+                            "agent_id": a_entry["id"],
+                            "agent_kind": "adversary",
+                            "host_id": host_id,
+                            "agent_entry": a_entry,
+                            "server": "",  # resolved at exec from adapter o2_endpoints
+                            "os_family": os_family,
+                        },
+                        inputs_from_outputs={"vmid": (clone_id, "vmid")},
+                    )
+                )
 
     overlays = ir.overlays
     if overlays is None:
