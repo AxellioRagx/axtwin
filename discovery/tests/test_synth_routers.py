@@ -206,3 +206,17 @@ def test_a_hosts_own_mac_in_a_few_mixed_records_is_not_a_router_leg():
           {"address": "10.76.20.1", "mac": "02:gw", "flows": 3}]
     assert router_leg_addresses(routes, l2) == {"10.76.20.1"} | {
         f"64.131.47.{i}" for i in range(1, 5)}
+
+
+def test_both_segments_captured_reads_the_far_copy_not_the_sum():
+    # Two segments one router apart, both tapped: merged records read (0,0), (0,1), (1,1).
+    A, B, C = "10.76.20.0/24", "10.76.34.0/24", "10.76.7.0/24"
+    rows = [r(A, B, 0, 0, "a", "b") | {"flows": 3000},
+            r(A, B, 1, 1, "a", "b") | {"flows": 900},
+            r(A, B, 0, 1, "a", "b") | {"flows": 100},
+            r(A, C, 2, 2, "a", "c") | {"flows": 400},   # two routers: far copies read (2,2)
+            r(B, C, 0, 2, "b", "c") | {"flows": 300}]
+    tree = build_router_tree(rows, [A, B, C], onlink=[A, B, C])
+    assert tree is not None and not tree.mismatches
+    assert tree.dist(A, B) == 2 and tree.dist(A, C) == 4
+    assert not any(v.startswith("X:") for v in tree.kind)     # far+far is not a transit capture

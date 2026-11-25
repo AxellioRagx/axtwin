@@ -2146,10 +2146,15 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # no TTL, and a one-router network needs no tree).
     tree = None
     if segments and pit.get("ir_route"):
+        from aximprint.ir.locality import onlink_addresses
         from aximprint.synth.routers import build_router_tree
 
+        # Segments the vantage saw ON-LINK (own MACs): a flow between two of them was captured
+        # on both, which changes how its TTLs read (`routers._observations`).
+        onlink_segs = {c for c in (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or []))
+                       if c}
         tree = build_router_tree(pit["ir_route"],
-                                 [c for c in seg_name_of if c != SINK_CIDR])
+                                 [c for c in seg_name_of if c != SINK_CIDR], onlink=onlink_segs)
     if segments and tree is not None:
         _emit_router_tree(tree, pit, nodes, segments, seg_name_of, conduits_ref=None,
                           prov=prov, caveats=caveats, cidr_of=_cidr, pit_row=pit_row,

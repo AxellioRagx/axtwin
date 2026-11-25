@@ -131,7 +131,8 @@ def _vkey(v: str):
 # observations
 # --------------------------------------------------------------------------------------------
 
-def _observations(routes: Iterable[dict], segments: set[str]):
+def _observations(routes: Iterable[dict], segments: set[str],
+                  onlink: frozenset = frozenset()):
     """`(distances, transit_of)` from `ir_route` rows.
 
     `distances[(a, b)]` (a < b) is a Counter of edge-distances weighted by flows; `transit_of`
@@ -153,6 +154,24 @@ def _observations(routes: Iterable[dict], segments: set[str]):
     for r in routes:
         hs, hd, w = r.get("src_hops"), r.get("dst_hops"), int(r.get("flows") or 0)
         if hs is None or hd is None:
+            continue
+        # BOTH SIDES CAPTURED (2026-11-25). When the vantage sees both segments on-link, one
+        # routed flow is captured twice -- on the sender's segment before the routers, on the
+        # receiver's after them -- and the sensor merges the copies into one record whose two
+        # TTLs each come from EITHER copy. Each side then reads 0 (its near copy) or k (its far
+        # copy: it crossed all k routers to reach the other segment), so the sum reads 0, k or
+        # 2k and is the wrong statistic. Measured on the `new-corp` round trip (every segment
+        # tapped): of 4,787 flows between segments one router apart, 3,807 summed 0, 876 summed
+        # 2 and 104 summed 1. The distance is the side that read its far copy; a record where
+        # both read their near copy says nothing; and two far copies are not a transit capture.
+        both = r["src_segment"] in onlink and r["dst_segment"] in onlink
+        if both:
+            k = max(hs, hd)
+            if k == 0:
+                continue
+            a, b = leaf(r["src_segment"], k), leaf(r["dst_segment"], k)
+            if a is not None and b is not None and a != b:
+                note(a, b, 2 * k, w)
             continue
         key = None
         if hs > 0 and hd > 0:
@@ -227,11 +246,12 @@ def _insert(tree: RouterTree, x: str, known: dict[str, int]) -> None:
     _hang(tree, best_v, x, d1 - best_g, "seg")
 
 
-def build_router_tree(routes: Iterable[dict], segments: Iterable[str]) -> Optional[RouterTree]:
+def build_router_tree(routes: Iterable[dict], segments: Iterable[str],
+                      onlink: Iterable[str] = ()) -> Optional[RouterTree]:
     """The tree, or `None` when the evidence shows no more than one router (the cast keeps its
     single `gw` then, exactly as before -- including for a source with no TTL at all)."""
     segments = set(segments)
-    dist, _transits = _observations(routes, segments)
+    dist, _transits = _observations(routes, segments, frozenset(onlink))
     if not dist or max(dist.values()) <= 2:
         return None
     known: dict[str, dict[str, int]] = defaultdict(dict)
