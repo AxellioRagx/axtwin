@@ -81,7 +81,7 @@ def test_the_route_installer_is_persistent_and_refuses_anything_but_addresses():
 
 
 def test_a_conduit_across_a_router_chain_is_implemented():
-    from axrange.twinconfig.expand import _Leg, _NodeInstance, _has_joining_node
+    from axrange.twinconfig.expand import _Leg, _NodeInstance, conduit_implemented
     from axrange.twinconfig.schema import TwinConfigNode
 
     def inst(name, kind, segs):
@@ -91,5 +91,5 @@ def test_a_conduit_across_a_router_chain_is_implemented():
 
     tree = [inst("core", "router", ["t-a", "srv"]), inst("dist-a", "router", ["t-a", "users-a"]),
             inst("lone", "router", ["island", "x"])]
-    assert _has_joining_node(tree, "users-a", "srv")
-    assert not _has_joining_node(tree, "users-a", "island")
+    assert conduit_implemented(tree, "users-a", "srv")
+    assert not conduit_implemented(tree, "users-a", "island")
