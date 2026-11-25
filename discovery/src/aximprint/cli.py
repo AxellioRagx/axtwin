@@ -241,7 +241,8 @@ def _resolve_vantage(plugin, source: str, declared: str | None) -> str | None:
 def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: float | None,
              window_seconds: int, subbuckets: int, specs: list[tuple[str, str]],
              open_kwargs: dict | None = None,
-             vantage: str | None = None, network: str | None = None) -> list[dict]:
+             vantage: str | None = None, network: str | None = None,
+             scope: tuple = ()) -> list[dict]:
     """The one driver both verbs call: ingest -> window -> fan out to every sink.
 
     Every parameter after `source` is keyword-only (`S1`): `window_seconds`
@@ -290,6 +291,14 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
                # by inference — it just means two captures cannot be asserted to be of one
                # network, which `materialize`/`drift` then say out loud rather than assume.
                "network": network}
+    # Operator-declared address scope (`ingest/scope.py`): recorded in provenance only when set,
+    # so a run without it stamps exactly what it always did.
+    scope_filter = None
+    if scope:
+        from aximprint.ingest.scope import ScopeFilter
+        scope_filter = ScopeFilter(scope)
+        run_meta["scope"] = [str(n) for n in scope]
+        print(f"scope: {', '.join(run_meta['scope'])}")
     if run_meta["vantage"]:
         print(f"vantage: {run_meta['vantage']}"
               + (f", network: {network}" if network else ""))
@@ -341,7 +350,10 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
               flush=True)
 
     try:
-        for win in wm.process(plugin.events(source, ts_from, ts_to)):
+        events = plugin.events(source, ts_from, ts_to)
+        if scope_filter is not None:
+            events = scope_filter(events)
+        for win in wm.process(events):
             handle(win)
         for win in wm.finalize():
             handle(win)
@@ -380,6 +392,9 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
             sink.abort()
         raise
 
+    if scope_filter is not None:
+        print(f"scope kept {dict(scope_filter.kept)}, dropped {dict(scope_filter.dropped)}",
+              flush=True)
     return _close_all(opened)
 
 
@@ -405,6 +420,12 @@ def _print_sink_summary(summary: dict) -> None:
               f"coverage={cov}, oov_rows={v['oov_rows']}{note}")
 
 
+def _scope_arg(args) -> tuple:
+    from aximprint.ingest.scope import parse_scope
+
+    return parse_scope(getattr(args, "scope", None) or ())
+
+
 def cmd_ingest(args) -> int:
     """ingest -> window -> fan out to every configured sink (default: the belief store).
 
@@ -420,7 +441,8 @@ def cmd_ingest(args) -> int:
     specs += _parse_sink_specs(args.sink)
     summaries = _pipeline(args.plugin, args.source, ts_from=ts_from, ts_to=ts_to,
                          window_seconds=args.window, subbuckets=args.subbuckets,
-                         specs=specs, vantage=args.vantage, network=args.network)
+                         specs=specs, vantage=args.vantage, network=args.network,
+                         scope=_scope_arg(args))
     for summary in summaries:
         _print_sink_summary(summary)
     return 0
@@ -1476,6 +1498,11 @@ def main(argv=None) -> int:
                          "and what it was written to. Operator-declared: nothing in traffic "
                          "identifies it. Two captures declaring one network may be compared and "
                          "merged across vantages; without it, only identical sources compare")
+    pi.add_argument("--scope", action="append", default=[], metavar="CIDR",
+                    help="repeatable: the address space of the network being discovered, on a "
+                         "shared sensor. A flow is kept when either endpoint is inside; an "
+                         "identity/service fact when its address is. Drops are counted and "
+                         "printed. Default: no filter")
     pi.add_argument("--window", type=int, default=3600, help="window seconds (default 3600)")
     pi.add_argument("--subbuckets", type=int, default=12)
     pi.set_defaults(fn=cmd_ingest)

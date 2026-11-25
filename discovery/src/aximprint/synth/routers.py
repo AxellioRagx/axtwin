@@ -273,14 +273,32 @@ def invented_transit_cidrs(n: int, avoid: Iterable[str]) -> list[str]:
 
 
 def router_leg_addresses(routes: Iterable[dict], l2: Iterable[dict]) -> set[str]:
-    """Addresses whose OWN MAC is one a routed side arrived with: router legs, not hosts."""
+    """Addresses whose MAC is a router leg's: one routed sides arrive with AND that fronts more
+    addresses than a host's own MAC does (`ir.locality.OWN_MAC_MAX_ADDRESSES`).
+
+    A routed row alone is not enough (2026-11-25). A capture taken on both sides of a router sees
+    one routed flow twice -- before the hop with the sender's own MAC, after it with the router's
+    -- and the sensor merges the copies into one record whose TTL and MAC can come from different
+    copies. Measured on the `new-corp` round trip through XPress-SW-A: 48 addresses in one hour
+    had their OWN MAC on some `hops > 0` row, and every one of them that was not a `.1` was a
+    workstation or endpoint, folded into the gateway. What a host's MAC never does is front other
+    senders: on the source capture the edge router's MAC carried 109 addresses, each host's one.
+    A leg that fronts nobody else is still caught at network+1 by the compiler's own rule."""
+    from aximprint.ir.locality import OWN_MAC_MAX_ADDRESSES
+
+    l2 = list(l2)
     routed_macs = set()
     for r in routes:
         if (r.get("src_hops") or 0) > 0 and r.get("src_mac"):
             routed_macs.add(r["src_mac"])
         if (r.get("dst_hops") or 0) > 0 and r.get("dst_mac"):
             routed_macs.add(r["dst_mac"])
-    return {b["address"] for b in l2 if b.get("mac") in routed_macs}
+    fan: dict[str, set] = defaultdict(set)
+    for b in l2:
+        if b.get("mac") and b.get("address"):
+            fan[b["mac"]].add(b["address"])
+    return {b["address"] for b in l2 if b.get("mac") in routed_macs
+            and len(fan[b["mac"]]) > OWN_MAC_MAX_ADDRESSES}
 
 
 def transit_cidr(key: str, transits_macs: tuple, l2: Iterable[dict]) -> Optional[str]:

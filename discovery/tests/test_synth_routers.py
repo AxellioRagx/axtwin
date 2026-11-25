@@ -63,9 +63,12 @@ def test_the_far_internet_does_not_become_a_chain_of_routers():
 
 
 def test_router_legs_are_the_addresses_whose_own_mac_a_routed_side_arrived_with():
+    # routed senders arrive with the router's MAC, so it fronts them as well as its own address
     l2 = [{"address": "10.74.20.1", "mac": "core-srv", "flows": 9},
-          {"address": "10.74.20.12", "mac": "h1", "flows": 9}]
-    assert router_leg_addresses(ROUTES, l2) == {"10.74.20.1"}
+          {"address": "10.74.20.12", "mac": "h1", "flows": 9}] + [
+         {"address": f"10.74.1.{i}", "mac": "core-srv", "flows": 3} for i in range(2, 6)]
+    assert router_leg_addresses(ROUTES, l2) == {"10.74.20.1"} | {
+        f"10.74.1.{i}" for i in range(2, 6)}
 
 
 def test_an_observed_transit_takes_the_slash24_its_router_legs_bind_to():
@@ -187,3 +190,19 @@ def test_a_hosts_sparse_os_background_gets_no_persona():
                         "proto": "ntp", "flows": 2}],
            "ir_traffic_profile": []}
     assert "cast-dns-resolver" not in synthesize_personas(pit)
+
+
+def test_a_hosts_own_mac_in_a_few_mixed_records_is_not_a_router_leg():
+    # Both sides of the router tapped: the sensor merged the copies of a routed flow, so a
+    # quiet host's own MAC rides records at hops=1 -- even most of its records. It fronts no one.
+    routes = [
+        {"src_segment": "10.76.20.0/24", "dst_segment": "10.76.24.0/24", "src_hops": 1,
+         "dst_hops": 1, "src_mac": "02:aa", "dst_mac": "02:bb", "flows": 14},
+        {"src_segment": "10.76.20.0/24", "dst_segment": "64.131.47.0/24", "src_hops": 0,
+         "dst_hops": 18, "src_mac": "02:aa", "dst_mac": "02:gw", "flows": 2},
+    ]
+    l2 = [{"address": "10.76.20.5", "mac": "02:aa", "flows": 16}] + [
+          {"address": f"64.131.47.{i}", "mac": "02:gw", "flows": 1} for i in range(1, 5)] + [
+          {"address": "10.76.20.1", "mac": "02:gw", "flows": 3}]
+    assert router_leg_addresses(routes, l2) == {"10.76.20.1"} | {
+        f"64.131.47.{i}" for i in range(1, 5)}
