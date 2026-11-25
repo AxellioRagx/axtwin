@@ -90,3 +90,25 @@ def test_entity_without_decisive_evidence_keeps_its_window_verdict():
     out = L.infer([], [], [])
     assert L.entity_verdict(["10.0.0.5"], out, "local") == ("local", None)
     assert L.entity_verdict(["10.0.0.5"], out, None) == (None, None)
+
+
+def test_a_router_wider_than_a_guests_nics_gets_a_sibling_for_its_off_link_legs():
+    from aximprint.synth import compiler as C
+
+    n = C.MAX_ROUTER_LEGS + 6
+    segments = [{"name": f"seg-{i}", "cidr": f"10.9.{i}.0/24"} for i in range(n)]
+    nodes = [{"name": "gw", "role": "gw", "kind": "router", "image": "debian-12-cloud@v1",
+              "nets": [{"segment": s["name"]} for s in segments]}]
+    # the first 20 segments were seen on-link (own MACs); the rest only through a router
+    pit = {"ir_l2": [{"address": f"10.9.{i}.5", "mac": f"aa:00:00:00:00:{i:02x}"}
+                     for i in range(20)]}
+    caveats = []
+    C._split_wide_routers(nodes, segments, pit, cidr_of=lambda c: c,
+                          prov=lambda *a, **k: None, caveats=caveats)
+    gw, sib = nodes
+    assert len(gw["nets"]) == C.MAX_ROUTER_LEGS and sib["name"] == "gw-2"
+    moved = [l["segment"] for l in sib["nets"][1:]]
+    assert len(moved) == 7 and all(int(m.split("-")[1]) >= 20 for m in moved), moved
+    transit = sib["nets"][0]["segment"]
+    assert {"segment": transit} in gw["nets"] and transit.startswith("transit-split-")
+    assert caveats and "ONE router hop further" in caveats[0]

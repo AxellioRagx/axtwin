@@ -2212,6 +2212,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             f"own segment is NOT tapped — see the tap-plan caveat below for why that loses "
             f"nothing.")
 
+    _split_wide_routers(nodes, segments, pit, cidr_of=_cidr, prov=prov, caveats=caveats)
+
     # -- conduits ---------------------------------------------------------------
     seg_of = {e["entity_key"]: e["segment"] for e in placed}
     # Keyed on the OBSERVED cidr, because every caller looks up by the cidr the PIT carries.
@@ -2800,6 +2802,95 @@ def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, 
         + (f"{len(tree.mismatches)} observed distance(s) the tree does not reproduce: "
            f"{tree.mismatches[:5]}." if tree.mismatches else
            "Every observed router distance is reproduced."))
+
+
+#: Legs one cast router may carry. Proxmox gives a guest 32 NICs (`net0`..`net31`); every twin
+#: router also takes a WAN uplink, and one more is kept spare. Measured 2026-11-25: new-corp's hub
+#: `gw` gatewayed 36 segments (the source's sensor sat on a trunk of ~27 VLANs) and its
+#: `configure-cloud-init` was refused with HTTP 400 "Parameter verification failed".
+MAX_ROUTER_LEGS = 30
+
+
+def _split_wide_routers(nodes, segments, pit, *, cidr_of, prov, caveats) -> None:
+    """Give any router with more than `MAX_ROUTER_LEGS` legs a sibling for the overflow.
+
+    The overflow moves to a new router joined to the wide one by an invented /29 transit, so
+    every moved segment is ONE router hop further from the rest than the source showed -- a
+    platform-imposed deviation, reported in `caveats`. To keep the equivalent tap vantage (and
+    so the re-capture) intact, segments the source saw only through a router move first; an
+    on-link segment moves only if those are not enough. Transit legs and the sink never move:
+    they are what the router tree and the sink placement were built on.
+    """
+    from aximprint.ir.locality import onlink_addresses
+    from aximprint.synth.routers import invented_transit_cidrs
+
+    seg_by_name = {sg["name"]: sg for sg in segments}
+    onlink = {cidr_of(c) for c in (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or []))
+              if c}
+    routers = [n for n in nodes if n.get("kind") == "router"]
+    used = {n["name"] for n in nodes}
+    pending = list(routers)
+    while pending:
+        r = pending.pop(0)
+        legs = [leg["segment"] for leg in r.get("nets") or [] if isinstance(leg, dict)
+                and "segment" in leg]
+        if len(legs) <= MAX_ROUTER_LEGS:
+            continue
+
+        def _movable(name: str) -> bool:
+            sg = seg_by_name.get(name, {})
+            return (name != SINK_SEGMENT_NAME and sg.get("cidr") != SINK_CIDR
+                    and not name.startswith("transit-")
+                    and not any(name in [l.get("segment") for l in o.get("nets") or []
+                                         if isinstance(l, dict)]
+                                for o in routers if o is not r))
+
+        movable = [n for n in legs if _movable(n)]
+        movable.sort(key=lambda n: (seg_by_name.get(n, {}).get("cidr") in onlink, n))
+        # The wide router keeps MAX - 1 of its legs plus the new transit.
+        excess = len(legs) - (MAX_ROUTER_LEGS - 1)
+        moved = movable[:excess]
+        if len(moved) < excess:
+            caveats.append(f"router {r['name']!r} has {len(legs)} legs and only {len(moved)} can "
+                           f"move off it; it exceeds the platform's {MAX_ROUTER_LEGS + 2} NICs.")
+        if not moved:
+            continue
+        cidr = invented_transit_cidrs(1, [sg["cidr"] for sg in segments] + [SINK_CIDR])[0]
+        k = 1
+        while f"transit-split-{k}" in seg_by_name:
+            k += 1
+        tname = f"transit-split-{k}"
+        segments.append({"name": tname, "cidr": cidr, "zone_type": ZONE_TYPE,
+                         "source": "unconfirmed"})
+        seg_by_name[tname] = segments[-1]
+        prov(f"twin_config.segments[{len(segments) - 1}].cidr", COMPILER_CLASS,
+             "synth/compiler.py MAX_ROUTER_LEGS",
+             reason=f"synthetic: links {r['name']!r} to the sibling router carrying the legs "
+                    f"it has no NIC for; its address is invented")
+        i = 2
+        while f"{GATEWAY_NAME}-{i}" in used:
+            i += 1
+        sib_name = f"{GATEWAY_NAME}-{i}"
+        used.add(sib_name)
+        r["nets"] = [leg for leg in r["nets"] if leg["segment"] not in moved] + [{"segment": tname}]
+        sib = {"name": sib_name, "role": "gw", "kind": "router", "image": r["image"],
+               "nets": [{"segment": tname}] + [{"segment": n} for n in moved],
+               "source": "unconfirmed",
+               **({"vantage": r["vantage"]} if r.get("vantage") else {})}
+        nodes.append(sib)
+        routers.append(sib)
+        pending.append(sib)
+        prov(f"twin_config.nodes[{len(nodes) - 1}]", COMPILER_CLASS,
+             "synth/compiler.py MAX_ROUTER_LEGS",
+             reason=f"synthetic: carries {len(moved)} of {r['name']!r}'s legs past the platform's "
+                    f"per-guest NIC limit")
+        caveats.append(
+            f"router {r['name']!r} had {len(legs)} legs, more than a guest's NICs allow "
+            f"({MAX_ROUTER_LEGS} + WAN + spare): {len(moved)} segment(s) moved to sibling router "
+            f"{sib_name!r} behind {tname} ({cidr}) -- {', '.join(moved[:10])}"
+            f"{', ...' if len(moved) > 10 else ''}. Each is ONE router hop further from "
+            f"{r['name']!r}'s other segments than the source showed (a platform limit, not "
+            f"evidence); off-link segments moved first, so the tapped vantage is unchanged.")
 
 
 def _route_transits(routes) -> tuple:
