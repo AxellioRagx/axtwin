@@ -63,7 +63,11 @@ import json
 #: **`1.7`** (2026-11-20, the tiered round trip): `ir_route` and `ir_l2` added -- the routed-
 #: topology evidence (TTL-derived router hops and frame source MACs) the compiler rebuilds a tree
 #: of routers from. Additive, MINOR. A `1.6` store gains both tables (empty) on open.
-SCHEMA_VERSION = "1.7"
+#: **`1.8`** (2026-11-25, new-corp): `ir_locality` added -- the per-address inside/outside verdict
+#: inferred from decoded content (Kerberos/LDAP/SMB, site domain, DHCP options, DNS/SNI/HTTP names,
+#: certificate issuers) plus on-link evidence; a decisive one overrides `ir_entity.locality`.
+#: Additive, MINOR. A `1.7` store gains the table (empty) on open.
+SCHEMA_VERSION = "1.8"
 
 #: Evidence classes an IR row may carry, **in PRECEDENCE ORDER — the tuple IS the ranking**
 #: (`docs/WORK_ORDER_reference_ingest.md` D1; axRange `docs/design/14-operator-assertions.md` §2).
@@ -218,6 +222,9 @@ CREATE TABLE IF NOT EXISTS ir_route (
   flows BIGINT, windows INTEGER, evidence_class VARCHAR);
 CREATE TABLE IF NOT EXISTS ir_l2 (
   pit_id VARCHAR, address VARCHAR, mac VARCHAR, flows BIGINT, evidence_class VARCHAR);
+CREATE TABLE IF NOT EXISTS ir_locality (
+  pit_id VARCHAR, address VARCHAR, verdict VARCHAR, score INTEGER, content INTEGER,
+  confidence DOUBLE, decisive BOOLEAN, evidence VARCHAR, evidence_class VARCHAR);
 """
 
 #: Table -> ordered column names, parsed from `_SCHEMA` so the two can never disagree. This is

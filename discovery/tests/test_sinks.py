@@ -1382,7 +1382,9 @@ def test_multisink_run_matches_three_separate_single_sink_runs(tmp_path):
         "window_health", "profile_facts", "entity_roster",
         # `1.7`'s routed-topology evidence: empty on this Zeek fixture (conn.log carries no
         # TTL or MAC), compared all the same so a nondeterministic write would show.
-        "route_observations", "l2_bindings"}, compared
+        "route_observations", "l2_bindings",
+        # `1.8` content locality evidence (conn.log: only its `service` column can feed it).
+        "locality_hints"}, compared
     assert _table_rows(multi / "s.duckdb", "entity_roster"), \
         "entity_roster is empty, so comparing it would agree trivially (the fixture's " \
         "dhcp.log must anchor at least one entity)"

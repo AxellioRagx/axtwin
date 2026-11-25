@@ -111,6 +111,14 @@ class FlowEvent(Event):
     ttl_dst: Optional[int] = None
     mac_src: str = ""
     mac_dst: str = ""
+    #: Application-layer CONTENT the sensor decoded on this flow, as the locality-evidence channel
+    #: reads it (`windowing/locality_hints.py`, 2026-11-25): who is inside the monitored network
+    #: cannot be read off the path from every vantage (a tap behind a distribution router sees the
+    #: server farm and the internet arrive through one gateway MAC), but it can be read off what
+    #: the endpoints SAY -- a Kerberos realm, the SNI and issuer of a certificate, a DHCP domain.
+    #: A closed vocabulary (`locality_hints.HINT_FIELDS`); keys absent when the sensor said
+    #: nothing. Empty for a sensor that decodes no content.
+    hints: dict = field(default_factory=dict)
 
 
 @dataclass

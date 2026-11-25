@@ -233,6 +233,40 @@ _FLOW_FIELDS = (
     "flow.orig_ttl", "flow.resp_ttl", "flow.orig_mac", "flow.resp_mac",
 )
 
+#: `/api/flows` field -> `FlowEvent.hints` key (`locality_hints.HINT_FIELDS`). Locality evidence
+#: (`windowing/locality_hints.py`, 2026-11-25): decoded content that says who is inside, asked on
+#: the SAME read as the flow -- a field absent from a flow's protocol comes back empty, so this
+#: costs bytes on the flows that carry it and no extra request. Measured on corp-apcn-reader
+#: 6.1.1: one minute held the Kerberos realm, the LDAP base DN, 137 SNIs, 35 certificate issuers
+#: and 19 authoritative DNS answers.
+_HINT_FIELDS = {
+    "tls.sni": "sni", "http.host": "http_host",
+    "tls.cert.issuer_cn": "cert_issuer", "tls.cert.subject_cn": "cert_subject",
+    "tls.self_signed": "self_signed",
+    "krb.realm": "realm", "cldap.dns_domain": "ad_domain", "ldap.base_dn": "ldap_base_dn",
+    "dhcp.domain_name": "dhcp_domain", "dhcp.router": "dhcp_router",
+    "dhcp.dns_server": "dhcp_dns", "dhcp.relay_ip": "dhcp_relay",
+    "dns.query": "dns_query", "dns.flag_aa": "dns_aa",
+}
+_FLOW_FIELDS = _FLOW_FIELDS + tuple(_HINT_FIELDS)
+
+
+def _hints(r: dict) -> dict:
+    """The row's decoded locality evidence, keyed by `locality_hints.HINT_FIELDS`. A list value
+    (DHCP may carry several resolvers) is joined with `,`; empty, zero and false are dropped
+    except `dns_aa`/`self_signed`, whose truth is the point and whose absence says nothing."""
+    out = {}
+    for field_name, key in _HINT_FIELDS.items():
+        v = r.get(field_name)
+        if v in (None, "", [], 0, False, "0", "false"):
+            continue
+        if isinstance(v, (list, tuple)):
+            v = ",".join(str(x) for x in v if x not in (None, ""))
+            if not v:
+                continue
+        out[key] = v if key in ("dns_aa", "self_signed") else str(v)
+    return out
+
 
 def _ttl(raw) -> Optional[int]:
     """A TTL as the sensor reported it; `None` for absent or nonsense (ARP carries none)."""
@@ -555,6 +589,7 @@ class AxQueryPlugin(IngestPlugin):
             local_src=None, local_dst=None,
             ttl_src=_ttl(r.get("flow.orig_ttl")), ttl_dst=_ttl(r.get("flow.resp_ttl")),
             mac_src=_mac(r.get("flow.orig_mac")), mac_dst=_mac(r.get("flow.resp_mac")),
+            hints=_hints(r),
         )
 
     # -- endpoints --------------------------------------------------------------

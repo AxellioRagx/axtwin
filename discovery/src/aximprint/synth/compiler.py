@@ -103,6 +103,7 @@ from aximprint.operator_assertions import (
 )
 from aximprint.synth.personas import SINK_BUCKETS, sink_sub_role
 from aximprint.synth.services import LAB_REALM, listen_specs, parse_port
+from aximprint.windowing.segments import segment_of
 
 #: The sidecar's own version, and the ONLY schema string this package declares.
 #:
@@ -2540,7 +2541,29 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # (the flows are still captured at their source), and the sink hosts still materialize
     # carrying `segment = SINK_CIDR`, which is what the fingerprint's twin-side locality
     # override resolves against — it keys on the CIDR an entity reports, not on being tapped.
-    tapped = [s for s in segments if s["cidr"] != SINK_CIDR]
+    #
+    # THE EQUIVALENT VANTAGE (2026-11-25). The source capture saw some segments ON-LINK (a host's
+    # own MAC at zero routed hops, `ir_l2`) and every other one only through a router. Tapping
+    # every twin segment captures what the source never could -- a routed flow twice, and the
+    # inside of segments the source saw only from afar -- so the re-capture of a cast drifts from
+    # its source by construction. Bind only the segments the source saw on-link; the twin is then
+    # observed from where the source was observed, and re-discovery sees the same on-link /
+    # off-link split. A PIT with no L2 evidence (a sensor that reports no MACs) keeps the old
+    # every-segment plan: nothing says where its vantage was.
+    from aximprint.ir.locality import onlink_addresses
+    onlink_cidrs = {_cidr(c) for c in
+                    (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
+    tapped = [s for s in segments if s["cidr"] != SINK_CIDR
+              and (not onlink_cidrs or s["cidr"] in onlink_cidrs)]
+    if onlink_cidrs:
+        offlink = sorted(s["name"] for s in segments
+                         if s["cidr"] != SINK_CIDR and s["cidr"] not in onlink_cidrs)
+        if offlink:
+            caveats.append(
+                f"tap plan binds the equivalent vantage: {len(tapped)} segment(s) the source "
+                f"capture saw ON-LINK. {len(offlink)} segment(s) it saw only through a router "
+                f"are not tapped ({', '.join(offlink[:12])}{', ...' if len(offlink) > 12 else ''}), "
+                f"so a re-capture of this twin observes what the source observed.")
     tap_plan = {"tap-plan": {
         "target": twin_id,
         "bindings": [_cast_tap_binding(s, pit_row) for s in tapped]}}

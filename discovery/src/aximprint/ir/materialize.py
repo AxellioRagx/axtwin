@@ -549,6 +549,18 @@ def _l2_rows(store, since, as_of) -> tuple:
         params).fetchall())
 
 
+def _hint_rows(store, since, as_of) -> tuple:
+    """`locality_hints` summed over the span (`1.8`). A store written before the table existed
+    has none, which reads as no content evidence rather than an error."""
+    cond, params = _bound(since, as_of)
+    try:
+        return tuple(store.con.execute(
+            f"SELECT address, hint, detail, sum(flows) FROM locality_hints {cond} "
+            "GROUP BY ALL ORDER BY ALL", params).fetchall())
+    except Exception:  # noqa: BLE001 -- duckdb CatalogException on a pre-1.8 store
+        return ()
+
+
 def _capture_profile(rows: list[tuple]) -> list[dict]:
     """D7: `profile_facts` reaches the IR as `ir_capture_profile`, pooled across the span.
 
@@ -650,6 +662,8 @@ class EvidenceSnapshot:
     #: a test) still constructs; `resolve()` copies values into fresh dicts.
     routes: tuple = ()
     l2: tuple = ()
+    #: `_hint_rows` (`1.8`): content locality evidence, reduced over the span.
+    hints: tuple = ()
 
 
 def snapshot_evidence(store, as_of: Optional[float] = None,
@@ -693,6 +707,7 @@ def snapshot_evidence(store, as_of: Optional[float] = None,
         as_of=resolved_as_of,
         routes=_route_rows(store, since, resolved_as_of),
         l2=_l2_rows(store, since, resolved_as_of),
+        hints=_hint_rows(store, since, resolved_as_of),
     )
 
 
@@ -813,6 +828,11 @@ def resolve(ev: EvidenceSnapshot) -> dict:
     # is a generalization of, so a consumer asking "which taps saw this host" gets the same
     # column shape either way rather than a special case per PIT kind.
     entity_vantages = json.dumps([ctx["vantage"]]) if ctx["vantage"] else None
+    # `1.8`: inside/outside from decoded content + on-link evidence (`ir/locality.py`). A DECISIVE
+    # verdict over an entity's addresses replaces the window layer's (sensor flag or address
+    # shape); anything else leaves it as it was.
+    from aximprint.ir import locality as _locality
+    inferred = _locality.infer(ev.hints, ev.referenced_bindings, ev.l2)
     for source_entity in sorted(seen_of):
         identifiers, addresses = roster.get(source_entity, ([], [source_entity]))
         seen_addresses.update(addresses)
@@ -828,6 +848,8 @@ def resolve(ev: EvidenceSnapshot) -> dict:
             continue
         keyed[source_entity] = derived
         key, kind = derived
+        loc_before = locality.get(source_entity)
+        loc_after, _loc_row = _locality.entity_verdict(addresses, inferred, loc_before)
         cidr, seg_conf, seg_class = segment_of.get(source_entity, (None, None, None))
         role, role_conf, role_class = role_of.get(source_entity, (None, None, None))
         first_seen, last_seen = extents.get(source_entity, (None, None))
@@ -835,7 +857,7 @@ def resolve(ev: EvidenceSnapshot) -> dict:
             "pit_id": None, "entity_key": key, "key_kind": kind,
             "source_entity": source_entity,
             # `None` where nothing could judge it — never coerced to "external" (`LES-006`).
-            "locality": locality.get(source_entity),
+            "locality": loc_after,
             "segment": cidr, "segment_confidence": seg_conf,
             "segment_evidence_class": seg_class,
             "role": role, "role_confidence": role_conf,
@@ -966,7 +988,13 @@ def resolve(ev: EvidenceSnapshot) -> dict:
                          "flows": int(r[6]), "windows": int(r[7]),
                          "evidence_class": "observed"} for r in ev.routes],
            "ir_l2": [{"address": r[0], "mac": r[1], "flows": int(r[2]),
-                      "evidence_class": "observed"} for r in ev.l2]}
+                      "evidence_class": "observed"} for r in ev.l2],
+           # `1.8`: a CONCLUSION from observed content, hence `imputed`.
+           "ir_locality": [{"address": a, "verdict": r["verdict"], "score": r["score"],
+                            "content": r["content"], "confidence": r["confidence"],
+                            "decisive": r["decisive"], "evidence": json.dumps(r["evidence"]),
+                            "evidence_class": "imputed"}
+                           for a, r in sorted(inferred.items()) if not a.startswith("__")]}
     for table, rows in out.items():
         for row in rows:
             row["pit_id"] = pit["pit_id"]

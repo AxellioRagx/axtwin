@@ -1,6 +1,6 @@
 # SPEC — the network IR: a point-in-time structural representation
 
-**STATUS:** **VERSIONED — schema `1.7`.** This is the only versioned schema **in this project's
+**STATUS:** **VERSIONED — schema `1.8`.** This is the only versioned schema **in this project's
 data plane**, and the only place an `ir`-owned version field is permitted (`LES-001`, amended).
 Everything else — the event model, feature shapes, the plugin contract, the belief store — stays
 **incubating** and carries no version. Do not read this document as precedent for versioning any of
@@ -105,6 +105,7 @@ never named the artifact for the structural half.
 | `1.5` | `ir_pit.name`: a mutable label beside the identity (2026-10-28, user). The step that writes a PIT is called **bake** (`aximprint bake`; `materialize` stays as an alias). A `1.4` store gains the column on open, backfilled with the id | **additive** → MINOR |
 | `1.6` | `ir_pit.derived_from`: the id a save-as copy came from (`aximprint pit copy`, `docs/design/imprint-twin-split.md` §3.1). `NULL` on a baked PIT | **additive** → MINOR |
 | `1.7` | `ir_route` and `ir_l2` tables added: TTL-derived router hops and frame source MACs, the evidence a tree of routers is rebuilt from (2026-11-20, the tiered round trip). A `1.6` store gains both, empty, on open | **additive** → MINOR |
+| `1.8` | `ir_locality` table added: the per-address inside/outside verdict inferred from decoded content (Kerberos/LDAP/SMB/NetBIOS endpoints, the site's directory domain, DHCP gateway/resolver/relay, DNS/SNI/HTTP names, certificate issuers) and on-link evidence; a decisive one overrides `ir_entity.locality` (2026-11-25, new-corp). A `1.7` store gains it, empty, on open | **additive** → MINOR |
 
 **Why `1.4` exists, and why it carries two changes rather than one.**
 `docs/WORK_ORDER_reference_ingest.md` D1/D2/D-a.
@@ -613,6 +614,33 @@ leg's MAC in `ir_route` is tied to the leg's address. Summed from `l2_bindings`.
 | `mac` | VARCHAR | lower-case |
 | `flows` | BIGINT | |
 | `evidence_class` | VARCHAR | `observed` |
+
+### `ir_locality` — one row per (PIT, address)
+
+**Added at `1.8`.** Whether an address is inside the monitored network, inferred from what its
+traffic SAYS rather than from its shape or the path (`ir/locality.py`; the evidence is the belief
+store's `locality_hints`, `windowing/locality_hints.py`). Each kind of evidence counts once per
+address: `+internal-protocol` (endpoint of Kerberos/LDAP/SMB/NetBIOS/RPC) +3, `+site-domain`
+(spoke for the directory domain the capture itself names) +3, `+dhcp-router`/`-resolver`/`-relay`
++3, `+on-link` (its own MAC at the vantage, a MAC shared by at most two addresses) +2,
+`+internal-name` / `-public-name` (a name it serves or resolves from, by zone) +-2,
+`+authoritative-internal` / `-authoritative-public` +-2, `-public-ca` -2, `+private-cert` +1;
+`score` adds the address-shape prior (+-1). The verdict is **decisive** -- and only then overrides
+`ir_entity.locality` -- when the content alone reaches +2, or -2 for a public address and -4 for
+a private one. A private /24 whose hosts are decisively outside, none inside or on-link, takes
+its undecided hosts outside (`-segment-rollup`).
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `address` | VARCHAR | |
+| `verdict` | VARCHAR | `local` / `external` |
+| `score` | INTEGER | content + shape prior |
+| `content` | INTEGER | the content evidence alone |
+| `confidence` | DOUBLE | `min(0.99, 0.5 + 0.1*abs(score))`; 0.6 for a roll-up |
+| `decisive` | BOOLEAN | whether it overrides `ir_entity.locality` |
+| `evidence` | VARCHAR | JSON list of the kinds that voted, `+`/`-` prefixed |
+| `evidence_class` | VARCHAR | `imputed` (a conclusion from observed content) |
 
 ## Combining PITs
 

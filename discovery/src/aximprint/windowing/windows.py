@@ -17,6 +17,7 @@ from aximprint.events import (
 )
 from aximprint.windowing.entities import EntityResolver
 from aximprint.windowing.segments import locality, segment_of
+from aximprint.windowing.locality_hints import flow_hints
 from aximprint.windowing.sketches import DistinctCount, Quantiles, TopK
 
 TOP_PEERS = 64  # exact per-entity peer edges kept; tail spills to aggregate (brief §5.3)
@@ -553,6 +554,10 @@ class WindowResult:
     #: leg's MAC is tied to its address. Both defaulted, like the channels above.
     routes: list = field(default_factory=list)
     l2: list = field(default_factory=list)
+    #: Locality evidence from decoded content (2026-11-25, `windowing/locality_hints.py`): one
+    #: dict `{address, hint, detail, flows}` per distinct hint row in the window. Defaulted, like
+    #: the channels above.
+    hints: list = field(default_factory=list)
 
 
 #: Initial TTLs real stacks use (Linux/macOS 64, Windows 128, network gear 255). A received TTL
@@ -646,6 +651,7 @@ class WindowManager:
         self._edges: dict[tuple, EdgeAcc] = {}
         self._routes: Counter = Counter()
         self._l2: Counter = Counter()
+        self._hints: Counter = Counter()
         self._identity_delta: list[dict] = []
         self._counts: Counter = Counter()
         self._loss_pct: list[float] = []
@@ -897,6 +903,8 @@ class WindowManager:
 
     def _add_flow(self, ev: FlowEvent) -> None:
         self._add_route_evidence(ev)
+        for row in flow_hints(ev):
+            self._hints[row] += 1
         src = self.resolver.resolve(ev.src_ip, ev.ts)
         dst = self.resolver.resolve(ev.dst_ip, ev.ts)
         # floor(), not int(): int() truncates TOWARD ZERO, so a flow up to one
@@ -1223,8 +1231,10 @@ class WindowManager:
                                       for k, n in sorted(self._routes.items(),
                                                          key=lambda kv: tuple(map(str, kv[0])))],
                               l2=[{"address": a, "mac": m, "flows": n}
-                                  for (a, m), n in sorted(self._l2.items())])
-        self._routes, self._l2 = Counter(), Counter()
+                                  for (a, m), n in sorted(self._l2.items())],
+                              hints=[{"address": a, "hint": h, "detail": d, "flows": n}
+                                     for (a, h, d), n in sorted(self._hints.items())])
+        self._routes, self._l2, self._hints = Counter(), Counter(), Counter()
         self._nodes, self._edges = {}, {}
         self._identity_delta, self._counts, self._loss_pct = [], Counter(), []
         self._sensor_health, self._late = {}, 0

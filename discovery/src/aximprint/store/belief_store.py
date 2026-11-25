@@ -156,6 +156,8 @@ CREATE TABLE IF NOT EXISTS route_observations (
   src_hops INTEGER, dst_hops INTEGER, src_mac VARCHAR, dst_mac VARCHAR, flows BIGINT);
 CREATE TABLE IF NOT EXISTS l2_bindings (
   window_start DOUBLE, address VARCHAR, mac VARCHAR, flows BIGINT);
+CREATE TABLE IF NOT EXISTS locality_hints (
+  window_start DOUBLE, address VARCHAR, hint VARCHAR, detail VARCHAR, flows BIGINT);
 CREATE TABLE IF NOT EXISTS runs (
   started_at DOUBLE, finished_at DOUBLE, windows INTEGER,
   source VARCHAR, plugin VARCHAR, window_seconds INTEGER, subbuckets INTEGER,
@@ -313,6 +315,12 @@ class BeliefStore:
                 self.con.executemany(
                     "INSERT INTO l2_bindings VALUES (?, ?, ?, ?)",
                     [(ws, b["address"], b["mac"], b["flows"]) for b in l2])
+            # Locality evidence from decoded content (WindowResult.hints, 2026-11-25).
+            hints = getattr(win, "hints", None) or []
+            if hints:
+                self.con.executemany(
+                    "INSERT INTO locality_hints VALUES (?, ?, ?, ?, ?)",
+                    [(ws, h["address"], h["hint"], h["detail"], h["flows"]) for h in hints])
             self.con.execute("INSERT INTO window_health VALUES (?, ?, ?)",
                              (ws, win.window_seconds, json.dumps(win.health)))
         except BaseException:
