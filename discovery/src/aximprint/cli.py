@@ -1002,7 +1002,7 @@ def cmd_cast(args) -> int:
     # dialled them.
     from aximprint.synth.personas import (CHATTER_VARIANT_SUFFIX, LOCAL_VARIANT_SUFFIX,
                                           activity_bands, local_population, plan_assignments,
-                                          synthesize_personas)
+                                          synthesize_personas, drop_undrivable_emits)
 
     # ONE ROLE, SEVERAL SEGMENTS -> one role per segment. A persona addresses its peers by role
     # alone, and a twin node's role is what a persona is assigned by, so a `web-tier` on three
@@ -1017,6 +1017,13 @@ def cmd_cast(args) -> int:
                 for n in out["twin_config"]["twin_config"].get("nodes", [])
                 if n.get("role")}
     personas = synthesize_personas(persona_pit, image_of=image_of, chatter=not args.no_chatter)
+    personas, undrivable = drop_undrivable_emits(personas)
+    if undrivable:
+        out["caveats"].append(
+            f"{len(undrivable)} emit(s) dropped from command personas: their real client tool "
+            f"cannot put that transport on the wire (e.g. QUIC, 443/udp, is not curl's), and a "
+            f"substitute protocol would be one the source never spoke -- "
+            f"{'; '.join(undrivable[:8])}{'; ...' if len(undrivable) > 8 else ''}")
     if personas:
         nodes_all = out["twin_config"]["twin_config"].get("nodes", [])
         # Re-point every assignment at its synthesized persona. A role with no dial evidence

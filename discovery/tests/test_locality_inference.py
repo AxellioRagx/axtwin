@@ -112,3 +112,24 @@ def test_a_router_wider_than_a_guests_nics_gets_a_sibling_for_its_off_link_legs(
     transit = sib["nets"][0]["segment"]
     assert {"segment": transit} in gw["nets"] and transit.startswith("transit-split-")
     assert caveats and "ONE router hop further" in caveats[0]
+
+
+def test_a_command_persona_loses_only_the_emits_its_tools_cannot_drive():
+    from aximprint.synth.personas import drop_undrivable_emits
+
+    personas = {
+        "cast-a": {"persona": {"id": "cast-a", "drive": "command", "emits": [
+            {"proto": "https", "transport": "udp", "peer_role": "web"},     # QUIC: curl cannot
+            {"proto": "https", "transport": "tcp", "peer_role": "web"},
+            {"proto": "dns", "transport": "udp", "peer_role": "dns"},
+            {"proto": "icmp", "peer_role": "web"}]}},
+        "cast-b": {"persona": {"id": "cast-b", "drive": "command", "emits": [
+            {"proto": "https", "transport": "udp", "peer_role": "web"}]}},
+        "cast-c": {"persona": {"id": "cast-c", "drive": "scripted", "emits": [
+            {"proto": "https", "transport": "udp", "peer_role": "web"}]}},
+    }
+    out, dropped = drop_undrivable_emits(personas)
+    assert [e["proto"] for e in out["cast-a"]["persona"]["emits"]] == ["https", "dns", "icmp"]
+    assert "cast-b" not in out                     # nothing drivable left
+    assert out["cast-c"]["persona"]["emits"]       # scripted sends raw udp: untouched
+    assert dropped == ["cast-a: https/udp -> web", "cast-b: https/udp -> web"]

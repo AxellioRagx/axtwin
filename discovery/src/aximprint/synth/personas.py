@@ -431,6 +431,44 @@ COMMAND_PROTO_PACKAGES: dict[str, tuple[str, ...]] = {
 }
 
 
+#: proto -> the transports its axRange command template can put on the wire when an emit pins
+#: one (`axrange.personas.drivers.command._CommandTemplate.explicit_transports`). `icmp` is its
+#: own IP protocol: no transport applies. Measured 2026-11-25 on new-corp: corp clients' QUIC
+#: (443/udp) was cast as `https` + `transport: udp` on a command persona, and the curl template
+#: refused the whole persona at `tfc deploy` ("can only honour ['tcp'] on the wire").
+COMMAND_PROTO_TRANSPORTS: dict[str, frozenset] = {
+    "dns": frozenset({"tcp", "udp"}), "http": frozenset({"tcp"}), "https": frozenset({"tcp"}),
+    "smb": frozenset({"tcp"}), "icmp": frozenset(),
+}
+
+
+def drop_undrivable_emits(personas: dict) -> tuple[dict, list[str]]:
+    """Take out of every `drive: command` persona the emits its client tools cannot drive (a
+    pinned transport the proto's template cannot honour), rather than let the engine refuse the
+    whole persona. Returns `(personas, ["<persona>: <proto>/<transport> -> <peer>", ...])`; a
+    persona left with no emit is removed. Not re-cast as something else: a QUIC conversation
+    driven as TCP would be a protocol the source never spoke."""
+    dropped: list[str] = []
+    out = {}
+    for pid, doc in personas.items():
+        p = doc.get("persona", doc)
+        if p.get("drive") != "command":
+            out[pid] = doc
+            continue
+        keep = []
+        for e in p.get("emits", []):
+            t = e.get("transport")
+            ok = COMMAND_PROTO_TRANSPORTS.get(e.get("proto"))
+            if t and ok is not None and e.get("proto") != "icmp" and t not in ok:
+                dropped.append(f"{pid}: {e.get('proto')}/{t} -> {e.get('peer_role')}")
+                continue
+            keep.append(e)
+        if keep:
+            p["emits"] = keep
+            out[pid] = doc
+    return out, dropped
+
+
 def command_knobs() -> dict:
     """The `knobs` a cast command persona carries, matched to the cast's own servers.
 
