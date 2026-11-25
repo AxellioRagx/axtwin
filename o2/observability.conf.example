@@ -147,7 +147,7 @@ CALDERA_TCP_PORT=7010
 CALDERA_UDP_PORT=7011
 # Pinned git tag Caldera is built from (../caldera/Dockerfile) -- there is no
 # published Docker Hub image upstream, so this pins a SOURCE ref, not a registry tag.
-CALDERA_VERSION=5.0.0
+CALDERA_VERSION=5.3.0
 
 # --- Wazuh manager ---
 # 1514 is the agent EVENT channel -- Wazuh 4.x defaults to TCP (not UDP); the compose

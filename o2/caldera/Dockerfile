@@ -20,7 +20,7 @@
 # beacon fails TLS verification against the self-signed cert. Do not drop --insecure below
 # without updating that renderer's origin scheme to https:// in lockstep.
 
-ARG CALDERA_VERSION=5.0.0
+ARG CALDERA_VERSION=5.3.0
 
 # Single-stage: git/build-essential DO end up in the final runtime image (a couple
 # hundred MB of build tooling alongside Caldera itself) -- traded deliberately for
@@ -41,32 +41,14 @@ WORKDIR /usr/src/app
 # same rationale) is required (submodule plugins, see header). If CALDERA_VERSION ever
 # needs a non-tag ref, drop --depth 1/--shallow-submodules.
 #
-# UNVERIFIED (no network egress on the author box, per this stack's usual "author +
-# validate; live bring-up is human-gated" posture): confirm CALDERA_VERSION=5.0.0 is
-# the correct upstream tag SPELLING before the first live build --
-#   git ls-remote --tags https://github.com/mitre/caldera.git | grep -i 5.0.0
-# -- MITRE's tag naming has varied release-to-release (some are bare "4.2.0", others
-# carry a "v" prefix); a mismatched ARG fails this RUN loudly (git exits non-zero on
-# an unknown --branch), so worst case is a build failure, not a silent wrong checkout.
+# Upstream tags are bare ("5.3.0", no "v"), checked with `git ls-remote --tags` 2026-11-25.
 RUN git clone --recursive --shallow-submodules --branch "${CALDERA_VERSION}" --depth 1 \
         https://github.com/mitre/caldera.git . \
     && pip install --no-cache-dir -r requirements.txt
 
-# GAP-016 fix -- the real root cause of "every HTTP request returns a bare aiohttp 500,
-# no traceback" (diagnosed LIVE 2026-07-15, in-container, on this exact image; see
-# docs/PRODUCT_GAPS.md GAP-016 + docs/WORK_ORDER_o2_server_stack.md §3.3). The earlier
-# apispec/webargs-version-skew hypothesis is DISPROVEN -- apispec 6.10.0 / webargs 8.7.1
-# serve fine. The actual cause: aiohttp==3.9.3's BaseRequest.url passes the raw
-# `Host: <host>:<port>` header straight into yarl.URL.build(host=...), and yarl>=1.13
-# rejects any host containing ":" (`ValueError: Host 'localhost:8888' cannot contain
-# ':'`) -- on EVERY request, before routing/middleware ever runs. requirements.txt pins
-# aiohttp but NOT yarl, so yarl resolved to 1.24.2, an unpinned transitive. Pinning it
-# back to 1.9.4 (pre-1.13, validated end-to-end in the built image: full boot + GET /,
-# /api/docs/swagger.json, and several /api/v2/* routes all returned 200) is a
-# 5.0.0-specific patch -- upstream Caldera 5.3.0 (aiohttp 3.10.11) fixes this at the
-# source by switching BaseRequest.url to build via `authority=` instead of `host=`, so
-# this RUN can be dropped if CALDERA_VERSION ever moves to 5.3.0+.
-RUN pip install --no-cache-dir yarl==1.9.4
+# GAP-016 (every request a bare aiohttp 500: aiohttp 3.9.3 + yarl>=1.13 reject a
+# `Host: h:port` header) is fixed upstream in 5.3.0 (aiohttp 3.10.11), so the yarl==1.9.4
+# pin that 5.0.0 needed is gone. Going back below 5.3.0 needs it again (docs/PRODUCT_GAPS.md).
 
 # The magma plugin (Caldera's web UI, a git submodule) ships SOURCE only --
 # app/api/rest_api.py unconditionally serves plugins/magma/dist/assets/ at
@@ -88,9 +70,10 @@ RUN cd plugins/magma \
 #
 # - No curl/wget in this base image (LES-064) -- probe with python3 urllib, which is
 #   guaranteed present.
-# - Probe GET / , NOT /api/v2/health -- unauthenticated /api/v2/health 500s on Caldera
-#   5.0.0 for an UNRELATED reason (an upstream IndexError on anonymous access). / is the
-#   anonymous-safe route (serves the login page, 200). Do not "fix" this to /health.
+# - Probe GET / , NOT /api/v2/health -- unauthenticated /api/v2/health needs an API key
+#   (401 on 5.3.0; 5.0.0 500'd there on an upstream IndexError). / is the anonymous-safe
+#   route (serves the login page, 200). Do not "fix" this to /health. The Targets health
+#   probe in targets.yaml uses / for the same reason.
 # - Caldera takes a while to reach "All systems ready" -- poll in a retry loop rather
 #   than a single fixed sleep. Connection-refused/URLError means "still booting" (keep
 #   retrying); an HTTP 500 means the real bug is back (fail immediately, non-zero exit);
