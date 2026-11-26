@@ -166,6 +166,32 @@ def test_a_role_on_several_segments_is_qualified_per_segment():
     assert pit["ir_entity"][0]["role"] == "web-tier"          # the IR itself is untouched
 
 
+
+def test_qualifying_roles_per_segment_keeps_the_bands_the_compiler_named_nodes_by():
+    """Bands are decided within the BASE role (the compiler named the nodes by them); the
+    per-segment view must carry those, not re-band each segment's smaller population. Measured
+    on new-corp 2026-11-26: re-banding moved `light` from 10.80.78.114 to 10.80.20.56, so the
+    light node had no persona and the light persona had no node."""
+    from aximprint.cli import _qualify_split_roles
+    from aximprint.synth.personas import activity_bands
+
+    out = {"twin_config": {"twin_config": {
+        "segments": [{"name": "seg-10-74-20-0", "cidr": SRV}, {"name": "seg-10-74-10-0", "cidr": DMZ}],
+        "nodes": [{"name": "ws-light", "role": "ws", "net": "seg-10-74-10-0"},
+                  {"name": "ws", "role": "ws", "net": "seg-10-74-20-0"}]}},
+        "traffic_profile": {"traffic-profile": {"assignments": []}}, "caveats": []}
+    # base role `ws`: median 1000 -> `q` (10) is light. Per segment, SRV's own median would be
+    # 100, and `p` (100) would no longer be light relative to it, nor would `q` stay light alone.
+    vols = {"p": 100, "q": 10, "r": 1000, "s": 1000, "t": 5000}
+    ents = [{"entity_key": k, "role": "ws", "locality": "local",
+             "segment": DMZ if k == "q" else SRV} for k in vols]
+    prof = [{"entity_key": k, "bytes_per_window_q": [v, v, v]} for k, v in vols.items()]
+    pit = {"ir_entity": ents, "ir_traffic_profile": prof}
+    base = activity_bands(pit)
+    view = _qualify_split_roles(out, pit)
+    assert activity_bands(view) == base
+    assert base["q"] == "light"
+
 def test_a_hosts_background_internet_traffic_does_not_move_its_router():
     """Every twin router has its own WAN, so the lab's resolver reaching 1.1.1.1 through its
     own router reads as an external peer 2 routers away; 7 flows must not out-vote thousands."""

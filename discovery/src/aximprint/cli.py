@@ -819,7 +819,12 @@ def _qualify_split_roles(out: dict, pit: dict) -> dict:
     out["caveats"].append(
         f"role(s) {sorted(split)} sit on more than one segment and are qualified per segment "
         f"(`<role>-<segment>`), so personas address and are assigned to each group separately.")
+    from aximprint.synth.personas import BANDS_KEY, activity_bands
+
     view = copy.deepcopy(pit)
+    # Bands are decided on the BASE role, as the compiler decided them when it named the nodes;
+    # recomputed over the qualified roles they would disagree with the node names.
+    view[BANDS_KEY] = activity_bands(pit)
     for e in view.get("ir_entity") or []:
         if e.get("role") in split and e.get("locality") == "local" and e.get("segment"):
             e["role"] = qual(e["role"], segment_name(e["segment"]))

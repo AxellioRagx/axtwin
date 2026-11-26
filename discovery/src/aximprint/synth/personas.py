@@ -205,6 +205,10 @@ def sink_fanout_buckets(fanout: int) -> list[int]:
 _BAND_HEAVY, _BAND_LIGHT = 10.0, 0.1
 
 
+#: Key under which a PIT VIEW carries bands decided on its base roles (`activity_bands`).
+BANDS_KEY = "_activity_bands"
+
+
 def activity_bands(pit: dict) -> dict[str, str]:
     """`{entity_key: "heavy" | "light" | ""}` — where each host sits within its OWN role.
 
@@ -229,7 +233,16 @@ def activity_bands(pit: dict) -> dict[str, str]:
 
     An external entity now falls out of the mapping entirely and `.get(key, "")` reads it as
     the base band, which is the honest default: it is not a twin host, so it has no band.
+
+    A PIT view may carry the bands already decided (`BANDS_KEY`): `cli._qualify_split_roles`
+    renames roles per segment AFTER the compiler banded them on the base role, and recomputing
+    here over the per-segment roles moved hosts between bands (new-corp, 2026-11-26: the
+    compiler banded 10.80.78.114 `light`, the synthesizer banded 10.80.20.56 `light`, so the
+    light node had no persona and the light persona -- the only one dialling Kerberos/TCP at
+    the domain controller -- had no node).
     """
+    if BANDS_KEY in pit:
+        return dict(pit[BANDS_KEY])
     vol = {p["entity_key"]: _p50(p.get("bytes_per_window_q"))
            for p in pit.get("ir_traffic_profile", [])}
     ents = [e for e in pit.get("ir_entity", [])
