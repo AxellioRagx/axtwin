@@ -133,3 +133,25 @@ def test_a_command_persona_loses_only_the_emits_its_tools_cannot_drive():
     assert "cast-b" not in out                     # nothing drivable left
     assert out["cast-c"]["persona"]["emits"]       # scripted sends raw udp: untouched
     assert dropped == ["cast-a: https/udp -> web", "cast-b: https/udp -> web"]
+
+
+def test_a_host_segment_two_routers_share_names_the_hub_as_its_gateway():
+    from aximprint.synth import compiler as C
+
+    segments = [{"name": "seg-a", "cidr": "10.9.1.0/24"},       # hosts + gw + gw-2
+                {"name": "seg-b", "cidr": "10.9.2.0/24"},       # hosts + gw only
+                {"name": "transit-2", "cidr": "10.254.0.0/29"}, # gw-2 <-> gw-3, no hosts
+                {"name": "seg-c", "cidr": "10.9.3.0/24"}]
+    nodes = [{"name": "h1", "net": "seg-a"}, {"name": "h2", "net": "seg-b"},
+             {"name": "h3", "net": "seg-c"},
+             {"name": "gw", "kind": "router", "nets": [{"segment": "seg-a"}, {"segment": "seg-b"}]},
+             {"name": "gw-2", "kind": "router", "nets": [{"segment": "transit-2"},
+                                                         {"segment": "seg-a"}]},
+             {"name": "gw-3", "kind": "router", "nets": [{"segment": "seg-c"},
+                                                         {"segment": "transit-2"}]}]
+    caveats = []
+    C._name_shared_segment_gateways(nodes, segments, prov=lambda *a, **k: None, caveats=caveats)
+    assert segments[0]["gateway"] == "10.9.1.1"
+    assert not any("gateway" in s for s in segments[1:])    # lone router: the engine's network+1
+    assert caveats == ["1 host segment(s) carry more than one router; each names its first "
+                       "(hub-most) router as the guests' gateway: seg-a -> gw."]

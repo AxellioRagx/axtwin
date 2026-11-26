@@ -2218,6 +2218,7 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             f"nothing.")
 
     _split_wide_routers(nodes, segments, pit, cidr_of=_cidr, prov=prov, caveats=caveats)
+    _name_shared_segment_gateways(nodes, segments, prov=prov, caveats=caveats)
 
     # -- conduits ---------------------------------------------------------------
     seg_of = {e["entity_key"]: e["segment"] for e in placed}
@@ -2897,6 +2898,62 @@ def _split_wide_routers(nodes, segments, pit, *, cidr_of, prov, caveats) -> None
             f"{r['name']!r}'s other segments than the source showed (a platform limit, not "
             f"evidence); off-link segments moved first, so the tapped vantage is unchanged.")
 
+
+
+def _name_shared_segment_gateways(nodes, segments, *, prov, caveats) -> None:
+    """Give a HOST segment that two or more routers sit on an explicit `gateway:`.
+
+    The engine's expander reads a segment with >=2 router legs and no `gateway:` as a
+    router-to-router transit link and hands its guests NO default route
+    (`twinconfig/expand.py`, "a transit segment; no gateway auto-assignment"). The rebuilt router
+    tree can hang a stub router off a host segment -- measured 2026-11-26: new-corp's `gw-2` sat
+    on seg-10-80-64-0 beside `gw`, so that segment's resolvers could not reach the package mirror
+    and its workstation could not find the domain controller. The gateway named here is the
+    segment's network+1, which the expander binds to the FIRST router (in node order) with a leg
+    on the segment: the tree emits routers by size, so that is the hub-most one, the router the
+    segment's traffic to the rest of the twin and the sink crosses first. A segment whose
+    network+1 a node pins is left alone and reported.
+    """
+    routers_on: dict[str, list[str]] = {}
+    hosts_on: set[str] = set()
+    pinned: dict[str, set] = {}
+    for n in nodes:
+        legs = n.get("nets") or ([{"segment": n["net"]}] if n.get("net") else [])
+        for leg in legs:
+            if not isinstance(leg, dict) or not leg.get("segment"):
+                continue
+            if n.get("kind") == "router":
+                routers_on.setdefault(leg["segment"], []).append(n["name"])
+            else:
+                hosts_on.add(leg["segment"])
+            if leg.get("ip"):
+                pinned.setdefault(leg["segment"], set()).add(str(leg["ip"]))
+        if n.get("ip") and n.get("net"):
+            pinned.setdefault(n["net"], set()).add(str(n["ip"]))
+    named, refused = [], []
+    for i, sg in enumerate(segments):
+        name = sg["name"]
+        if sg.get("gateway") or name not in hosts_on or len(routers_on.get(name, ())) < 2:
+            continue
+        gw = str(next(ipaddress.ip_network(sg["cidr"], strict=False).hosts()))
+        if gw in pinned.get(name, ()):
+            refused.append(f"{name} ({gw} is a node's pinned address)")
+            continue
+        sg["gateway"] = gw
+        prov(f"twin_config.segments[{i}].gateway", COMPILER_CLASS,
+             "synth/compiler.py _name_shared_segment_gateways",
+             reason=f"synthetic: {len(routers_on[name])} routers sit on this host segment "
+                    f"({', '.join(routers_on[name])}); its guests default to "
+                    f"{routers_on[name][0]!r} at network+1")
+        named.append(f"{name} -> {routers_on[name][0]}")
+    if named:
+        caveats.append(
+            f"{len(named)} host segment(s) carry more than one router; each names "
+            f"its first (hub-most) router as the guests' gateway: {', '.join(named)}.")
+    if refused:
+        caveats.append(
+            f"{len(refused)} host segment(s) carry more than one router but no gateway could be "
+            f"named, so their guests have no default route: {', '.join(refused)}.")
 
 def _route_transits(routes) -> tuple:
     from aximprint.synth.routers import _observations
