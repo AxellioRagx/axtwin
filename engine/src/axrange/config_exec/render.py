@@ -645,6 +645,32 @@ def render_playbook(
     # apt-only: `ansible.builtin.package` (the non-apt branch) has no
     # `update_cache` parameter and would error on it.
     if package_manager == "apt" and install_actions:
+        # Quiesce the image's own apt timers FIRST (2026-11-26). A Debian cloud image runs
+        # `apt-daily` at boot; on dev45 one guest's boot-time `apt-get update` hung in its https
+        # fetch for 47+ minutes holding /var/lib/apt/lists/lock. The non-fatal refresh below
+        # then gave up on the lock and the install ran against the TEMPLATE's index: new-corp's
+        # dns-resolver-light-10-21-161 failed three attempts and a resume with "404 Not Found"
+        # for bind9 1:9.18.49-1~deb12u1 (the mirror had moved on to ~deb12u3). An index update
+        # is safe to interrupt; an unattended UPGRADE may be inside dpkg, so it is waited for
+        # (bounded) rather than killed. Disabling the timers also keeps unmodelled apt traffic
+        # out of a twin's capture. Non-fatal like the refresh: a guest without systemd
+        # still installs.
+        tasks.append(
+            {
+                "name": "quiesce apt-daily",
+                "ansible.builtin.shell": (
+                    "systemctl disable --now apt-daily.timer apt-daily-upgrade.timer "
+                    ">/dev/null 2>&1\n"
+                    "systemctl kill --signal=KILL apt-daily.service >/dev/null 2>&1\n"
+                    "systemctl stop apt-daily.service >/dev/null 2>&1\n"
+                    "for i in $(seq 1 60); do "
+                    "systemctl is-active --quiet apt-daily-upgrade.service || break; sleep 5; done\n"
+                    "true\n"
+                ),
+                "failed_when": False,
+                "changed_when": False,
+            }
+        )
         tasks.append(
             {
                 "name": "refresh apt cache",

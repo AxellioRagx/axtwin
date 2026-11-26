@@ -88,7 +88,8 @@ def test_render_apt_refreshes_cache_before_installing():
     pb = render_playbook([{"pkg": "nginx"}, {"pkg": "curl"}])
     doc = _parse_yaml(pb)
     tasks = doc[0]["tasks"]
-    first = tasks[0]
+    assert tasks[0]["name"] == "quiesce apt-daily"
+    first = tasks[1]
     assert first["ansible.builtin.apt"]["update_cache"] is True
     assert first["failed_when"] is False, "a failed refresh must not kill the play"
     # No `cache_valid_time`: it trusts apt's update-success TIMESTAMP rather
@@ -98,7 +99,22 @@ def test_render_apt_refreshes_cache_before_installing():
     # index exactly as before, i.e. this whole fix silently did not apply.
     assert "cache_valid_time" not in first["ansible.builtin.apt"]
     # ...and it is genuinely first, ahead of every install.
-    assert [t.get("name") for t in tasks[1:]] == ["install nginx", "install curl"]
+    assert [t.get("name") for t in tasks[2:]] == ["install nginx", "install curl"]
+
+
+def test_render_apt_quiesces_apt_daily_before_the_refresh():
+    """A Debian cloud image's boot-time `apt-daily` update can hang holding the lists lock;
+    the non-fatal refresh then gives up and the install runs on the template's index (dev45
+    2026-11-26: bind9 404 on new-corp's dns-resolver-light-10-21-161, three attempts and a
+    resume). The timers are stopped first; an index update is killed, an upgrade waited for."""
+    tasks = _parse_yaml(render_playbook([{"pkg": "bind9"}]))[0]["tasks"]
+    q = tasks[0]
+    assert q["name"] == "quiesce apt-daily" and q["failed_when"] is False
+    sh = q["ansible.builtin.shell"]
+    assert "disable --now apt-daily.timer apt-daily-upgrade.timer" in sh
+    assert "kill --signal=KILL apt-daily.service" in sh
+    assert "apt-daily-upgrade.service" in sh and "kill --signal=KILL apt-daily-upgrade" not in sh
+    assert tasks[1]["name"] == "refresh apt cache"
 
 
 def test_render_non_apt_gets_no_cache_refresh():
