@@ -1282,6 +1282,46 @@ def cmd_assertions(args) -> int:
     return 0
 
 
+def cmd_dimensions(args) -> int:
+    """Read axquery's dimension tables (`ingest/axquery/dimensions.py`) into a belief store as
+    `imported` facts: DHCP subnets -> segment membership, per-address app roles -> listens and
+    roles. Replace-by-source, so a re-run supersedes the previous read."""
+    from aximprint.ingest.axquery.dimensions import project, read_dimensions, save_raw
+    from aximprint.ingest.axquery.sources import AxQuerySource
+
+    src = AxQuerySource(args.source)
+    dims = read_dimensions(src)
+    store = BeliefStore(args.store)
+    try:
+        con = store.con
+        lo, hi = con.execute("SELECT min(window_start), max(window_start) FROM node_features"
+                             ).fetchone()
+        if lo is None:
+            print(f"aximprint dimensions: {args.store} holds no windows; ingest flows first",
+                  file=sys.stderr)
+            return 2
+        # The last window's END: windows are hourly (`WindowManager`'s default width).
+        span = (float(lo), float(hi) + 3600.0)
+        subjects = {e for (e,) in con.execute("SELECT DISTINCT entity FROM node_features").fetchall()}
+        listens: dict[str, set[str]] = {}
+        for subj, obj in con.execute("SELECT DISTINCT subject, object FROM assertions "
+                                     "WHERE predicate='listens_on' AND evidence_class <> ?",
+                                     ("imported",)).fetchall():
+            listens.setdefault(subj, set()).add(obj)
+        snapshot, stats = project(dims, as_of=float(lo), span=span,
+                                  source=f"axquery-dimensions:{src.base}",
+                                  subjects=subjects, observed_listens=listens)
+        summary = store.write_reference_snapshot(snapshot)
+    finally:
+        store.close()
+    raw = Path(f"{args.store}.axquery-dimensions.json")
+    save_raw(dims, raw)
+    print(json.dumps({"store": args.store, "raw": str(raw),
+                      "read": {k: len(v) for k, v in dims.items()},
+                      "projected": stats, **summary}, indent=2, default=str))
+    return 0
+
+
 def _resolve_reference_subjects(store, snapshot, dataclasses):
     """Map a reference document's IR `entity_key`s onto the belief store's own subject ids.
 
@@ -1684,6 +1724,14 @@ def main(argv=None) -> int:
     pn_i.add_argument("file", metavar="FILE")
     pn_i.add_argument("--store", default="imprint.duckdb", help="belief store path")
     pn.set_defaults(fn=cmd_assertions)
+
+    pdm = sub.add_parser(
+        "dimensions",
+        help="read an axquery source's dimension tables (subnets, addresses, devices) into a "
+             "belief store as `imported` facts")
+    pdm.add_argument("--source", required=True, help="axquery:<base-url>")
+    pdm.add_argument("--store", default="imprint.duckdb", help="belief store path")
+    pdm.set_defaults(fn=cmd_dimensions)
 
     pg = sub.add_parser("merge", help="combine PITs across vantages, or across time")
     pg.add_argument("--store", default="imprint-ir.duckdb", help="IR store path")

@@ -207,9 +207,16 @@ def segment_name(cidr: str) -> str:
     """A twin-config segment NAME for a CIDR — axRange requires both, and `name` is a
     node's `net:` reference, so it has to be an identifier rather than a CIDR string.
 
-    `10.80.72.0/24` -> `seg-10-80-72-0`. Deterministic and collision-free by construction
-    (the CIDR is recoverable from the name), which is what `LES-002` needs: a name that
-    sorted differently between two runs would renumber a published column.
+    `10.80.72.0/24` -> `seg-10-80-72-0`. Deterministic and collision-free (the CIDR is
+    recoverable from the name), which is what `LES-002` needs: a name that sorted differently
+    between two runs would renumber a published column.
+
+    A prefix other than the default (`/24` IPv4, `/64` IPv6) is APPENDED: `10.20.192.0/20` ->
+    `seg-10-20-192-0-20`. Corrected 2026-11-29: the name dropped the length, so it was
+    collision-free only while every segment was a /24 -- the first DHCP-declared /20
+    (`ingest/axquery/dimensions.py`) shared `seg-10-20-192-0` with the /24 at its base.
     """
-    net, _, _bits = cidr.partition("/")
-    return "seg-" + net.replace(".", "-").replace(":", "-")
+    net, _, bits = cidr.partition("/")
+    name = "seg-" + net.replace(".", "-").replace(":", "-")
+    default = "64" if ":" in net else "24"
+    return name if not bits or bits == default else f"{name}-{bits}"

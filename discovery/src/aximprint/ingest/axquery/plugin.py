@@ -389,10 +389,10 @@ class AxQueryPlugin(IngestPlugin):
         "/api/entities": "server-side app census — no cursor, no time filter, 1.42 M rows; the "
                          "reachable prefix is ascending-address-ordered and therefore biased. "
                          "`apps[].type` is also largely derivable from the flows already read",
-        "/api/devices": "axquery's ROLE conclusions (`imputed` per the D1 carve-out) and the "
-                        "one thing here not derivable from flows — but same truncation: 925 "
-                        "rows at limit=5000 and `count` still rises with `limit`, so the API "
-                        "cannot even confirm that 925 is all of them",
+        # `/api/devices` (with `/api/addresses` and `/api/subnets/discover`) is READ since
+        # 2026-11-29 -- not by this flow plugin but by `aximprint dimensions`
+        # (`ingest/axquery/dimensions.py`): on the 6.1.1 generation it reads completely in one
+        # call (245 rows, count stable across limits), so the truncation below no longer holds.
         # REVISITED 2026-09-08 under the same rich-data directive that admitted `/api/events`
         # identity, and DELIBERATELY LEFT DECLINED — the directive does not change the fact that
         # the census carries NO address. Under R2's subject discipline it anchors nothing in the

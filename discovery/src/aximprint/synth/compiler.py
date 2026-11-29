@@ -1270,8 +1270,19 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             raise ValueError(
                 f"relocate: {len(live_sorted)} segments exceed the 256 a /16 can carry as /24s"
             )
-        for i, sg in enumerate(live_sorted):
-            reloc[sg["cidr"]] = f"{base[0]}.{base[1]}.{i}.0/24"
+        # The PREFIX LENGTH is kept (2026-11-29): a DHCP-declared /20 relocated to a /24 would
+        # change every guest's mask. Each segment takes an aligned block of /24 slots its own
+        # size (a /20 = 16 slots); anything narrower than a /24 still takes one whole slot.
+        cursor = 0
+        for sg in live_sorted:
+            bits = int(sg["cidr"].partition("/")[2] or 24)
+            span = 1 << max(0, 24 - bits)
+            cursor = -(-cursor // span) * span
+            if cursor + span > 256:
+                raise ValueError(f"relocate: segment {sg['cidr']} does not fit in the /16 "
+                                 f"after {cursor} /24 slots")
+            reloc[sg["cidr"]] = f"{base[0]}.{base[1]}.{cursor}.0/{min(bits, 24)}"
+            cursor += span
 
     def _cidr(observed: str) -> str:
         return reloc.get(observed, observed)
