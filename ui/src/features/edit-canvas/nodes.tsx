@@ -662,18 +662,45 @@ export function AnnotationNode(p: P) {
   );
 }
 
-/** The `+N more` lane of an over-budget site. */
+/** The `+N more` lane of an over-budget site; a site fold (closed, or open as its group frame's
+ *  header: the same words and counts, a chevron marking it open); an open
+ *  carrier's `fold N back`; and an open site's own "Show N more" inside its frame. The whole tile
+ *  is the toggle. */
 export function OverflowNode(p: P) {
   const d = p.data;
   if (d.kind !== "overflow") return null;
+  const site = Boolean(d.label);
+  const hosts = `${d.hosts ?? 0} host${d.hosts === 1 ? "" : "s"}`;
+  const cls = `cv-overflow${site ? " cv-site-fold" : ""}${site && d.expanded ? " cv-fold-head" : ""}${d.inFold ? " cv-fold-more" : ""}`;
+  const title = site ? (d.expanded ? `site ${d.label}: click to fold its segments back` : `site ${d.label}: click to show its segments`) : d.expanded ? "fold these back" : "show the rest of this branch";
   return (
-    <div className={`cv-overflow${d.label && !d.expanded ? " cv-site-fold" : ""}`} data-testid="canvas-overflow" data-fold={d.siteKey} data-expanded={d.expanded || undefined} style={{ width: p.width, height: p.height }} title={d.expanded ? "fold these back" : d.label ? `site ${d.label}: click to show its segments` : "show the rest of this branch"}>
-      <span>{d.expanded ? (d.label ? `${d.label} · fold` : `fold ${d.hidden} back`) : d.label ? d.label : `+${d.hidden} more`}</span>
-      <span className="muted">{d.expanded ? "click to collapse" : `${d.label ? "" : `of ${d.total} segments · `}${d.hosts ?? 0} host${d.hosts === 1 ? "" : "s"}`}</span>
+    <div className={cls} data-testid="canvas-overflow" data-fold={d.siteKey} data-expanded={d.expanded || undefined} style={{ width: p.width, height: p.height }} title={title} aria-expanded={site ? d.expanded : undefined}>
+      {site ? (
+        <>
+          <span className="cv-fold-label">
+            {d.expanded ? <span className="cv-fold-chevron" aria-hidden="true">{"\u25BE"}</span> : null}
+            {d.label}
+          </span>
+          <span className="muted">{hosts}</span>
+        </>
+      ) : (
+        <>
+          <span>{d.expanded ? `fold ${d.hidden} back` : d.inFold ? `Show ${d.hidden} more` : `+${d.hidden} more`}</span>
+          <span className="muted">{d.expanded ? "click to collapse" : `of ${d.total} segments · ${hosts}`}</span>
+        </>
+      )}
       <FoldFindingBadge id={p.id} />
       <Handles />
     </div>
   );
+}
+
+/** An open site's group frame: a faint rounded box behind its header (a tab on its top edge), its
+ *  row and their host rows. Presentation only: it takes no pointer events (`canvas.css`). */
+export function FoldFrameNode(p: P) {
+  const d = p.data;
+  if (d.kind !== "foldframe") return null;
+  return <div className="cv-fold-frame" data-testid="canvas-fold-frame" data-frame={d.siteKey} style={{ width: p.width, height: p.height, ["--fold-hue" as string]: d.hue }} aria-hidden="true" />;
 }
 
 export function ChromeNode(p: P) {
@@ -719,6 +746,7 @@ export const nodeTypes = {
   switch: DeviceNode,
   tap: TapNode,
   overflow: OverflowNode,
+  foldframe: FoldFrameNode,
   chrome: ChromeNode,
   unplaced: UnplacedNode,
   annotation: AnnotationNode,

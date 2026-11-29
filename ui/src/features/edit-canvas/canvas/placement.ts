@@ -143,7 +143,9 @@ export type RouterData = {
   /** An L3 switch (`role: l3-switch` on a router, A4): its own icon and an `L3` badge. */
   l3?: boolean;
 };
-export type OverflowData = { kind: "overflow"; siteKey: string; hidden: number; total: number; expanded: boolean; /** A site fold's own words (`10.20 · 6 segments`); absent on a `+N more` fold. */ label?: string; /** The hosts behind the fold. */ hosts?: number };
+export type OverflowData = { kind: "overflow"; siteKey: string; hidden: number; total: number; expanded: boolean; /** A site fold's own words (`10.20 · 6 segments`, open or closed); absent on a `+N more` fold. */ label?: string; /** The hosts behind the fold (an open site's: all of its hosts). */ hosts?: number; /** An open site's own `+N more`, inside its group frame ("Show N more"). */ inFold?: boolean };
+/** An open site's group frame (`canvas/tree.ts` `foldFrameId`): presentation only, behind its members. */
+export type FoldFrameData = { kind: "foldframe"; siteKey: string; hue: string };
 /** A switch (or a router drawn as a device in the tree): the device tree's own node
  *  (`docs/design/topology-layers.md` §2.2, §7.2). */
 export type DeviceData = {
@@ -184,7 +186,7 @@ export type ChromeData = { kind: "internet" | "uncarried"; label: string; sub: s
 export type UnplacedData = { kind: "unplaced"; count: number };
 /** An annotation (Phase 2): a positioned SVG snippet, presentation only. */
 export type AnnotationData = { kind: "annotation"; ann: Annotation };
-export type CanvasData = SiteData | SegmentData | HostData | RungsData | RouterData | OverflowData | ChromeData | UnplacedData | AnnotationData | DeviceData | TapData | HostFoldData;
+export type CanvasData = SiteData | SegmentData | HostData | RungsData | RouterData | OverflowData | ChromeData | UnplacedData | AnnotationData | DeviceData | TapData | HostFoldData | FoldFrameData;
 export type CanvasNode = Node<CanvasData, string>;
 
 /** `conduits`: the declared conduits an asserted arc carries, by segment names (the design view draws and selects them). */

@@ -373,7 +373,9 @@ export function spreadRouters(p: Placement, pinned: ReadonlySet<string>): Canvas
 
 /** Lay a tree placement out free. `pinned`: the pin keys that already have a position (a pin or a
  *  settled spot); given, linked routers without one are spread first (`spreadRouters`). */
-export function freeLayout(placed: Placement, pinned: ReadonlySet<string> | null = null): Placement {
+export function freeLayout(tree: Placement, pinned: ReadonlySet<string> | null = null): Placement {
+  // An open site's group frame is the tree's (its boxes move freely here): the free layout draws none.
+  const placed = { ...tree, nodes: tree.nodes.filter((n) => n.data.kind !== "foldframe") };
   const p = pinned ? { ...placed, nodes: spreadRouters(placed, pinned) } : placed;
   const ids = new Set(p.nodes.map((n) => n.id));
   const sources = new Map(p.nodes.flatMap((n) => {
