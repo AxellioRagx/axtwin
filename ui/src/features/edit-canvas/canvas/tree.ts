@@ -39,7 +39,9 @@
  * fold is always on the carrier's rail; the loose (site-less) implied switches
  * show up to `fan` and a `+N more` holds the rest. An open site shows `fan` of
  * its switches per page on its own row, then its own `+N more` for the next
- * page (R5-2). A switch (real or implied) shows at most `TREE_HOST_BUDGET` host
+ * page (R5-2); open, it is an ordinary parent -- its header centred over its row, its whole
+ * subtree a column of its own beside its siblings', a frame behind it (`openFoldColumns`, 2026-11-29).
+ * A switch (real or implied) shows at most `TREE_HOST_BUDGET` host
  * icons and a `+N` fold; the `×N` badge folds a group's instances. A click
  * expands in place and the tree re-ranks around it. Real switches are devices
  * ranked by their links and are not folded (they never were).
@@ -125,6 +127,8 @@ export function withoutFold(keys: readonly string[], key: string): string[] {
 }
 /** The per-switch host budget: a switch draws this many host icons and folds the rest behind `+N`. */
 export const TREE_HOST_BUDGET = 8;
+/** How far an open site's group frame reaches past its members (`foldFrameId`). */
+export const FOLD_FRAME_PAD = 12;
 /** The `+N` host fold at the end of a switch's host row. */
 export const HOST_FOLD_W = 44;
 /** The hue of every branch on a one-router twin (R3-5: hues only distinguish two or more routers). */
@@ -147,6 +151,13 @@ export const TREE_ID = {
   /** A host's access edge from its switch: an attachment, so it is a leg (`leg:<host>><segment>`). */
   access: (host: string, segment: string) => `leg:${host}>${segment}`,
 };
+
+/** An open fold's collapse tile (an open site's header, or an open carrier's `fold N back`), by its expand key. */
+export const openFoldId = (key: string) => overflowAnchorKey(`open:${key}`);
+/** Whether `id` is an open fold's tile. */
+export const isOpenFoldId = (id: string) => id.startsWith(overflowAnchorKey("open:"));
+/** An open site's group frame (drawn behind its tile, its row and their host rows), by its expand key. */
+export const foldFrameId = (key: string) => `foldframe:${key}`;
 
 /** The expand key of a switch's host fold (`+N`), by the switch's node id (`vsw:<segment>`, `device:<name>`). */
 export const hostsKey = (parent: string) => `hosts:${parent}`;
@@ -395,7 +406,6 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
   const tileRows = new Map<string, string[]>();
   /** Which open site tile an implied switch hangs under. */
   const underTile = new Map<string, string>();
-  const openFoldId = (key: string) => overflowAnchorKey(`open:${key}`);
   const byCarrier = new Map<string, GraphSegment[]>();
   // Only a segment no real switch carries is an item of a rail: a carried one is its switch.
   for (const seg of shown) if (!carrierOf.get(seg.name)) byCarrier.set(carrierKey(seg), [...(byCarrier.get(carrierKey(seg)) ?? []), seg]);
@@ -409,7 +419,7 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
   const drawnSegments: GraphSegment[] = [];
   const siteFolds: Array<{ carrier: string; site: string; segs: GraphSegment[] }> = [];
   const folded = new Map<string, { hidden: GraphSegment[]; total: number; items: number }>();
-  const openFolds: Array<{ carrier: string; key: string; total: number; foldBack: number }> = [];
+  const openFolds: Array<{ carrier: string; key: string; total: number; foldBack: number; site?: string; hosts?: number }> = [];
   /** An open site's own `+N more` at the end of its row: the next budget of its segments (R5-2). */
   const rowFolds: Array<{ carrier: string; key: string; tile: string; next: string; hidden: GraphSegment[]; total: number }> = [];
   /** The tile a row fold's segments hang under (their legs and rank come from it). */
@@ -448,7 +458,7 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
         const pages = sitePages(expanded, it.key);
         const shownSegs = it.segs.slice(0, fan * pages);
         const rest = it.segs.slice(shownSegs.length);
-        openFolds.push({ carrier, key: it.key, total: it.segs.length, foldBack: it.segs.length });
+        openFolds.push({ carrier, key: it.key, total: it.segs.length, foldBack: it.segs.length, site: it.site, hosts: it.segs.reduce((n, sg) => n + sg.hostCount, 0) });
         rail.push(tile);
         const row = shownSegs.map((sg) => ID.segment(sg.name));
         for (const sg of shownSegs) {
@@ -655,9 +665,20 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
     for (const id of notCarried) rankEdge(UNCARRIED_ID, id);
   }
   dagre.layout(g);
-  orderRows(g, [...rails.values(), ...tileRows.values()]);
+  // A rail that holds an open site is laid out as a tree of columns (the open fold is an ordinary
+  // parent: its subtree's full width is reserved, its header centred over its row, every host row
+  // under its own switch); every other row keeps dagre's columns, in our order.
+  const columnRails = [...rails].filter(([, rail]) => rail.some((id) => tileRows.has(id)));
+  const columned = new Set(columnRails.map(([c]) => c));
+  orderRows(g, [...[...rails].filter(([c]) => !columned.has(c)).map(([, rail]) => rail)]);
+  const placedRows = openFoldColumns(
+    g,
+    columnRails.map(([c, rail]) => ({ root: deviceNames.has(c) ? nodeIdOf(c) : null, items: rail })),
+    tileRows,
+    hostRowIds,
+  );
   // Each switch's host row as one block centred under its switch, packed left to right in its rank.
-  packHostRows(g, hostRowIds);
+  packHostRows(g, new Map([...hostRowIds].filter(([parent]) => !placedRows.has(parent))));
 
   const topLeft = (id: string): { x: number; y: number } => {
     const n = g.node(id);
@@ -843,11 +864,12 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
   }
   for (const f of openFolds) {
     const id = openFoldId(f.key);
-    nodes.push({ id, type: "overflow", position: topLeft(id), width: TILE_W, height: OVERFLOW_LANE_H, draggable: false, ...common, data: { kind: "overflow", siteKey: f.key, hidden: f.foldBack, total: f.total, expanded: true, ...(f.key.startsWith("site:") ? { label: f.key.slice(f.key.indexOf("|") + 1) } : {}) } });
+    // An open site's header keeps its closed words and counts (the chevron says it is open).
+    nodes.push({ id, type: "overflow", position: topLeft(id), width: TILE_W, height: OVERFLOW_LANE_H, draggable: false, ...common, data: { kind: "overflow", siteKey: f.key, hidden: f.foldBack, total: f.total, expanded: true, ...(f.site !== undefined ? { label: `${f.site} · ${f.total} segments`, hosts: f.hosts ?? 0 } : {}) } });
   }
   for (const f of rowFolds) {
     const id = TREE_ID.rowOverflow(f.key);
-    nodes.push({ id, type: "overflow", position: topLeft(id), width: TILE_W, height: OVERFLOW_LANE_H, draggable: false, ...common, data: { kind: "overflow", siteKey: f.next, hidden: f.hidden.length, total: f.total, expanded: false, hosts: hostsIn(f.hidden) } });
+    nodes.push({ id, type: "overflow", position: topLeft(id), width: TILE_W, height: OVERFLOW_LANE_H, draggable: false, ...common, data: { kind: "overflow", siteKey: f.next, hidden: f.hidden.length, total: f.total, expanded: false, hosts: hostsIn(f.hidden), inFold: true } });
   }
 
   // ---- edges ----
@@ -985,6 +1007,30 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
   // ---- a new box never lands on a pinned one: it moves right into free space (brief "Positions") ----
   freeSpace(nodes, pins);
 
+  // ---- each open site's group frame: behind its header, its row and their host rows ----
+  // The header is a tab on the frame's top edge (the edge runs through its middle).
+  {
+    const at = new Map(nodes.map((n) => [n.id, n]));
+    const frames: CanvasNode[] = [];
+    for (const f of openFolds) {
+      const tile = openFoldId(f.key);
+      const row = tileRows.get(tile);
+      const head = at.get(tile);
+      if (!row?.length || !head) continue;
+      const members = [...row, ...row.flatMap((id) => hostRowIds.get(id) ?? [])].map((id) => at.get(id)).filter((n): n is CanvasNode => n !== undefined);
+      let x0 = head.position.x, x1 = head.position.x + (head.width ?? 0), y1 = head.position.y + (head.height ?? 0);
+      for (const m of members) {
+        x0 = Math.min(x0, m.position.x);
+        x1 = Math.max(x1, m.position.x + (m.width ?? 0));
+        y1 = Math.max(y1, m.position.y + (m.height ?? 0));
+      }
+      const y0 = head.position.y + (head.height ?? 0) / 2;
+      frames.push({ id: foldFrameId(f.key), type: "foldframe", position: { x: x0 - FOLD_FRAME_PAD, y: y0 }, width: x1 - x0 + 2 * FOLD_FRAME_PAD, height: y1 - y0 + FOLD_FRAME_PAD, zIndex: -1, draggable: false, selectable: false, connectable: false, focusable: false, data: { kind: "foldframe", siteKey: f.key, hue: deviceNames.has(f.carrier) ? hueOfDevice(f.carrier) : plainHue } });
+    }
+    // First in the list as well as under everything by z: a frame never covers a box or a line.
+    nodes.unshift(...frames);
+  }
+
   const rowsOut: Record<string, string[]> = {};
   for (const [carrier, rail] of rails) if (deviceNames.has(carrier)) rowsOut[nodeIdOf(carrier)] = [...rail];
   for (const [tile, row] of tileRows) rowsOut[tile] = [...row];
@@ -1030,6 +1076,179 @@ function orderRows(g: dagre.graphlib.Graph, rows: readonly (readonly string[])[]
       x += b.n.width + gap;
     }
   }
+}
+
+/** How far a column `openFoldColumns` picks for an edge through a rank keeps from that rank's boxes. */
+const COLUMN_CLEAR = 10;
+
+/** A rail holding an open site (`openFoldColumns`): its carrier's node, `null` for the `none` rail. */
+export interface ColumnRail {
+  root: string | null;
+  items: readonly string[];
+}
+
+/**
+ * The rails that hold an open site, as a tree of COLUMNS (2026-11-29, the open site fold): dagre
+ * knows no parent order, and moving a rail's boxes into ours (`orderRows`) moved a tile away from
+ * its row and a switch away from its hosts. Here every rail item is a block as wide as its whole
+ * subtree -- a switch and its host row (centred under it), an open site's tile and its row of such
+ * blocks (the tile centred over its row's boxes) -- laid left to right in the rail's order,
+ * `TREE_NODE_SEP` apart, centred under the carrier. Every other box at or below the carrier's rank
+ * moves aside as one piece per side (left of the carrier left, right of it right) until it clears
+ * the blocks, and the drawing moves right when it would start left of the margin. A dagre edge
+ * whose two ends moved alike keeps its reserved columns (shifted); one whose ends moved apart gets
+ * a fresh column through each rank between, the free x nearest its lower end. Returns the switches whose host rows it
+ * placed (`packHostRows` leaves those alone). Mutates `g`.
+ */
+function openFoldColumns(g: dagre.graphlib.Graph, rails: readonly ColumnRail[], tileRows: ReadonlyMap<string, readonly string[]>, hostRows: ReadonlyMap<string, readonly string[]>): Set<string> {
+  type N = { x: number; y: number; width: number; height: number };
+  const placedRows = new Set<string>();
+  if (!rails.length) return placedRows;
+  const node = (id: string) => (g.hasNode(id) ? (g.node(id) as N) : undefined);
+  /** A block, laid from x = 0: its width, where its own box's centre sits, and how to put it at `left`. */
+  type Block = { w: number; cx: number; boxW: number; put: (left: number, moved: Map<string, number>) => void };
+  const move = (id: string, x: number, moved: Map<string, number>) => {
+    const n = node(id)!;
+    moved.set(id, x - n.x);
+    n.x = x;
+  };
+  const leaf = (id: string): Block => {
+    const n = node(id)!;
+    const row = (hostRows.get(id) ?? []).filter((h) => g.hasNode(h));
+    const rowW = row.reduce((s, h) => s + node(h)!.width, 0) + HOST_GAP * Math.max(0, row.length - 1);
+    const w = Math.max(n.width, rowW);
+    if (row.length) placedRows.add(id);
+    return {
+      w,
+      cx: w / 2,
+      boxW: n.width,
+      put: (left, moved) => {
+        move(id, left + w / 2, moved);
+        // The host row centred under its switch, on its lowest rank (`packHostRows`' rule).
+        const y = Math.max(...row.map((h) => node(h)!.y));
+        let x = left + (w - rowW) / 2;
+        for (const h of row) {
+          const hn = node(h)!;
+          move(h, x + hn.width / 2, moved);
+          hn.y = y;
+          x += hn.width + HOST_GAP;
+        }
+      },
+    };
+  };
+  /** Children laid left to right from 0, `TREE_NODE_SEP` apart; the midpoint of their boxes' extent. */
+  const lay = (ids: readonly string[]) => {
+    const blocks = ids.map((id) => (tileRows.has(id) ? tile(id) : leaf(id)));
+    const lefts: number[] = [];
+    let x = 0;
+    for (const b of blocks) {
+      lefts.push(x);
+      x += b.w + TREE_NODE_SEP;
+    }
+    const w = Math.max(0, x - TREE_NODE_SEP);
+    const first = blocks[0];
+    const last = blocks[blocks.length - 1];
+    const mid = first && last ? (lefts[0]! + first.cx - first.boxW / 2 + (lefts[lefts.length - 1]! + last.cx + last.boxW / 2)) / 2 : 0;
+    return { blocks, lefts, w, mid };
+  };
+  function tile(id: string): Block {
+    const n = node(id)!;
+    const kids = lay((tileRows.get(id) ?? []).filter((k) => g.hasNode(k)));
+    // The header over the midpoint of its row; a row narrower than the header widens the block.
+    const lo = Math.min(0, kids.mid - n.width / 2);
+    const hi = Math.max(kids.w, kids.mid + n.width / 2);
+    return {
+      w: hi - lo,
+      cx: kids.mid - lo,
+      boxW: n.width,
+      put: (left, moved) => {
+        move(id, left + kids.mid - lo, moved);
+        kids.blocks.forEach((b, i) => b.put(left - lo + kids.lefts[i]!, moved));
+      },
+    };
+  }
+  const moved = new Map<string, number>();
+  for (const rail of rails) {
+    const items = rail.items.filter((id) => g.hasNode(id));
+    const rootNode = rail.root ? node(rail.root) : undefined;
+    // No carrier node (the `none` rail): each open site is its own root, its row centred under it.
+    const groups = rootNode ? [{ root: rail.root!, kids: items }] : items.filter((id) => tileRows.has(id)).map((id) => ({ root: id, kids: (tileRows.get(id) ?? []).filter((k) => g.hasNode(k)) }));
+    for (const grp of groups) {
+      const r = node(grp.root)!;
+      const mine = new Map<string, number>();
+      const kids = lay(grp.kids);
+      const left = r.x - kids.mid;
+      kids.blocks.forEach((b, i) => b.put(left + kids.lefts[i]!, mine));
+      // What moved this pass: the members. Everything else at or below the root's rank clears them.
+      const members = new Set(mine.keys());
+      const boxOf = (n: N) => ({ l: n.x - n.width / 2, r: n.x + n.width / 2, t: n.y - n.height / 2, b: n.y + n.height / 2 });
+      const memberBoxes = [...members].map((id) => boxOf(node(id)!));
+      let dxRight = 0;
+      let dxLeft = 0;
+      const others = g.nodes().filter((id) => id !== grp.root && !members.has(id) && node(id)!.y >= r.y - 0.5);
+      for (const id of others) {
+        const o = boxOf(node(id)!);
+        const right = node(id)!.x > r.x;
+        for (const m of memberBoxes) {
+          if (o.t >= m.b || m.t >= o.b) continue;
+          if (right) dxRight = Math.max(dxRight, m.r + TREE_NODE_SEP - o.l);
+          else dxLeft = Math.min(dxLeft, m.l - TREE_NODE_SEP - o.r);
+        }
+      }
+      for (const id of others) {
+        const dx = node(id)!.x > r.x ? dxRight : dxLeft;
+        if (dx) move(id, node(id)!.x + dx, mine);
+      }
+      for (const [id, dx] of mine) moved.set(id, (moved.get(id) ?? 0) + dx);
+    }
+  }
+  // Nothing starts left of the margin.
+  const minLeft = Math.min(...g.nodes().map((id) => node(id)!.x - node(id)!.width / 2));
+  const shiftAll = minLeft < CANVAS_PAD ? CANVAS_PAD - minLeft : 0;
+  if (shiftAll) for (const id of g.nodes()) {
+    node(id)!.x += shiftAll;
+    moved.set(id, (moved.get(id) ?? 0) + shiftAll);
+  }
+  // The dagre edges' reserved columns: shifted with two ends that moved alike; for two ends that
+  // moved apart, a fresh column through each rank between, in the gap nearest the lower end.
+  const rankYs = [...new Set(g.nodes().map((id) => Math.round(node(id)!.y)))].sort((a, b) => a - b);
+  const gapsAt = new Map<number, Array<[number, number]>>();
+  const gaps = (y: number) => {
+    let out = gapsAt.get(y);
+    if (out) return out;
+    const spans = g.nodes().map((id) => node(id)!).filter((n) => Math.abs(n.y - y) < 1).map((n): [number, number] => [n.x - n.width / 2 - COLUMN_CLEAR, n.x + n.width / 2 + COLUMN_CLEAR]).sort((a, b) => a[0] - b[0]);
+    out = [];
+    for (const sp of spans) {
+      const last = out[out.length - 1];
+      if (last && sp[0] <= last[1]) last[1] = Math.max(last[1], sp[1]);
+      else out.push([...sp]);
+    }
+    gapsAt.set(y, out);
+    return out;
+  };
+  const freeX = (y: number, want: number) => {
+    const hit = gaps(y).find(([l, r]) => want > l && want < r);
+    return hit ? (want - hit[0] <= hit[1] - want ? hit[0] : hit[1]) : want;
+  };
+  for (const e of g.edges()) {
+    const data = g.edge(e) as { points?: Array<{ x: number; y: number }> } | undefined;
+    if (!data?.points) continue;
+    const a = moved.get(e.v) ?? 0;
+    const b = moved.get(e.w) ?? 0;
+    if (Math.abs(a - b) < 0.01) {
+      data.points = data.points.map((p) => ({ x: p.x + a, y: p.y }));
+      continue;
+    }
+    const sv = node(e.v)!;
+    const tw = node(e.w)!;
+    const [top, bottom] = sv.y <= tw.y ? [sv, tw] : [tw, sv];
+    const mids = rankYs.filter((y) => y > Math.round(top.y) && y < Math.round(bottom.y)).map((y) => ({ x: freeX(y, bottom.x), y }));
+    data.points = [{ x: sv.x, y: sv.y }, ...(sv.y <= tw.y ? mids : mids.reverse()), { x: tw.x, y: tw.y }];
+  }
+  const graph = g.graph() as { width?: number };
+  const maxRight = Math.max(...g.nodes().map((id) => node(id)!.x + node(id)!.width / 2));
+  graph.width = maxRight + CANVAS_PAD;
+  return placedRows;
 }
 
 /** Between two icons of one host row. */
@@ -1153,9 +1372,12 @@ const ROUTER_EXIT_INSET = 4;
  *  a switch's access edge to a host or to a role band of that segment's hosts -- lanes by that
  *  segment, so a router's legs are separate lines and a switch's hosts and role bands on one segment
  *  share one; an edge of no single segment (a bridge's "via", a fold, a host fold, a link, a stub)
- *  lanes by its source, as before. */
+ *  lanes by its source, as before; every edge leaving an open fold's tile lanes by the tile. */
 export function laneOf(e: Pick<CanvasEdge, "id" | "source" | "data">): string {
   const d = e.data;
+  // An open site's tile is one parent like a switch over its hosts: its legs share ONE bus (a stem
+  // down from the tile, one horizontal, a drop into each switch and its "+N more"), not a lane each.
+  if (isOpenFoldId(e.source)) return e.source;
   if (d?.kind === "seglink" || (d?.kind === "leg" && d.segment)) return `seg:${d.segment}`;
   // A role band's edge (`rungs:`) is a `carry` whose segment is the band's segment; a fold's carry
   // names its target there instead, so only the band's id says it is one segment's.
