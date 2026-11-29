@@ -2184,8 +2184,15 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
         widen = _widener(list(seg_name_of))
         onlink_segs = {widen(c) for c in
                        (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
+        # A NAT box the site skeleton names (`Site.nat`: one address, traffic arriving hops
+        # deep) is the END of what the vantage can see -- the routers behind it are hidden and
+        # the twin cannot stand them up, so its flows read as 0 hops from it.
+        nat = {m.lower() for m in site.nat}
         routes = [{**r, "src_segment": widen(r.get("src_segment")),
-                   "dst_segment": widen(r.get("dst_segment"))} for r in pit["ir_route"]]
+                   "dst_segment": widen(r.get("dst_segment")),
+                   "src_hops": 0 if (r.get("src_mac") or "").lower() in nat else r.get("src_hops"),
+                   "dst_hops": 0 if (r.get("dst_mac") or "").lower() in nat else r.get("dst_hops")}
+                  for r in pit["ir_route"]]
         tree = build_router_tree(routes,
                                  [c for c in seg_name_of if c != SINK_CIDR], onlink=onlink_segs)
     if segments and tree is not None:
@@ -2901,11 +2908,50 @@ def _anchor_declared_routers(site, nodes, segments, seg_name_of, *, prov, caveat
     if not site.routers:
         return
     widen = _widener(list(seg_name_of))
+    from aximprint.site import Subnet
     from aximprint.windowing.segments import segment_of
 
     routers = [n for n in nodes if n.get("kind") == "router"]
     notes = []
+
+    def legs_of(n):
+        return [l.get("segment") for l in n.get("nets") or [] if isinstance(l, dict)]
     for r in site.routers:
+        if r.behind:
+            # A NESTED router: the TTL tree places its routed subnet at the depth the flows show
+            # (it may be several routers deep); this only names which tree router fronts it.
+            behind = [seg_name_of[b] for b in r.behind if b in seg_name_of]
+            fronts = [n for n in routers if set(behind) & set(legs_of(n))]
+            moved = ""
+            leg_seg = None
+            if r.legs:
+                cidr = site.pins.get(r.legs[0]) or (site.subnet_of(r.legs[0]) or Subnet("")).cidr
+                leg_seg = seg_name_of.get(cidr)
+            if fronts and leg_seg:
+                # RE-HOME the chain on the segment its router's own address is on. Hop counts fix
+                # how DEEP the routed subnet sits, not which segment the chain hangs off; the
+                # device census does. Walk from the fronting router across transit links to the
+                # first router with a host-segment leg and move that leg if it is the wrong one.
+                seen, queue = set(), [fronts[0]]
+                while queue:
+                    n = queue.pop(0)
+                    if n["name"] in seen:
+                        continue
+                    seen.add(n["name"])
+                    host_legs = [g for g in legs_of(n) if not g.startswith("transit")
+                                 and g not in behind and g != SINK_SEGMENT_NAME]
+                    if host_legs:
+                        if leg_seg not in host_legs and len(host_legs) == 1:
+                            n["nets"] = [l for l in n["nets"] if l.get("segment") != host_legs[0]]
+                            n["nets"].append({"segment": leg_seg})
+                            moved = f"; {n['name']!r} moved from {host_legs[0]} to {leg_seg}"
+                        break
+                    queue += [m for m in routers if m["name"] not in seen
+                              and set(g for g in legs_of(n) if g.startswith("transit"))
+                              & set(legs_of(m))]
+            notes.append(f"{r.id} (nested, leg {list(r.legs)}) fronts {behind or list(r.behind)}"
+                         f" -- tree router(s) {[n['name'] for n in fronts] or 'none'}{moved}")
+            continue
         want = []
         for leg in r.legs:
             sub = site.subnet_of(leg)
@@ -2915,9 +2961,6 @@ def _anchor_declared_routers(site, nodes, segments, seg_name_of, *, prov, caveat
         if not want or not routers:
             notes.append(f"{r.id}: none of its legs {list(r.legs)} is on a twin segment")
             continue
-
-        def legs_of(n):
-            return [l.get("segment") for l in n.get("nets") or [] if isinstance(l, dict)]
         best = max(routers, key=lambda n: (len(set(legs_of(n)) & set(want)), len(legs_of(n))))
         added = [w for w in want if w not in legs_of(best)]
         for w in added:

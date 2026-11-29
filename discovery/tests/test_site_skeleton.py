@@ -94,3 +94,32 @@ def test_the_cast_takes_the_declared_gateway_at_its_offset_through_relocation():
     # 10.20.196.1 is offset 1025 in 10.20.192.0/20 -> 10.78.20.1, not network+1
     assert [s["gateway"] for s in segments] == ["10.78.20.1", "10.78.32.1"]
     assert caveats and "site skeleton" in caveats[0]
+
+
+def test_a_vm_router_inside_a_dhcp_subnet_is_nested_and_a_nat_box_is_an_endpoint():
+    """Corp, 2026-11-29: `bc:24:11:d2:59:ec` IS 10.20.198.1 at 0 hops and .2/.5 at 1/2 hops --
+    a router inside 10.20.192.0/20 fronting a routed 10.20.198.x; `52:54:00:c6:19:01` is only
+    10.20.195.83 yet its traffic arrives 2 hops deep -- a NAT box."""
+    dims = {**DIMS, "devices": DIMS["devices"] + [
+        {"kind": {"name": "Unknown", "evidence": []}, "roles": [],
+         "interfaces": [{"ip": "0.0.0.0", "mac": "bc:24:11:d2:59:ec",
+                         "interface": {"maxHops": 4, "internalDistinct": 3}}],
+         "addresses": [{"ip": "10.20.198.1", "relation": "is", "hops": 0, "onInterface": "bc:24:11:d2:59:ec"},
+                       {"ip": "10.20.198.2", "relation": "is", "hops": 1, "onInterface": "bc:24:11:d2:59:ec"},
+                       {"ip": "10.20.198.5", "relation": "is", "hops": 2, "onInterface": "bc:24:11:d2:59:ec"}]},
+        {"kind": {"name": "Virtual", "evidence": ["role:virtual_machine"]}, "roles": ["virtual_machine"],
+         "interfaces": [{"ip": "0.0.0.0", "mac": "52:54:00:c6:19:01",
+                         "interface": {"maxHops": 2, "internalDistinct": 1}}],
+         "addresses": [{"ip": "10.20.195.83", "relation": "is", "hops": 0, "onInterface": "52:54:00:c6:19:01"}]},
+    ]}
+    site = site_from_axquery(dims, "test")
+    nested = [r for r in site.routers if r.behind]
+    assert [(r.legs, r.behind) for r in nested] == [(("10.20.198.1",), ("10.20.198.0/24",))]
+    assert "10.20.198.0/24" in [s.cidr for s in site.subnets]
+    seg = site.segmenter(segment_of)
+    assert seg("10.20.198.5") == "10.20.198.0/24"        # behind the VM router
+    assert seg("10.20.198.1") == "10.20.192.0/20"        # its own leg stays on the DHCP subnet
+    assert seg("10.20.195.83") == "10.20.192.0/20"
+    assert site.nat == {"52:54:00:c6:19:01": "10.20.195.83"}
+    back = Site.from_rows(site.rows())
+    assert back.pins == site.pins and back.nat == site.nat

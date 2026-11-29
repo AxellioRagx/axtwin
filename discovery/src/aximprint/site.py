@@ -57,6 +57,8 @@ class Router:
     wan: tuple = ()
     macs: tuple = ()
     evidence: tuple = ()
+    #: For a NESTED router (one inside a declared subnet): the routed subnets behind it.
+    behind: tuple = ()
 
 
 @dataclass
@@ -66,6 +68,11 @@ class Site:
     source: str = ""
     #: What was read and left out, with the reason -- disclosed, never silent.
     declined: dict = field(default_factory=dict)
+    #: address -> segment, overriding the longest-prefix match: a nested router's own address
+    #: stays on the subnet it is a member of, not on the routed subnet carved out behind it.
+    pins: dict = field(default_factory=dict)
+    #: interface MAC -> its one address: a NAT box (fronts only itself, traffic arrives hops deep).
+    nat: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._nets = sorted(((ipaddress.ip_network(s.cidr), s) for s in self.subnets),
@@ -87,6 +94,8 @@ class Site:
         """`addr -> segment cidr`: the declared subnet containing it, else `fallback(addr)`.
         The subnet's network and broadcast addresses name no host, as on a /24."""
         def segment(addr: str) -> Optional[str]:
+            if addr in self.pins:
+                return self.pins[addr]
             s = self.subnet_of(addr)
             if s is None:
                 return fallback(addr)
@@ -124,31 +133,44 @@ class Site:
                 out.append({"kind": "router", "subject": r.id, "attr": "wan", "value": w})
             for m in r.macs:
                 out.append({"kind": "router", "subject": r.id, "attr": "mac", "value": m})
+            for b in r.behind:
+                out.append({"kind": "router", "subject": r.id, "attr": "behind", "value": b})
+        for ip, cidr in self.pins.items():
+            out.append({"kind": "address", "subject": ip, "attr": "segment", "value": cidr})
+        for mac, ip in self.nat.items():
+            out.append({"kind": "nat", "subject": mac, "attr": "address", "value": ip})
         return sorted(out, key=lambda r: (r["kind"], r["subject"], r["attr"], r["value"]))
 
     @classmethod
     def from_rows(cls, rows: Iterable[dict], source: str = "") -> "Site":
         subs: dict = defaultdict(dict)
         rts: dict = defaultdict(lambda: defaultdict(list))
+        pins, nat = {}, {}
         for r in rows:
             if r["kind"] == "subnet":
                 subs[r["subject"]][r["attr"]] = r["value"]
             elif r["kind"] == "router":
                 rts[r["subject"]][r["attr"]].append(r["value"])
+            elif r["kind"] == "address" and r["attr"] == "segment":
+                pins[r["subject"]] = r["value"]
+            elif r["kind"] == "nat":
+                nat[r["subject"]] = r["value"]
         subnets = [Subnet(cidr=c, gateway=a.get("gateway", ""),
                           vlan=int(a["vlan"]) if a.get("vlan") else None,
                           label=a.get("label", ""))
                    for c, a in sorted(subs.items())]
         routers = [Router(id=i, legs=tuple(sorted(a.get("leg", []))),
                           wan=tuple(sorted(a.get("wan", []))),
-                          macs=tuple(sorted(a.get("mac", []))))
+                          macs=tuple(sorted(a.get("mac", []))),
+                          behind=tuple(sorted(a.get("behind", []))))
                    for i, a in sorted(rts.items())]
-        return cls(subnets=subnets, routers=routers, source=source)
+        return cls(subnets=subnets, routers=routers, source=source, pins=pins, nat=nat)
 
     def to_json(self) -> str:
         return json.dumps({"source": self.source, "declined": self.declined,
                            "subnets": [asdict(s) for s in self.subnets],
-                           "routers": [asdict(r) for r in self.routers]}, indent=1)
+                           "routers": [asdict(r) for r in self.routers],
+                           "pins": self.pins, "nat": self.nat}, indent=1)
 
 
 # -- built from axquery's dimension tables ------------------------------------------------------
@@ -259,4 +281,48 @@ def site_from_axquery(dims: dict, source: str = "") -> Site:
         routers.append(Router(id=f"router-{key.replace(':', '')}", legs=tuple(legs),
                               wan=tuple(wan), macs=tuple(sorted(g["macs"])),
                               evidence=tuple(sorted(g["evidence"]))))
-    return Site(subnets=subnets, routers=routers, source=source, declined=dict(declined))
+    # NESTED ROUTERS and NAT BOXES, from the address/hops profile of ONE interface MAC (any
+    # device kind -- a VM router reports as `Unknown`/`Virtual`). Measured on corp-apcn-reader
+    # 2026-11-29: `bc:24:11:d2:59:ec` IS 10.20.198.1 at 0 hops, .2 at 1, .5 at 2 -- a router
+    # inside the DHCP /20 fronting a routed 10.20.198.x network; `52:54:00:c6:19:01` is only
+    # 10.20.195.83 yet its traffic arrives 2 hops deep -- a NAT box hiding what is behind it.
+    # Folded into the /20, the first erased the stub routers the TTLs need and the second
+    # invented routers behind a host.
+    top_macs = {m for r in routers for m in r.macs}
+    pins: dict = {}
+    nat: dict = {}
+    base = Site(subnets=subnets)
+    nested: list = []
+    for d in dims.get("devices") or []:
+        per_if: dict = defaultdict(list)
+        for a in d.get("addresses") or []:
+            ip = _ip(a.get("ip"))
+            if a.get("relation") == "is" and ip is not None and ip.version == 4 and ip.is_private:
+                per_if[(a.get("onInterface") or "").lower()].append((str(ip), a.get("hops")))
+        info = {(i.get("mac") or "").lower(): (i.get("interface") or {})
+                for i in d.get("interfaces") or []}
+        for mac, addrs in per_if.items():
+            if not _chassis(mac) or mac in top_macs:
+                continue
+            own = [ip for ip, h in addrs if h == 0]
+            deep = sorted(ip for ip, h in addrs if isinstance(h, int) and h >= 1)
+            if len(own) == 1 and deep:
+                nets24 = {str(ipaddress.ip_network(f"{ip}/24", strict=False)) for ip in deep}
+                if len(nets24) != 1:
+                    declined["nested-router:behind-spans-several-24s"] += 1
+                    continue
+                behind = nets24.pop()
+                encl = base.subnet_of(own[0])
+                if encl is not None and ipaddress.ip_address(own[0]) in ipaddress.ip_network(behind):
+                    pins[own[0]] = encl.cidr
+                nested.append(Router(id=f"router-{mac.replace(':', '')}", legs=(own[0],),
+                                     macs=(mac,), evidence=("devices:hops-profile",),
+                                     behind=(behind,)))
+                if behind not in {x.cidr for x in subnets}:
+                    subnets.append(Subnet(cidr=behind, label="routed-behind",
+                                          evidence=("devices:hops-profile", mac)))
+            elif len(addrs) == 1 and len(own) == 1 and int(info.get(mac, {}).get("maxHops") or 0) >= 1 \
+                    and int(info.get(mac, {}).get("internalDistinct") or 0) <= 1:
+                nat[mac] = own[0]
+    return Site(subnets=subnets, routers=routers + nested, source=source,
+                declined=dict(declined), pins=pins, nat=nat)
