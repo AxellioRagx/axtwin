@@ -102,7 +102,9 @@ def test_the_client_persona_is_command_driven_and_paced_per_emit():
     assert client_packages({"persona": doc}) == ("curl", "dnsutils", "smbclient")
 
 
-def test_a_persona_with_a_protocol_no_tool_covers_stays_scripted():
+def test_a_port_no_tool_covers_rides_the_raw_row_and_keeps_the_persona_on_real_clients():
+    """Until 2026-11-29 one such port pushed every emit of the persona to filler (report "Twin
+    Traffic Generation", gap 3). Now that port alone is the raw `tcp` row."""
     pit = _pace_pit()
     for e in pit["ir_entity"]:
         if e["role"] == "generic-endpoint":
@@ -110,8 +112,10 @@ def test_a_persona_with_a_protocol_no_tool_covers_stays_scripted():
         if e["role"] == "web-tier":
             e["listen_ports"] = '["9997/tcp"]'
     doc = next(iter(synthesize_personas(pit).values()))["persona"]
-    assert doc["drive"] == "scripted"
-    assert "auth_credential" not in doc["knobs"]
+    assert doc["drive"] == "command"
+    raw = [e for e in doc["emits"] if e.get("ports") == [9997]]
+    assert raw and all(e["proto"] == "tcp" and e["transport"] == "tcp" for e in raw)
+    assert doc["knobs"]["auth_credential"] == "none"
     assert client_packages({"persona": doc}) == ()
 
 
@@ -125,11 +129,16 @@ def test_the_command_package_table_agrees_with_axranges_command_driver():
         emit = {"proto": proto, "peer_role": "x", "direction": "EW",
                 "cadence": "cyclic:60s", "volume": "low"}
         if proto != "icmp":
-            emit["ports"] = [{"dns": 53, "http": 80, "https": 443, "smb": 445}[proto]]
+            emit["ports"] = [{"dns": 53, "http": 80, "https": 443, "smb": 445, "tcp": 9997,
+                              "udp": 9997, "kerberos": 88, "rpc": 445, "ntp": 123, "ldap": 389,
+                              "ssh": 22, "snmp": 161, "rdp": 3389}[proto]]
+        # Authenticating: the shape that needs the most (ssh's `sshpass`).
+        knobs = {**command_knobs([emit]), "auth_credential": "default",
+                 "snmp_community_source": "public"}
         persona = load_persona({"id": "p", "os_family": "linux", "drive": "command",
-                                "emits": [emit], "requires": [],
-                                "knobs": command_knobs()})
-        base = {"iputils-ping"}           # in the base cloud image, never installed by a cast
+                                "emits": [emit], "requires": [], "knobs": knobs})
+        # In the base cloud image, never installed by a cast (python3 runs the client itself).
+        base = {"iputils-ping", "python3"}
         assert set(required_packages(persona)) - base == set(pkgs), proto
 
 

@@ -87,7 +87,11 @@ _IR_PROTO_ALIASES: dict[str, tuple[str, ...]] = {
     # port is dialled by anything, so both entries are inert here.
     "ldaps": ("ssl", "tls"), "imaps": ("ssl", "tls"),
     "kerberos": ("krb", "krb_tcp"),          # + the composite `gssapi,smb,krb`
-    "ldap": ("ldap_tcp", "ldap_udp"),        # Zeek splits LDAP by transport
+    # Zeek splits LDAP by transport; axquery (6.1.1) names it `ldap`, and its connectionless form
+    # `cldap`. Without these two the corp-apcn source's 242+155 LDAP flows paced nothing and
+    # no cast workstation ever dialled 389 at its DC (2026-11-29). Suffix order keeps
+    # `app_token` answering `ldap_tcp`/`ldap_udp`.
+    "ldap": ("ldap_tcp", "ldap_udp", "ldap", "cldap"),
     "smb": ("smb",),                         # + `gssapi,smb,krb` / `gssapi,smb,ntlm`
     # Zeek analyzers whose service string is unambiguous, none of them observed on this
     # capture -- mapped anyway, because the table describes the sensor, not one capture.
@@ -119,6 +123,17 @@ _IR_PROTO_ALIASES: dict[str, tuple[str, ...]] = {
 #:                  silent zero, which is exactly the failure mode above.
 _UNWEIGHTED_PROTOS = ("tcp", "mdns", "llmnr", "nbns", "ssdp", "hsrp", "beats", "netflow",
                       "postgres")
+
+
+#: Sensor tokens that name the same analyzer under another sensor's spelling: an app token from
+#: `services._EXTRA_APP_TOKENS` (Zeek's) -> what axquery writes for it.
+_TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {"dce_rpc": ("rpc",)}
+
+
+def _wanted_tokens(port: int, tok: Optional[str]) -> set:
+    """The `ir_edge.proto` tokens an observed dial at `port` (app token `tok`) may carry."""
+    wanted = set(_IR_PROTO_ALIASES.get(_PORT_PROTO.get(port, ""), ())) | {tok}
+    return wanted | set(_TOKEN_SYNONYMS.get(tok or "", ()))
 
 
 def observed_weight(weights: Counter, port: int) -> int:
@@ -384,7 +399,7 @@ def _flow_evidence(pit: dict, bands: Optional[dict] = None) -> tuple[dict, dict]
             if not parsed:
                 continue
             tok = app_token(*parsed)
-            wanted = set(_IR_PROTO_ALIASES.get(_PORT_PROTO.get(parsed[0], ""), ())) | {tok}
+            wanted = _wanted_tokens(parsed[0], tok)
             if (tok and wanted & tokens) or (tok is None and spec in dst_listens):
                 flows[(group, spec, peer)] += int(ed.get("flows") or 0)
                 if peer == SINK_ROLE:
@@ -431,17 +446,274 @@ def pace_for(rate_per_host: float, *, peers: int = 1,
 # (bind9, nginx, samba -- `synth/services.py`) discard it and the re-capture records bare
 # `udp`/`tcp` where the source recorded `dns`/`ssl`/`smb`. The iteration-18 note above measured
 # what that costs: protocol fidelity drives role attribution. axRange's `command` driver runs a
-# REAL client tool per message instead, so a persona whose every emit is one of these protocols
-# is cast as `drive: command`, and its hosts get the tools' Debian packages as `pkg:` installs
-# (`client_packages`). Anything else -- a raw tcp/udp port, a credentialed protocol (ldap,
-# kerberos, rpc need an identity the cast does not have), ntp (`ntpdate`'s package name differs
-# between Debian releases), a Windows host -- keeps `scripted`, for the whole persona.
-#: proto -> the Debian packages its axRange command template needs beyond the base image
-#: (`axrange.personas.drivers.command`; cross-checked by `tests/test_synth_personas_pace.py`).
+# REAL client tool per message instead.
+#
+# Until 2026-11-29 a persona went `command` only when EVERY emit was one of five protocols
+# (dns, http, https, smb, icmp), so one raw high port pushed all of a persona's emits -- its
+# Kerberos and LDAP included -- back to filler, and Windows personas were always `scripted`.
+# Measured on new-corp (report "Twin Traffic Generation", gaps 1-4): 14.6% unidentified TCP in the
+# recapture against 1.4% in the source, no 88/tcp at all, the DC rediscovered as a file server and
+# all eight workstations as generic endpoints. Now:
+#
+#   * the Linux table is every client axRange's command driver ships, plus its raw `tcp`/`udp`
+#     rows -- the same tagged filler `scripted` sends, for the odd port no real client speaks,
+#     so one such port no longer costs the persona its real protocols;
+#   * a Windows persona on a DOMAIN-JOINED node in a twin with a DC uses the Windows table
+#     (`klist`, `gpupdate`, `Get-WmiObject`, `Resolve-DnsName`/`nltest`, `w32tm`, `net use`),
+#     whose rows address the DC BY NAME -- so they are used only for emits whose peer IS the DC;
+#     everything else rides the raw rows at the peer's address.
+#
+#: proto -> the Debian packages the LINUX command template needs beyond the base image
+#: (`axrange.personas.drivers.command.required_packages`; cross-checked by
+#: `tests/test_synth_cast_pace.py`).
 COMMAND_PROTO_PACKAGES: dict[str, tuple[str, ...]] = {
     "dns": ("dnsutils",), "http": ("curl",), "https": ("curl",), "smb": ("smbclient",),
-    "icmp": (),
+    "icmp": (), "tcp": (), "udp": (),
+    "kerberos": ("krb5-user",), "rpc": ("smbclient",), "ntp": ("ntpdate",),
+    "ldap": ("ldap-utils", "libsasl2-modules", "libsasl2-modules-gssapi-mit"),
+    "ssh": ("openssh-client", "sshpass"), "snmp": ("snmp",), "rdp": ("freerdp2-x11",),
 }
+
+#: The protos the WINDOWS command table drives (`axrange.personas.drivers.command_windows`).
+WINDOWS_COMMAND_PROTOS = frozenset({"kerberos", "ldap", "dns", "smb", "rpc", "ntp",
+                                    "http", "https", "tcp", "udp"})
+
+#: Protos whose LINUX template cannot run without a credential (`credential_required`).
+_CREDENTIAL_REQUIRED = frozenset({"kerberos", "snmp", "rdp"})
+
+#: The protocols a domain member speaks to its DC whatever its user does -- the conversations an
+#: idle twin VM does NOT produce on its own, unlike its NTP/apt/resolver background
+#: (`below_persona_floor`). Port -> the Windows/Linux table row that speaks it.
+DIRECTORY_PORTS: dict[tuple[int, str], str] = {
+    (88, "tcp"): "kerberos", (88, "udp"): "kerberos", (389, "tcp"): "ldap",
+    (3268, "tcp"): "ldap", (135, "tcp"): "rpc", (445, "tcp"): "smb",
+}
+
+#: The first dynamic RPC port. A member's DCOM call to its DC moves from 135 to one of these;
+#: `Get-WmiObject` produces exactly that pair, so a dial at the DC here IS the rpc row.
+_DYNAMIC_RPC_FLOOR = 49152
+
+
+def windows_computer_name(hostname: str) -> str:
+    """The ComputerName axRange gives a Windows node -- a copy of
+    `axrange.config_exec.render.windows_computer_name` (aximprint does not import axrange at run
+    time; `tests/test_synth_engines.py` cross-checks the two).
+
+    Over 15 characters (the NetBIOS limit) the name is cut to 10 and given a 4-hex hash of the
+    whole label, so `corp-workstation-10-80-48-core` and `corp-workstation-10-80-16-core` stay
+    distinct -- under plain truncation all seven new-corp workstations joined the domain as ONE
+    computer account `corp-workstatio`."""
+    import hashlib
+    import re as _re
+
+    label = (hostname or "").split(".")[0]
+    safe = _re.sub(r"[^A-Za-z0-9-]", "-", label).strip("-")
+    if len(safe) <= 15:
+        return safe
+    digest = hashlib.sha1(safe.lower().encode()).hexdigest()[:4]
+    return f"{safe[:10].rstrip('-')}-{digest}"
+
+
+def domain_context(twin_config: dict) -> Optional[dict]:
+    """What a cast persona needs to speak to the twin's Active Directory, or `None` when the twin
+    has no DC: the realm, the DC's FQDN (its ComputerName under the domain, which is the name it
+    registers in AD DNS and the host part of its SPNs), the roles whose nodes join the domain, and
+    the identity a Linux client authenticates as (the first plain `Domain Users` member of the
+    twin's `identity:` block -- an account the twin creates with the lab default password)."""
+    tc = twin_config.get("twin_config", twin_config)
+    nodes = tc.get("nodes") or []
+    dc = next((n for n in nodes if str(n.get("role", "")).startswith("domain-controller")
+               and any("domain" in p for p in n.get("provides") or [])), None)
+    if dc is None:
+        return None
+    realm = next(p["domain"] for p in dc["provides"] if "domain" in p)
+    ident = tc.get("identity") or {}
+    users = [u for u in ident.get("users") or []
+             if "Domain Users" in (u.get("groups") or []) and not u.get("password")
+             and not u.get("spn") and not u.get("asrep_roastable")]
+    user = users[0] if users else {"id": "alice", "ou": ""}
+    realm_dn = ",".join(f"dc={p}" for p in realm.lower().split("."))
+    ou = f"ou={user['ou']}," if user.get("ou") else "cn=Users,"
+    return {
+        "realm": realm,
+        "dc_fqdn": f"{windows_computer_name(node_instances(dc)[0])}.{realm}".lower(),
+        "dc_role": str(dc["role"]),
+        "joined": frozenset(str(n["role"]) for n in nodes if n.get("joins") and n.get("role")),
+        "user": str(user["id"]),
+        "bind_dn": f"cn={user['id']},{ou}{realm_dn}",
+        "base_dn": realm_dn,
+    }
+
+
+def _base_role(group: str) -> str:
+    for suffix in ("-heavy", "-light"):
+        if group.endswith(suffix):
+            return group[: -len(suffix)]
+    return group
+
+
+def _is_dc(peer: str, domain: Optional[dict]) -> bool:
+    return bool(domain) and (peer == domain["dc_role"] or peer.startswith("domain-controller"))
+
+
+def is_directory_dial(peer: str, port: int, transport: str, domain: Optional[dict]) -> bool:
+    """A member's Kerberos/LDAP/RPC/SMB/NTP dial at the twin's DC. Exempt from the persona floor
+    (`below_persona_floor`): the floor assumes the twin's own image reproduces low-rate
+    conversations as OS background, and an idle twin VM does not produce these -- measured on
+    new-corp, the workstations' ~5/hour Kerberos and LDAP to the DC were dropped, the recapture
+    showed no 88/tcp, and the DC was rediscovered as a file server. Paced at the 10-minute ceiling
+    instead (`pace_for` clamps there)."""
+    if not _is_dc(peer, domain):
+        return False
+    return ((port, transport) in DIRECTORY_PORTS or (port, transport) == (123, "udp")
+            or (transport == "tcp" and port >= _DYNAMIC_RPC_FLOOR))
+
+
+def is_resolver_chain(group: str, peer: str, port: int) -> bool:
+    """A resolver's own DNS to ANOTHER resolver -- forwarding, which an idle twin resolver does
+    not reproduce: its bind9 forwards to its gateway and answers the twin's only queried name
+    from its own zone. Measured on new-corp: 10.20.196.205 queried 10.21.161.1 in the source, the
+    twin never did, and that resolver's segment went missing from the recapture. Exempt from the
+    persona floor like `is_directory_dial`, so the resolver's persona dials the peer resolver
+    (addressed by role -- the twin address a forwarder line would need is not known at cast)."""
+    return (port == 53 and _base_role(group).startswith("dns-resolver")
+            and peer.startswith("dns-resolver") and peer != _base_role(group))
+
+
+def drive_for(os_family: str, emits: list, group: str = "",
+              domain: Optional[dict] = None) -> str:
+    """`command` when a real-client table can carry this persona, else `scripted`.
+
+    Linux: always, unless an emit is segment chatter (`broadcast`/`multicast` -- no client tool
+    speaks to a group address). Windows: only on a node that joins the twin's domain, since every
+    Windows row other than the raw ones needs the domain (a ticket, a GPO, the DC by name)."""
+    if not emits or any(e.get("peer_role") in ("broadcast", "multicast") for e in emits):
+        return "scripted"
+    if os_family == "windows":
+        joined = bool(domain) and (_base_role(group) in domain["joined"]
+                                   or group in domain["joined"]
+                                   or _is_dc(_base_role(group), domain))
+        return "command" if joined else "scripted"
+    return "command"
+
+
+def engine_emits(os_family: str, emits: list, domain: Optional[dict]) -> list:
+    """Rewrite a `command` persona's emits onto the rows its OS's table actually has.
+
+    A proto with no row (nbns, syslog, a bare high port...) becomes the raw row of its transport:
+    the port, peer and pacing are kept, and the bytes are the same filler `scripted` would send.
+    Windows rows that address the DC by name are used only where the peer IS the DC; the same
+    proto at any other peer rides the raw row. A Windows dial at the DC's endpoint mapper or one
+    of its dynamic RPC ports becomes ONE `rpc` emit (`Get-WmiObject` makes both on the wire)."""
+    out: list = []
+    seen_rows: set = set()
+    for e in emits:
+        e = dict(e)
+        proto = e.get("proto")
+        if proto == "icmp":
+            out.append(e)
+            continue
+        port = int((e.get("ports") or [0])[0] or 0)
+        transport = e.get("transport") or ("udp" if proto in ("dns", "ntp", "snmp") else "tcp")
+        peer = str(e.get("peer_role") or "")
+        if os_family == "windows":
+            row = None
+            if _is_dc(peer, domain):
+                row = DIRECTORY_PORTS.get((port, transport))
+                if transport == "tcp" and port >= _DYNAMIC_RPC_FLOOR:
+                    row = "rpc"
+                if (port, transport) == (123, "udp"):
+                    row = "ntp"
+            if proto == "dns" or (port == 53 and not row):
+                row = "dns"
+            if row:
+                # ONE emit per (row, peer): 88/tcp and 88/udp are both `klist`, 389 and 3268
+                # both a `gpupdate /force` -- a second copy would double a minute-long GP cycle.
+                # Emits arrive busiest first, so the kept one carries the higher rate.
+                if (row, peer) in seen_rows:
+                    continue
+                seen_rows.add((row, peer))
+                fixed = {"kerberos": 88, "ldap": 389, "rpc": 135, "smb": 445, "ntp": 123,
+                         "dns": 53}[row]
+                # The transport each row puts first on the wire (and the one its template
+                # accepts explicitly): klist is forced onto TCP by the row's own setup step.
+                natural = {"kerberos": "tcp", "ldap": "tcp", "rpc": "tcp", "smb": "tcp",
+                           "ntp": "udp", "dns": transport if transport in ("tcp", "udp")
+                           else "udp"}[row]
+                e.update(proto=row, ports=[fixed], transport=natural)
+            else:
+                e.update(proto=transport, transport=transport)
+            out.append(e)
+            continue
+        # Linux
+        if proto == "kerberos" and not _is_dc(peer, domain):
+            proto = None                        # no KDC to answer it
+        if proto not in COMMAND_PROTO_PACKAGES or proto in ("tcp", "udp"):
+            e.update(proto=transport, transport=transport)
+        elif not COMMAND_PROTO_TRANSPORTS.get(proto, frozenset({transport})):
+            e.pop("transport", None)            # kinit chooses udp/tcp itself (krb5.conf)
+        out.append(e)
+    return out
+
+
+def command_knobs(emits: Optional[list] = None, domain: Optional[dict] = None,
+                  os_family: str = "linux") -> dict:
+    """The `knobs` a cast command persona carries, matched to the cast's own servers.
+
+    `dns_qname` is under the LAB realm the bind9 recipe is authoritative for (a wildcard answers
+    every name in it); the smb share and file are the samba recipe's. A persona with nothing to
+    authenticate stays `auth_credential: none` (the samba share is guest-readable). One that
+    speaks to the DC, or uses a client with no anonymous mode, authenticates as the twin's own
+    domain user with the lab default password (`auth_credential: default`, resolved by the
+    traffic tier at run time -- a persona never carries a secret)."""
+    from aximprint.synth.services import LAB_REALM, SMB_FILE, SMB_SHARE
+
+    emits = emits or []
+    if os_family == "windows":
+        dc = domain["dc_fqdn"]
+        return {"ad_domain": domain["realm"].lower(), "dc_name": dc, "fileserver": dc,
+                "smb_share": "SYSVOL", "dns_qname": f"{dc}.", "force_kerberos_tcp": True}
+    knobs = {"dns_qname": f"axrange-probe.{LAB_REALM}.", "auth_credential": "none",
+             "smb_share": SMB_SHARE, "smb_file": SMB_FILE}
+    protos = {e.get("proto") for e in emits}
+    to_dc = any(_is_dc(str(e.get("peer_role") or ""), domain)
+                and e.get("proto") in ("smb", "rpc", "ldap", "kerberos") for e in emits)
+    if protos & _CREDENTIAL_REQUIRED or to_dc:
+        knobs["auth_credential"] = "default"
+    if domain:
+        knobs.update(auth_user=domain["user"], auth_domain=domain["realm"].split(".")[0].lower(),
+                     auth_realm=domain["realm"].upper(), ldap_bind_dn=domain["bind_dn"],
+                     ldap_base_dn=domain["base_dn"], kerberos_spn=f"host/{domain['dc_fqdn']}",
+                     rpc_command="srvinfo")
+        smb_peers = {str(e.get("peer_role")) for e in emits if e.get("proto") == "smb"}
+        if smb_peers and all(_is_dc(p, domain) for p in smb_peers):
+            # The DC's SYSVOL, which every domain user can read; `serve-*.ps1` on the DC drops
+            # the probe file there (`services.render_windows_serve_script`).
+            knobs.update(smb_share="SYSVOL", smb_file=DC_PROBE_FILE)
+    if "snmp" in protos:
+        # Never the lab password in clear as a v2c community.
+        knobs.update(snmp_community_source="public", snmp_oid="1.3.6.1.2.1.1.1.0")
+    if "ssh" in protos:
+        knobs.update(ssh_user="axr", ssh_remote_command="true")
+    return knobs
+
+
+#: The file the DC's serve script leaves in SYSVOL for an SMB client to fetch.
+DC_PROBE_FILE = "axr-probe.bin"
+
+
+def engine_persona(doc: dict, group: str, domain: Optional[dict]) -> dict:
+    """Finish one synthesized persona: `drive`, emits rewritten for its table, and knobs."""
+    p = doc["persona"]
+    drive = drive_for(p["os_family"], p["emits"], group, domain)
+    p["drive"] = drive
+    base = {k: v for k, v in p["knobs"].items() if k in ("intensity", "schedule", "seed_jitter")}
+    if drive == "command":
+        p["emits"] = engine_emits(p["os_family"], p["emits"], domain)
+        p["knobs"] = {**base, **command_knobs(p["emits"], domain, p["os_family"])}
+    else:
+        p["knobs"] = base
+    return doc
 
 
 #: proto -> the transports its axRange command template can put on the wire when an emit pins
@@ -451,7 +723,10 @@ COMMAND_PROTO_PACKAGES: dict[str, tuple[str, ...]] = {
 #: refused the whole persona at `tfc deploy` ("can only honour ['tcp'] on the wire").
 COMMAND_PROTO_TRANSPORTS: dict[str, frozenset] = {
     "dns": frozenset({"tcp", "udp"}), "http": frozenset({"tcp"}), "https": frozenset({"tcp"}),
-    "smb": frozenset({"tcp"}), "icmp": frozenset(),
+    "smb": frozenset({"tcp"}), "icmp": frozenset(), "tcp": frozenset({"tcp"}),
+    "udp": frozenset({"udp"}), "kerberos": frozenset(), "rpc": frozenset({"tcp"}),
+    "ntp": frozenset({"udp"}), "ldap": frozenset({"tcp", "udp"}), "ssh": frozenset({"tcp"}),
+    "snmp": frozenset({"udp"}), "rdp": frozenset({"tcp"}),
 }
 
 
@@ -465,7 +740,8 @@ def drop_undrivable_emits(personas: dict) -> tuple[dict, list[str]]:
     out = {}
     for pid, doc in personas.items():
         p = doc.get("persona", doc)
-        if p.get("drive") != "command":
+        if p.get("drive") != "command" or p.get("os_family") == "windows":
+            # The Windows rows' transports are set by `engine_emits` to what each row takes.
             out[pid] = doc
             continue
         keep = []
@@ -482,22 +758,10 @@ def drop_undrivable_emits(personas: dict) -> tuple[dict, list[str]]:
     return out, dropped
 
 
-def command_knobs() -> dict:
-    """The `knobs` a cast command persona carries, matched to the cast's own servers.
-
-    `dns_qname` is under the LAB realm the bind9 recipe is authoritative for (a wildcard answers
-    every name in it); the smb share and file are the samba recipe's; `auth_credential: none`
-    because that share is guest-readable and nothing observed carries a credential."""
-    from aximprint.synth.services import LAB_REALM, SMB_FILE, SMB_SHARE
-
-    return {"dns_qname": f"axrange-probe.{LAB_REALM}.", "auth_credential": "none",
-            "smb_share": SMB_SHARE, "smb_file": SMB_FILE}
-
-
 def client_packages(persona: dict) -> tuple[str, ...]:
     """The Debian packages a cast persona's host must install (empty unless `drive: command`)."""
     doc = persona.get("persona", persona)
-    if doc.get("drive") != "command":
+    if doc.get("drive") != "command" or doc.get("os_family") == "windows":
         return ()
     return tuple(sorted({pkg for e in doc.get("emits", [])
                          for pkg in COMMAND_PROTO_PACKAGES.get(e.get("proto"), ())}))
@@ -974,7 +1238,8 @@ def _compose_emits(*, group: str, ranked: list, quota: Counter, budget: int,
 
 def synthesize_personas(pit: dict, *, window_s: int = 60,
                         image_of: Optional[dict] = None,
-                        chatter: bool = True) -> dict[str, dict]:
+                        chatter: bool = True,
+                        domain: Optional[dict] = None) -> dict[str, dict]:
     """`{persona_id: persona document}` — one per role that has dial evidence.
 
     A role whose members were never seen dialling anything gets NO persona rather than an empty
@@ -1054,7 +1319,7 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
     out: dict[str, dict] = {}
     _rates_all, sink_fan = _flow_evidence(pit, bands)
     for group, ports in sorted(dial_counts.items()):
-        evidence = _evidence_persona(group, flow_rates, sink_fan, image_of)
+        evidence = _evidence_persona(group, flow_rates, sink_fan, image_of, domain)
         if evidence is not None:
             if evidence:
                 out[f"cast-{group}"] = evidence
@@ -1193,8 +1458,7 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
             cadence = _cadence_for(tier, per_row_rate)
             img = _image_for(group, image_of)
             os_family = "windows" if "win" in img else "linux"
-            drive = ("command" if os_family == "linux" and all(
-                e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted")
+            drive = drive_for(os_family, emits, group, domain)
             for emit in emits:
                 # PER EMIT where the edge table observed it (see `emit_flow_rates`); the group
                 # cadence only where it did not. A command fire's bytes are the protocol's own,
@@ -1224,7 +1488,7 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
                         emits.append({"proto": "icmp", "peer_role": peer, "direction": "EW",
                                       "optional": True, "cadence": c, "volume": v})
             pid = f"cast-{group}{suffix}"
-            out[pid] = {"persona": {
+            out[pid] = engine_persona({"persona": {
                 "id": pid,
                 "os_family": os_family,
                 # Never `real-service`: a synthesized persona exists to EMIT, and `real-service`
@@ -1237,9 +1501,8 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
                 # census, so it exists by construction; declaring hard requires would only
                 # re-open GAP-C5 for no gain.
                 "requires": [],
-                "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True,
-                          **(command_knobs() if drive == "command" else {})},
-            }}
+                "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True},
+            }}, group, domain)
     inbound = internet_client_persona(pit, serves)
     if inbound:
         out[INTERNET_CLIENT_PERSONA] = inbound
@@ -1260,7 +1523,8 @@ def _image_for(group: str, image_of: Optional[dict]) -> str:
 
 
 def _evidence_persona(group: str, rates: dict, sink_fan: dict,
-                      image_of: Optional[dict]) -> Optional[dict]:
+                      image_of: Optional[dict],
+                      domain: Optional[dict] = None) -> Optional[dict]:
     """A persona composed straight from what the group was OBSERVED doing, or `None` when the
     edge table has no paced evidence for it (the budget/quota composer then runs as before).
 
@@ -1292,14 +1556,15 @@ def _evidence_persona(group: str, rates: dict, sink_fan: dict,
             emit.update(peer_role=sink_sub_role(fanout), peer_scope="all")
         else:
             emit["peer_role"] = peer
-        if below_persona_floor(rates[(group, spec, peer)], peers=fanout):
+        if (below_persona_floor(rates[(group, spec, peer)], peers=fanout)
+                and not is_directory_dial(peer, pn, transport or "tcp", domain)
+                and not is_resolver_chain(group, peer, pn)):
             continue
         emit["cadence"], emit["volume"] = pace_for(rates[(group, spec, peer)], peers=fanout)
         emits.append(emit)
     img = _image_for(group, image_of)
     os_family = "windows" if "win" in img else "linux"
-    drive = ("command" if os_family == "linux" and emits
-             and all(e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted")
+    drive = drive_for(os_family, emits, group, domain)
     if drive == "command":
         for _g, spec, peer in keys:
             if spec == "icmp" and peer != SINK_ROLE:
@@ -1310,12 +1575,11 @@ def _evidence_persona(group: str, rates: dict, sink_fan: dict,
         # Observed, but only OS background: no persona at all, NOT the budget composer (which
         # would re-add the same sparse conversations at its own cadence).
         return {}
-    return {"persona": {
+    return engine_persona({"persona": {
         "id": f"cast-{group}", "os_family": os_family, "drive": drive, "emits": emits,
         "requires": [],
-        "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True,
-                  **(command_knobs() if drive == "command" else {})},
-    }}
+        "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True},
+    }}, group, domain)
 
 
 #: The persona that plays the internet's CLIENTS, run on an internet-sink host.
@@ -1356,7 +1620,7 @@ def internet_client_persona(pit: dict, serves: dict) -> Optional[dict]:
             # role per segment there are several 443 servers, and the one the internet reached
             # is the one it reached.
             tok = app_token(pn, transport or "tcp")
-            wanted = set(_IR_PROTO_ALIASES.get(_PORT_PROTO.get(pn, ""), ())) | {tok}
+            wanted = _wanted_tokens(pn, tok)
             if tok and wanted & tokens:
                 flows[(dst["role"], pn, transport or "tcp")] += int(ed.get("flows") or 0)
     if not flows:
@@ -1367,13 +1631,11 @@ def internet_client_persona(pit: dict, serves: dict) -> Optional[dict]:
         emits.append({"proto": _PORT_PROTO.get(pn, transport), "ports": [pn], "peer_role": role,
                       "transport": transport, "direction": "NS", "optional": True,
                       "cadence": cadence, "volume": volume})
-    drive = "command" if all(e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted"
-    return {"persona": {
-        "id": INTERNET_CLIENT_PERSONA, "os_family": "linux", "drive": drive, "emits": emits,
+    return engine_persona({"persona": {
+        "id": INTERNET_CLIENT_PERSONA, "os_family": "linux", "drive": "command", "emits": emits,
         "requires": [],
-        "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True,
-                  **(command_knobs() if drive == "command" else {})},
-    }}
+        "knobs": {"intensity": 1.0, "schedule": "24x7", "seed_jitter": True},
+    }}, INTERNET_CLIENT_PERSONA, None)
 
 
 def node_instances(node: dict) -> list[str]:

@@ -995,3 +995,219 @@ def sink_real_services(pit: dict) -> tuple[tuple[int, str], ...]:
         port for port, hosts in census
         if port in covered and hosts >= population * SINK_SERVICE_MIN_SHARE))
     return chosen or COMPILER_SINK_PORTS
+
+
+# -- Windows nodes: a PowerShell serve recipe (report "Twin Traffic Generation", gap 2) --------
+#
+# A POSIX `serve-*.sh` delivered to a Windows guest runs as PowerShell and dies on its first
+# heredoc, so until 2026-11-29 a cast Windows node got no serve script at all and its declared
+# ports went unserved: new-corp's eight workstations were dialled on 7680 and 3389 and answered
+# nothing, and all eight were rediscovered as `generic-endpoint`. `run-script` on a Windows guest
+# runs `powershell -NoProfile -ExecutionPolicy Bypass -File <path>` (`config_exec/backend.py`), so
+# the recipe is plain PowerShell, every value a literal rendered here, and it fails loud: each
+# listener is read back with `Get-NetTCPConnection`/`Get-NetUDPEndpoint` before the op is green.
+
+#: Ports a Windows image answers with its own service once its firewall lets the dial in.
+#: (port, transport) -> the built-in firewall group (resource id: locale-independent, see
+#: `catalog/twins/svc-engines/scripts/enable-rdp.ps1`).
+_WINDOWS_NATIVE = {
+    (135, "tcp"): "@FirewallAPI.dll,-34251",    # Windows Management Instrumentation (DCOM-In)
+    (445, "tcp"): "@FirewallAPI.dll,-28502",    # File and Printer Sharing
+    (139, "tcp"): "@FirewallAPI.dll,-28502",
+    (137, "udp"): "@FirewallAPI.dll,-28502",
+    (138, "udp"): "@FirewallAPI.dll,-28502",
+    (5985, "tcp"): "@FirewallAPI.dll,-30267",   # Windows Remote Management
+}
+
+#: What AD DS serves on a promoted DC; its own rules come with the role.
+_ADDS_PORTS = frozenset({(53, "tcp"), (53, "udp"), (88, "tcp"), (88, "udp"), (123, "udp"),
+                         (135, "tcp"), (389, "tcp"), (389, "udp"), (445, "tcp"), (464, "tcp"),
+                         (464, "udp"), (636, "tcp"), (3268, "tcp"), (3269, "tcp"), (67, "udp")})
+
+_WIN_LISTENER = r'''# axr Windows responder: accept, read what arrives, echo it, close. One process, polled.
+param([string]$Spec)
+$ErrorActionPreference = 'Continue'
+$tcp = @(); $udp = @()
+foreach ($item in $Spec.Split(',')) {
+    $p, $t = $item.Split('/')
+    if ($t -eq 'udp') { $u = New-Object System.Net.Sockets.UdpClient([int]$p); $udp += $u }
+    else { $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Any, [int]$p); $l.Start(); $tcp += $l }
+}
+$buf = New-Object byte[] 65536
+while ($true) {
+    $idle = $true
+    foreach ($l in $tcp) {
+        while ($l.Pending()) {
+            $idle = $false
+            $c = $l.AcceptTcpClient()
+            try {
+                $c.ReceiveTimeout = 2000; $c.SendTimeout = 2000
+                $s = $c.GetStream()
+                $n = $s.Read($buf, 0, $buf.Length)
+                if ($n -gt 0) { $s.Write($buf, 0, $n) }
+            } catch { } finally { $c.Close() }
+        }
+    }
+    foreach ($u in $udp) {
+        while ($u.Available -gt 0) {
+            $idle = $false
+            $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+            try { $d = $u.Receive([ref]$ep); [void]$u.Send($d, $d.Length, $ep) } catch { }
+        }
+    }
+    if ($idle) { Start-Sleep -Milliseconds 50 }
+}
+'''
+
+
+def _ps(value: str) -> str:
+    """A single-quoted PowerShell literal (`''`-doubling; never double-quoted interpolation)."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def render_windows_serve_script(node: str, declared: Sequence[tuple[int, str]], *,
+                                dc: bool = False) -> str:
+    """The `serve-<node>.ps1` a Windows node group installs. Pure, deterministic, byte-stable.
+
+    * 3389/tcp -> RDP on, NLA on (so the session carries CredSSP/Kerberos), its firewall group.
+    * A port a Windows service answers once allowed in (`_WINDOWS_NATIVE`) -> its firewall group.
+    * On the DC, the AD DS ports are the promotion's; the script only drops the SYSVOL probe
+      file a Linux client's `smbclient get` fetches (`personas.DC_PROBE_FILE`).
+    * Anything else (7680 Delivery Optimization, a vendor agent's port) -> an inbound rule and the
+      echo responder above, run as a SYSTEM scheduled task that survives reboot -- labelled
+      `compiler` evidence like the Linux echo, because no observed service is reproduced.
+    """
+    from aximprint.synth.personas import DC_PROBE_FILE
+
+    ports = sorted(set(declared))
+    rdp = (3389, "tcp") in ports
+    native = sorted({_WINDOWS_NATIVE[p] for p in ports if p in _WINDOWS_NATIVE
+                     and not (dc and p in _ADDS_PORTS)})
+    # Never 49152+: Windows' dynamic RPC range, where lsass, eventlog and the scheduler register
+    # their own endpoints (a DC's 49667 is lsass). An echo there would race the real service for
+    # the port; the endpoint mapper (135, above) is what reaches them.
+    echo = [p for p in ports if p != (3389, "tcp") and p not in _WINDOWS_NATIVE
+            and not (dc and p in _ADDS_PORTS) and p[0] < 49152]
+    lines = [
+        f"# axRange cast twin -- real services for Windows node '{node}'.",
+        "# GENERATED by aximprint (`synth/services.py::render_windows_serve_script`); a re-cast",
+        "# overwrites it. Declared listen set (the OBSERVED listen census):",
+        "#   " + _fmt_ports(ports),
+        "$ErrorActionPreference = 'Stop'",
+        "",
+    ]
+    if rdp:
+        lines += [
+            "# --- RDP (3389/tcp): off on a fresh image; NLA on so the session carries CredSSP.",
+            "$ts = 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server'",
+            "Set-ItemProperty -Path $ts -Name 'fDenyTSConnections' -Value 0",
+            "Set-ItemProperty -Path \"$ts\\WinStations\\RDP-Tcp\" -Name 'UserAuthentication' -Value 1",
+            "Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'",
+            "if ((Get-Service TermService).Status -ne 'Running') { Start-Service TermService }",
+            "",
+        ]
+    for group in native:
+        lines.append(f"Enable-NetFirewallRule -Group {_ps(group)}")
+    if native:
+        lines.append("")
+    if dc:
+        lines += [
+            "# --- the DC: the SYSVOL probe file an SMB client fetches over an authenticated session.",
+            "$sysvol = Join-Path $env:SystemRoot 'SYSVOL\\sysvol'",
+            "$deadline = (Get-Date).AddSeconds(600)",
+            "while (-not (Test-Path $sysvol) -and (Get-Date) -lt $deadline) { Start-Sleep 10 }",
+            "if (-not (Test-Path $sysvol)) { throw \"axr-serve: $sysvol never appeared -- not a promoted DC?\" }",
+            f"$probe = Join-Path $sysvol {_ps(DC_PROBE_FILE)}",
+            "if (-not (Test-Path $probe)) {",
+            "    $bytes = New-Object byte[] 1048576",
+            "    (New-Object System.Random 7).NextBytes($bytes)",
+            "    [IO.File]::WriteAllBytes($probe, $bytes)",
+            "}",
+            "",
+        ]
+    if echo:
+        spec = ",".join(f"{p}/{t}" for p, t in echo)
+        lines += [
+            "# --- echo responder (evidence class: compiler) on ports no Windows service answers.",
+            "$dir = Join-Path $env:ProgramData 'axr'",
+            "New-Item -ItemType Directory -Force -Path $dir | Out-Null",
+            "$script = Join-Path $dir 'responder.ps1'",
+            "Set-Content -Path $script -Encoding ASCII -Value @'",
+            _WIN_LISTENER.rstrip("\n"),
+            "'@",
+        ]
+        for p, t in echo:
+            lines += [
+                f"Remove-NetFirewallRule -Name 'axr-in-{p}-{t}' -ErrorAction SilentlyContinue",
+                f"New-NetFirewallRule -Name 'axr-in-{p}-{t}' -DisplayName 'axr {p}/{t}' "
+                f"-Direction Inbound -Protocol {t.upper()} -LocalPort {p} -Action Allow | Out-Null",
+            ]
+        lines += [
+            "$arg = '-NoProfile -ExecutionPolicy Bypass -File \"' + $script + '\" -Spec " + spec + "'",
+            "$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg",
+            "$trigger = New-ScheduledTaskTrigger -AtStartup",
+            "$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) "
+            "-RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)",
+            "Unregister-ScheduledTask -TaskName 'axr-responder' -Confirm:$false -ErrorAction SilentlyContinue",
+            "Register-ScheduledTask -TaskName 'axr-responder' -Action $action -Trigger $trigger "
+            "-Settings $settings -User 'SYSTEM' -RunLevel Highest | Out-Null",
+            "Start-ScheduledTask -TaskName 'axr-responder'",
+            "",
+        ]
+    # FAIL LOUD: every port this script is responsible for must be listening before the op is green.
+    checks = ([(3389, "tcp")] if rdp else []) + echo
+    if checks:
+        lines += ["$deadline = (Get-Date).AddSeconds(90)", "$missing = @()", "do {",
+                  "    $missing = @()"]
+        for p, t in checks:
+            probe = (f"Get-NetTCPConnection -State Listen -LocalPort {p} -ErrorAction SilentlyContinue"
+                     if t == "tcp" else
+                     f"Get-NetUDPEndpoint -LocalPort {p} -ErrorAction SilentlyContinue")
+            lines.append(f"    if (-not ({probe})) {{ $missing += '{p}/{t}' }}")
+        lines += ["    if ($missing) { Start-Sleep 3 }",
+                  "} while ($missing -and (Get-Date) -lt $deadline)",
+                  "if ($missing) { throw ('axr-serve: not listening after 90s: ' + ($missing -join ', ')) }"]
+    lines.append(f"Write-Output 'axr-serve: {node} ready ({_fmt_ports(ports)})'")
+    return "\r\n".join(lines) + "\r\n"
+
+
+# -- quiet idle VMs (report "Twin Traffic Generation", gap 7) ---------------------------------
+#
+# A twin VM chatters on its own where the source host did not: new-corp's 15 unroled Linux VMs
+# sent NTP from `systemd-timesyncd` and became `generic-endpoint` on recapture; its Windows VMs
+# sent SSDP (13.2% of the recapture against 1.3% in the source). Only nodes with NO persona lose
+# their time sync: a persona'd host's low-rate background is exactly what `below_persona_floor`
+# leaves to the image, so silencing it there would drop real conversations.
+
+QUIET_LINUX_SCRIPT = "scripts/quiet-os.sh"
+QUIET_WINDOWS_SCRIPT = "scripts/quiet-os.ps1"
+
+
+def render_quiet_linux() -> str:
+    return _SHEBANG + '''# axRange cast twin -- silence OS chatter the source host never showed (time sync).
+# GENERATED by aximprint (`synth/services.py`). Installed on nodes that carry no persona.
+set -eu
+# The client only: a node that SERVES 123/udp runs chrony from its serve script and never gets
+# this one (`cli._quiet_idle_nodes`).
+systemctl disable --now systemd-timesyncd >/dev/null 2>&1 || true
+systemctl mask systemd-timesyncd >/dev/null 2>&1 || true
+echo "axr-quiet: time sync off"
+'''
+
+
+def render_quiet_windows() -> str:
+    lines = [
+        "# axRange cast twin -- silence OS chatter the source host never showed.",
+        "# GENERATED by aximprint (`synth/services.py`). SSDP Discovery (1900/udp multicast),",
+        "# UPnP Device Host and Function Discovery Resource Publication (WS-Discovery, 3702/udp).",
+        "$ErrorActionPreference = 'Stop'",
+        "foreach ($name in 'SSDPSRV', 'upnphost', 'FDResPub') {",
+        "    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue",
+        "    if ($svc) {",
+        "        Stop-Service -Name $name -Force -ErrorAction SilentlyContinue",
+        "        Set-Service -Name $name -StartupType Disabled",
+        "    }",
+        "}",
+        "Write-Output 'axr-quiet: SSDP/UPnP/WS-Discovery off'",
+    ]
+    return "\r\n".join(lines) + "\r\n"

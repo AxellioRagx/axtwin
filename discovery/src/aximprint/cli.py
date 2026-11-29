@@ -675,8 +675,8 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
     """
     from aximprint.synth.responder import is_windows_image, listener_ports
     from aximprint.synth.services import (install_actions, parse_port, plan_node_services,
-                                          render_serve_script, sink_real_services,
-                                          zone_names_from_pit)
+                                          render_serve_script, render_windows_serve_script,
+                                          sink_real_services, zone_names_from_pit)
 
     tc = out["twin_config"]["twin_config"]
     nodes = tc.get("nodes", []) or []
@@ -724,22 +724,27 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
             continue
         if is_windows_image(node.get("image", "")):
             # A POSIX script delivered to a Windows guest runs as PowerShell and dies on the
-            # first heredoc (measured on dev45). Windows is NOT unserved, though, and the
-            # distinction matters: a `domain-controller` carries `install: [{role: adds}]`, and
-            # AD DS brings DNS, the KDC, LDAP, SMB, the GC and W32Time as a consequence of the
-            # promotion. What is genuinely unserved is a Windows host with no promoting role.
-            promotes = any(isinstance(a, dict) and a.get("role")
-                           for a in (node.get("install") or []))
-            out["caveats"].append(
-                f"node {node['name']!r} (role {node.get('role')!r}) is a WINDOWS image, so it "
-                f"gets no `serve-*.sh`: the recipes are POSIX shell delivered through "
-                f"`run-script`, which a Windows guest runs as PowerShell. "
-                + ("Its ports are served by the AD promotion it does carry "
-                   "(`install: [{role: adds}]` -> DNS/KDC/LDAP/SMB/GC/W32Time)."
-                   if promotes else
-                   f"Its declared ports {[f'{p}/{t}' for p, t in declared]} are therefore "
-                   f"UNSERVED, and a client dialling them still draws ICMP port-unreachable. "
-                   f"A PowerShell recipe is scoped follow-on work, not a silent gap."))
+            # first heredoc (measured on dev45), so a Windows node gets its own PowerShell
+            # recipe (`services.render_windows_serve_script`): RDP, firewall groups for the
+            # ports Windows answers natively, an echo on the rest, and on the DC (whose AD DS
+            # ports the `role: adds` promotion serves) the SYSVOL probe file.
+            is_dc = any(isinstance(a, dict) and a.get("role") == "adds"
+                        for a in (node.get("install") or []))
+            sdir.mkdir(parents=True, exist_ok=True)
+            rel = f"scripts/serve-{node['name']}.ps1"
+            (dest / rel).write_text(render_windows_serve_script(node["name"], declared, dc=is_dc))
+            install = [a for a in (node.get("install") or [])
+                       if not (isinstance(a, dict) and "serve-" in str(a.get("script", "")))]
+            node["install"] = install + [{"script": rel}]
+            out["provenance"]["fields"][f"twin_config.nodes[{idx}].install.serve"] = {
+                "evidence_class": "compiler",
+                "signal": "synth/services.py render_windows_serve_script",
+                "reason": "a Windows node's declared listen set is served by its own services "
+                          "(RDP, SMB, DCOM) once its firewall admits the dial; ports no Windows "
+                          "service answers get an echo responder -- a compiler choice, not an "
+                          "observation.",
+                "ports": [f"{p}/{t}" for p, t in declared],
+            }
             continue
         # A `ServiceRenderError` from here is a BUG in the recipe table, not an operator error,
         # so it PROPAGATES rather than being demoted to a caveat -- a guard that reports instead
@@ -958,6 +963,43 @@ def _install_client_tools(nodes: list, assignments: list, personas: dict) -> Non
                 node["install"] = missing + list(node.get("install") or [])
 
 
+def _quiet_idle_nodes(nodes: list, assignments: list, dest, caveats: list) -> None:
+    """Silence the OS chatter a twin VM makes on its own and its source host did not
+    (`services.render_quiet_linux`/`render_quiet_windows`): every Windows node, and every Linux
+    node no assignment gives a persona. Appended AFTER the node's other installs."""
+    from aximprint.synth.personas import node_instances
+    from aximprint.synth.responder import is_windows_image
+    from aximprint.synth.services import (QUIET_LINUX_SCRIPT, QUIET_WINDOWS_SCRIPT,
+                                          render_quiet_linux, render_quiet_windows)
+
+    roles = {a["role"] for a in assignments if a.get("role")}
+    named = {a["node"] for a in assignments if a.get("node")}
+    wrote: set = set()
+    quieted = 0
+    for node in nodes:
+        role = str(node.get("role") or "")
+        if role.startswith("internet-sink") or not role:
+            continue
+        windows = is_windows_image(node.get("image", ""))
+        has_persona = role in roles or bool(named & {node.get("name"), *node_instances(node)})
+        serves_ntp = any(e.get("port") == 123 for e in node.get("listen") or [])
+        if not windows and (has_persona or serves_ntp):
+            continue
+        rel = QUIET_WINDOWS_SCRIPT if windows else QUIET_LINUX_SCRIPT
+        if rel not in wrote:
+            (dest / "scripts").mkdir(parents=True, exist_ok=True)
+            (dest / rel).write_text(render_quiet_windows() if windows else render_quiet_linux())
+            wrote.add(rel)
+        install = [a for a in (node.get("install") or [])
+                   if not (isinstance(a, dict) and "quiet-os" in str(a.get("script", "")))]
+        node["install"] = install + [{"script": rel}]
+        quieted += 1
+    if quieted:
+        caveats.append(f"{quieted} node group(s) get `quiet-os` (no time sync on persona-less Linux "
+                       f"nodes; no SSDP/UPnP/WS-Discovery on Windows): the source showed none of "
+                       f"that chatter from them.")
+
+
 def _drop_unsynthesized_roles(prof: dict, personas: dict, caveats: list) -> list[str]:
     """Take out every role-level assignment whose persona this cast did not synthesize, and
     say so in the caveats. Returns the roles dropped, sorted.
@@ -1073,7 +1115,10 @@ def cmd_cast(args) -> int:
     image_of = {n.get("role"): n.get("image", "")
                 for n in out["twin_config"]["twin_config"].get("nodes", [])
                 if n.get("role")}
-    personas = synthesize_personas(persona_pit, image_of=image_of, chatter=not args.no_chatter)
+    from aximprint.synth.personas import domain_context
+
+    personas = synthesize_personas(persona_pit, image_of=image_of, chatter=not args.no_chatter,
+                                   domain=domain_context(out["twin_config"]))
     personas, undrivable = drop_undrivable_emits(personas)
     if undrivable:
         out["caveats"].append(
@@ -1125,6 +1170,7 @@ def cmd_cast(args) -> int:
                                             "schedule": "24x7"})
                 used.add(INTERNET_CLIENT_PERSONA)
         _install_client_tools(nodes_all, prof["assignments"], personas)
+        _quiet_idle_nodes(nodes_all, prof["assignments"], dest, out["caveats"])
         _prune_unused_sink(out, personas, used)
 
         pdir = dest / "personas"
