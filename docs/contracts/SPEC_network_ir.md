@@ -1,6 +1,6 @@
 # SPEC — the network IR: a point-in-time structural representation
 
-**STATUS:** **VERSIONED — schema `1.8`.** This is the only versioned schema **in this project's
+**STATUS:** **VERSIONED — schema `1.9`.** This is the only versioned schema **in this project's
 data plane**, and the only place an `ir`-owned version field is permitted (`LES-001`, amended).
 Everything else — the event model, feature shapes, the plugin contract, the belief store — stays
 **incubating** and carries no version. Do not read this document as precedent for versioning any of
@@ -106,6 +106,7 @@ never named the artifact for the structural half.
 | `1.6` | `ir_pit.derived_from`: the id a save-as copy came from (`aximprint pit copy`, `docs/design/imprint-twin-split.md` §3.1). `NULL` on a baked PIT | **additive** → MINOR |
 | `1.7` | `ir_route` and `ir_l2` tables added: TTL-derived router hops and frame source MACs, the evidence a tree of routers is rebuilt from (2026-11-20, the tiered round trip). A `1.6` store gains both, empty, on open | **additive** → MINOR |
 | `1.8` | `ir_locality` table added: the per-address inside/outside verdict inferred from decoded content (Kerberos/LDAP/SMB/NetBIOS endpoints, the site's directory domain, DHCP gateway/resolver/relay, DNS/SNI/HTTP names, certificate issuers) and on-link evidence; a decisive one overrides `ir_entity.locality` (2026-11-25, new-corp). A `1.7` store gains it, empty, on open | **additive** → MINOR |
+| `1.9` | `ir_site` table added: the site skeleton read from the sensor's dimension tables BEFORE its flows (`aximprint/site.py`) -- DHCP-declared subnets with gateway and VLAN, routers with their legs and WAN addresses (2026-11-29, dimensions first). A `1.8` store gains it, empty, on open | **additive** → MINOR |
 
 **Why `1.4` exists, and why it carries two changes rather than one.**
 `docs/WORK_ORDER_reference_ingest.md` D1/D2/D-a.
@@ -641,6 +642,25 @@ its undecided hosts outside (`-segment-rollup`).
 | `decisive` | BOOLEAN | whether it overrides `ir_entity.locality` |
 | `evidence` | VARCHAR | JSON list of the kinds that voted, `+`/`-` prefixed |
 | `evidence_class` | VARCHAR | `imputed` (a conclusion from observed content) |
+
+### `ir_site` — one row per (PIT, source, kind, subject, attr, value)
+
+**Added at `1.9`.** The network's DECLARED structure, read from the sensor's dimension tables
+before its flows (`aximprint ingest --dimensions`, `aximprint/site.py`): a `subnet` (subject = its
+CIDR; attrs `declared`, `gateway`, `vlan`, `label`) that a DHCP server hands out, and a `router`
+(subject = its chassis id; attrs `leg`, `wan`, `mac`). Windowing assigned the PIT's hosts to these
+subnets, so `ir_segment`/`ir_entity.segment` already agree with them; the compiler reads the
+gateways and router legs from here. Untimed -- the dimension tables are the sensor's current state.
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `source` | VARCHAR | the dimension source, e.g. `axquery-site:<base-url>` |
+| `kind` | VARCHAR | `subnet` / `router` |
+| `subject` | VARCHAR | a subnet CIDR or a router id |
+| `attr` | VARCHAR | `declared`, `gateway`, `vlan`, `label` / `leg`, `wan`, `mac` |
+| `value` | VARCHAR | |
+| `evidence_class` | VARCHAR | `imported` (the sensor's conclusion) |
 
 ## Combining PITs
 

@@ -67,7 +67,10 @@ import json
 #: inferred from decoded content (Kerberos/LDAP/SMB, site domain, DHCP options, DNS/SNI/HTTP names,
 #: certificate issuers) plus on-link evidence; a decisive one overrides `ir_entity.locality`.
 #: Additive, MINOR. A `1.7` store gains the table (empty) on open.
-SCHEMA_VERSION = "1.8"
+#: **`1.9`** (2026-11-29, dimensions first): `ir_site` added -- the site skeleton read from the
+#: sensor's dimension tables BEFORE its flows (`aximprint/site.py`): DHCP-declared subnets with
+#: gateway and VLAN, routers with their legs. `imported`. Additive, MINOR.
+SCHEMA_VERSION = "1.9"
 
 #: Evidence classes an IR row may carry, **in PRECEDENCE ORDER — the tuple IS the ranking**
 #: (`docs/WORK_ORDER_reference_ingest.md` D1; axRange `docs/design/14-operator-assertions.md` §2).
@@ -225,6 +228,9 @@ CREATE TABLE IF NOT EXISTS ir_l2 (
 CREATE TABLE IF NOT EXISTS ir_locality (
   pit_id VARCHAR, address VARCHAR, verdict VARCHAR, score INTEGER, content INTEGER,
   confidence DOUBLE, decisive BOOLEAN, evidence VARCHAR, evidence_class VARCHAR);
+CREATE TABLE IF NOT EXISTS ir_site (
+  pit_id VARCHAR, source VARCHAR, kind VARCHAR, subject VARCHAR, attr VARCHAR, value VARCHAR,
+  evidence_class VARCHAR);
 """
 
 #: Table -> ordered column names, parsed from `_SCHEMA` so the two can never disagree. This is

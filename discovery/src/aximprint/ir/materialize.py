@@ -561,6 +561,16 @@ def _hint_rows(store, since, as_of) -> tuple:
         return ()
 
 
+def _site_rows(store) -> tuple:
+    """`site_facts` (`1.9`): the site skeleton, untimed, every source's rows. A store written
+    before the table existed, or by an ingest without `--dimensions`, has none."""
+    try:
+        return tuple(store.con.execute(
+            "SELECT source, kind, subject, attr, value FROM site_facts ORDER BY ALL").fetchall())
+    except Exception:  # noqa: BLE001 -- duckdb CatalogException on a pre-1.9 store
+        return ()
+
+
 def _capture_profile(rows: list[tuple]) -> list[dict]:
     """D7: `profile_facts` reaches the IR as `ir_capture_profile`, pooled across the span.
 
@@ -664,6 +674,8 @@ class EvidenceSnapshot:
     l2: tuple = ()
     #: `_hint_rows` (`1.8`): content locality evidence, reduced over the span.
     hints: tuple = ()
+    #: `_site_rows` (`1.9`): the declared site skeleton, untimed.
+    site: tuple = ()
 
 
 def snapshot_evidence(store, as_of: Optional[float] = None,
@@ -708,6 +720,7 @@ def snapshot_evidence(store, as_of: Optional[float] = None,
         routes=_route_rows(store, since, resolved_as_of),
         l2=_l2_rows(store, since, resolved_as_of),
         hints=_hint_rows(store, since, resolved_as_of),
+        site=_site_rows(store),
     )
 
 
@@ -994,7 +1007,10 @@ def resolve(ev: EvidenceSnapshot) -> dict:
                             "content": r["content"], "confidence": r["confidence"],
                             "decisive": r["decisive"], "evidence": json.dumps(r["evidence"]),
                             "evidence_class": "imputed"}
-                           for a, r in sorted(inferred.items()) if not a.startswith("__")]}
+                           for a, r in sorted(inferred.items()) if not a.startswith("__")],
+           # `1.9`: the sensor's declared structure (dimensions first), hence `imported`.
+           "ir_site": [{"source": r[0], "kind": r[1], "subject": r[2], "attr": r[3],
+                        "value": r[4], "evidence_class": "imported"} for r in ev.site]}
     for table, rows in out.items():
         for row in rows:
             row["pit_id"] = pit["pit_id"]

@@ -130,7 +130,7 @@ def dhcp_subnets(subnets: Iterable[dict]) -> list[tuple[ipaddress.IPv4Network, d
 
 
 def project(dims: dict, *, as_of: float, span: tuple[float, float], source: str,
-            subjects: set[str], observed_listens: dict[str, set[str]]):
+            subjects: set[str], observed_listens: dict[str, set[str]], segments: bool = True):
     """Dimension tables -> a `ReferenceSnapshot` of `imported` facts.
 
     `subjects` are the store's own entity spellings (bare addresses): a fact about an address the
@@ -180,7 +180,7 @@ def project(dims: dict, *, as_of: float, span: tuple[float, float], source: str,
     # Segment membership for EVERY captured address inside a DHCP subnet, not only those the
     # address table lists: the subnet is the DHCP server's configuration, and a host missing from
     # the table would otherwise stay in its /24 beside the /20 that contains it.
-    for ip in sorted(subjects):
+    for ip in sorted(subjects) if segments else ():
         try:
             addr = ipaddress.ip_address(ip)
         except ValueError:

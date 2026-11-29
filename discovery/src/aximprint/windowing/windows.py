@@ -605,7 +605,9 @@ class WindowManager:
     def __init__(self, window_seconds: int = 3600, subbuckets: int = 12,
                  resolver: EntityResolver | None = None,
                  unparsed_log_types_provider: Callable[[], dict[str, int] | None] | None = None,
-                 unrecognized_log_types_provider: Callable[[], dict[str, int] | None] | None = None):
+                 unrecognized_log_types_provider: Callable[[], dict[str, int] | None] | None = None,
+                 segmenter: Callable[[str], Optional[str]] | None = None,
+                 declared_local: Callable[[str], bool] | None = None):
         if window_seconds <= 0 or subbuckets <= 0:
             raise ValueError("window_seconds and subbuckets must be positive")
         self.window_seconds = window_seconds
@@ -644,6 +646,13 @@ class WindowManager:
         #: `unparsed_stems`, and hands both answers to the driver as two
         #: independent, already-filtered values.
         self._unrecognized_log_types_provider = unrecognized_log_types_provider
+        #: DIMENSIONS FIRST (`aximprint/site.py`, 2026-11-29): the site skeleton's
+        #: `segmenter` names an address's DECLARED subnet (a DHCP /20) before the fixed-/24
+        #: `segment_of` fallback, and `declared_local` puts an address inside a declared subnet
+        #: on the inside when the sensor itself says nothing. Both plain callables, so this
+        #: module still imports nothing above it (CONVENTIONS §3); absent, behaviour is unchanged.
+        self._segment_of = segmenter or segment_of
+        self._declared_local = declared_local
         self._subbucket_seconds = window_seconds / subbuckets
         self.resolver = resolver or EntityResolver()
         self._cur_start: float | None = None
@@ -861,6 +870,8 @@ class WindowManager:
         dict-increment and one `ipaddress` parse. The parse is the cost; it is paid here
         rather than at close because close no longer has the address.
         """
+        if sensor_says is None and self._declared_local is not None and self._declared_local(addr):
+            sensor_says = True
         verdict, imputed = locality(addr, sensor_says)
         if verdict is None:
             # Neither the sensor nor the address shape could say anything — the subject was
@@ -874,7 +885,7 @@ class WindowManager:
             acc.locality_imputed += 1
             self._locality_imputed += 1
         if verdict == "local":
-            seg = segment_of(addr)
+            seg = self._segment_of(addr)
             if seg is not None:
                 acc.segments[seg] += 1
             else:
@@ -896,7 +907,7 @@ class WindowManager:
                 self._l2[(ev.dst_ip, ev.mac_dst)] += 1
         if arp or h_src is None:
             return
-        s_seg, d_seg = segment_of(ev.src_ip), segment_of(ev.dst_ip)
+        s_seg, d_seg = self._segment_of(ev.src_ip), self._segment_of(ev.dst_ip)
         if not s_seg or not d_seg or s_seg == d_seg:
             return
         self._routes[(s_seg, d_seg, h_src, h_dst, ev.mac_src, ev.mac_dst)] += 1

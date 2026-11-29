@@ -255,7 +255,7 @@ def test_forbidden_roots_are_exactly_conventions_mds_list_no_more_no_less():
     # pcap plugin and the harvester share one copy of the runner and the stem tables. It imports
     # nothing from `aximprint` (not even `acquire.errors`), so it can create no upward edge, and
     # `acquire/harvest/zeek.py` re-exports it — `acquire` is its first importer by design.
-    known_not_forbidden_for_acquire = {"ingest", "provenance", "vantage", "zeekrun"}
+    known_not_forbidden_for_acquire = {"ingest", "provenance", "site", "vantage", "zeekrun"}
     unaccounted = actual_packages - _FORBIDDEN_FOR_ACQUIRE - known_not_forbidden_for_acquire
     assert not unaccounted, (
         f"new top-level aximprint package/module(s) {sorted(unaccounted)} are classified "

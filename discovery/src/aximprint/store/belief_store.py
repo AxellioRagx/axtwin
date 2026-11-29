@@ -158,6 +158,8 @@ CREATE TABLE IF NOT EXISTS l2_bindings (
   window_start DOUBLE, address VARCHAR, mac VARCHAR, flows BIGINT);
 CREATE TABLE IF NOT EXISTS locality_hints (
   window_start DOUBLE, address VARCHAR, hint VARCHAR, detail VARCHAR, flows BIGINT);
+CREATE TABLE IF NOT EXISTS site_facts (
+  source VARCHAR, kind VARCHAR, subject VARCHAR, attr VARCHAR, value VARCHAR);
 CREATE TABLE IF NOT EXISTS runs (
   started_at DOUBLE, finished_at DOUBLE, windows INTEGER,
   source VARCHAR, plugin VARCHAR, window_seconds INTEGER, subbuckets INTEGER,
@@ -401,6 +403,27 @@ class BeliefStore:
              # declare no network can still be materialized, it just cannot claim that two
              # captures describe one network (`ir/materialize._run_context`).
              run_meta.get("vantage"), run_meta.get("network")))
+
+    def write_site_facts(self, source: str, rows) -> dict:
+        """The site skeleton (`aximprint/site.py`) read before the flows: subnets with their
+        gateway and VLAN, routers with their legs. REPLACE-BY-SOURCE like a reference snapshot --
+        a dimension table is a snapshot, and its second reading supersedes the first. Untimed: the
+        skeleton describes the network the whole store's windows were captured on."""
+        removed = self.con.execute("SELECT count(*) FROM site_facts WHERE source = ?",
+                                   (source,)).fetchone()[0]
+        self.con.begin()
+        try:
+            self.con.execute("DELETE FROM site_facts WHERE source = ?", (source,))
+            rows = list(rows)
+            if rows:
+                self.con.executemany(
+                    "INSERT INTO site_facts VALUES (?, ?, ?, ?, ?)",
+                    [(source, r["kind"], r["subject"], r["attr"], r["value"]) for r in rows])
+            self.con.commit()
+        except Exception:
+            self.con.rollback()
+            raise
+        return {"site_rows_written": len(rows), "site_rows_replaced": removed}
 
     def write_reference_snapshot(self, snapshot) -> dict:
         """Fold one reference document's facts into `assertions` (`docs/WORK_ORDER_reference_

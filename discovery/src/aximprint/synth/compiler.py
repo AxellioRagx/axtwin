@@ -928,6 +928,14 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # operator's to see -- and so is one an assertion names.
     def _is_gateway_leg(entity) -> bool:
         seg = _segment_of(entity)
+        addrs = json.loads(entity.get("addresses") or "[]")
+        # A leg the SITE SKELETON declares (`ir_site`, dimensions first) is the router whatever
+        # it was seen doing -- corp's gateway also answers DNS and DHCP -- so it folds without
+        # the role/listen test below; what it served is reported (`declared_leg_services`).
+        if len(addrs) == 1 and addrs[0] in declared_legs:
+            if json.loads(entity.get("listen_ports") or "[]"):
+                declared_leg_services[addrs[0]] = json.loads(entity["listen_ports"])
+            return True
         if entity.get("role") not in (None, "generic-endpoint"):
             return False
         if json.loads(entity.get("listen_ports") or "[]"):
@@ -957,6 +965,11 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     from aximprint.synth.routers import router_leg_addresses
 
     mac_router_legs = router_leg_addresses(pit.get("ir_route") or [], pit.get("ir_l2") or [])
+    from aximprint.site import Site
+
+    site = Site.from_rows(pit.get("ir_site") or [])
+    declared_legs = {leg for r in site.routers for leg in r.legs}
+    declared_leg_services: dict[str, list] = {}
     gateway_legs = sorted(e["entity_key"] for e in placed if _is_gateway_leg(e))
     if gateway_legs:
         placed = [e for e in placed if e["entity_key"] not in gateway_legs]
@@ -965,6 +978,12 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             f"({', '.join(k.partition(':')[2] for k in gateway_legs)}) carry no role and serve "
             f"nothing; each is the router leg the {GATEWAY_NAME!r} node takes (axRange assigns "
             f"network+1 to a router leg) and is folded into it rather than cast as a host.")
+    if declared_leg_services:
+        caveats.append(
+            f"{len(declared_leg_services)} router leg(s) the site skeleton declares were also seen "
+            f"SERVING, and fold into the router regardless (a router leg is the router): "
+            f"{dict(sorted(declared_leg_services.items()))}. The twin's router does not run those "
+            f"services; a client that used them reaches nothing there.")
     v6_segments = sorted({e["segment"] for e in pit["ir_entity"]
                           if e["locality"] == "local" and e["segment"]
                           and not _is_ipv4_network(e["segment"])})
@@ -2173,6 +2192,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
         _emit_router_tree(tree, pit, nodes, segments, seg_name_of, conduits_ref=None,
                           prov=prov, caveats=caveats, cidr_of=_cidr, pit_row=pit_row,
                           relocated=bool(reloc))
+        _anchor_declared_routers(site, nodes, segments, seg_name_of, prov=prov,
+                                 caveats=caveats)
     elif segments:
         gw_idx = len(nodes)
         # EVERY segment, INCLUDING the internet sink's — and that contradicts
@@ -2233,6 +2254,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
 
     _split_wide_routers(nodes, segments, pit, cidr_of=_cidr, prov=prov, caveats=caveats,
                         widen=_widener(list(seg_name_of)))
+    _declared_gateways(site, segments, seg_name_of, cidr_of=_cidr, prov=prov,
+                       caveats=caveats)
     _name_shared_segment_gateways(nodes, segments, prov=prov, caveats=caveats)
 
     # -- conduits ---------------------------------------------------------------
@@ -2832,6 +2855,86 @@ def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, 
 #: `gw` gatewayed 36 segments (the source's sensor sat on a trunk of ~27 VLANs) and its
 #: `configure-cloud-init` was refused with HTTP 400 "Parameter verification failed".
 MAX_ROUTER_LEGS = 30
+
+
+def _declared_gateways(site, segments, seg_name_of, *, cidr_of, prov, caveats) -> None:
+    """Give a segment the gateway its DHCP server declares (`ir_site`, dimensions first).
+
+    The engine binds a segment's `gateway:` to its first router leg, and without one picks
+    network+1 -- which is wrong for corp's 10.20.192.0/20, whose DHCP gateway is 10.20.196.1.
+    Relocation keeps the gateway's OFFSET in its subnet, so the twin's hosts and router agree on
+    the same host number the source used.
+    """
+    named = []
+    for sub in site.subnets:
+        if not sub.gateway or sub.cidr not in seg_name_of:
+            continue
+        name = seg_name_of[sub.cidr]
+        idx = next((i for i, sg in enumerate(segments) if sg["name"] == name), None)
+        if idx is None or segments[idx].get("gateway"):
+            continue
+        obs = ipaddress.ip_network(sub.cidr)
+        new = ipaddress.ip_network(cidr_of(sub.cidr), strict=False)
+        offset = int(ipaddress.ip_address(sub.gateway)) - int(obs.network_address)
+        if offset <= 0 or offset >= new.num_addresses - 1:
+            continue
+        gw = str(new.network_address + offset)
+        segments[idx]["gateway"] = gw
+        prov(f"twin_config.segments[{idx}].gateway", "imported", "ir_site subnet gateway",
+             reason=f"the DHCP server's declared gateway {sub.gateway} for {sub.cidr}"
+                    + (f", relocated to {gw}" if gw != sub.gateway else ""))
+        named.append(f"{name} -> {gw}")
+    if named:
+        caveats.append(f"{len(named)} segment gateway(s) taken from the site skeleton's DHCP "
+                       f"subnets: {', '.join(named)}.")
+
+
+def _anchor_declared_routers(site, nodes, segments, seg_name_of, *, prov, caveats) -> None:
+    """Make each DECLARED router (`ir_site`) one twin router carrying all its declared legs.
+
+    The TTL tree is built from the flows and places every segment; a declared router is the
+    sensor's own device census and outranks it on the segments it names. The tree router sharing
+    most of a declared router's segments becomes that router: it gains any declared leg the tree
+    left elsewhere, and the internet sink when the device has a WAN side. Disagreements are
+    reported, never resolved silently.
+    """
+    if not site.routers:
+        return
+    widen = _widener(list(seg_name_of))
+    from aximprint.windowing.segments import segment_of
+
+    routers = [n for n in nodes if n.get("kind") == "router"]
+    notes = []
+    for r in site.routers:
+        want = []
+        for leg in r.legs:
+            sub = site.subnet_of(leg)
+            cidr = sub.cidr if sub else widen(segment_of(leg))
+            if cidr in seg_name_of and seg_name_of[cidr] not in want:
+                want.append(seg_name_of[cidr])
+        if not want or not routers:
+            notes.append(f"{r.id}: none of its legs {list(r.legs)} is on a twin segment")
+            continue
+
+        def legs_of(n):
+            return [l.get("segment") for l in n.get("nets") or [] if isinstance(l, dict)]
+        best = max(routers, key=lambda n: (len(set(legs_of(n)) & set(want)), len(legs_of(n))))
+        added = [w for w in want if w not in legs_of(best)]
+        for w in added:
+            best["nets"].append({"segment": w})
+        if r.wan and not any(l == SINK_SEGMENT_NAME for l in legs_of(best)):
+            for n in routers:
+                if SINK_SEGMENT_NAME in legs_of(n):
+                    n["nets"] = [l for l in n["nets"] if l.get("segment") != SINK_SEGMENT_NAME]
+            if any(sg["name"] == SINK_SEGMENT_NAME for sg in segments):
+                best["nets"].append({"segment": SINK_SEGMENT_NAME})
+                added.append(SINK_SEGMENT_NAME)
+        idx = nodes.index(best)
+        prov(f"twin_config.nodes[{idx}].declared", "imported", "ir_site router",
+             reason=f"site router {r.id} (legs {list(r.legs)}, wan {list(r.wan)})")
+        notes.append(f"{r.id} is {best['name']!r} (declared segments {want}"
+                     + (f"; added {added}" if added else "; the tree already had them") + ")")
+    caveats.append(f"site skeleton routers: {'; '.join(notes)}.")
 
 
 def _widener(observed_cidrs):

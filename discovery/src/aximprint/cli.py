@@ -242,7 +242,7 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
              window_seconds: int, subbuckets: int, specs: list[tuple[str, str]],
              open_kwargs: dict | None = None,
              vantage: str | None = None, network: str | None = None,
-             scope: tuple = ()) -> list[dict]:
+             scope: tuple = (), site=None) -> list[dict]:
     """The one driver both verbs call: ingest -> window -> fan out to every sink.
 
     Every parameter after `source` is keyword-only (`S1`): `window_seconds`
@@ -314,9 +314,20 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
     # .WindowManager.__init__`'s own docstring to state, which in turn points at
     # `ingest/zeek/plugin.py::events` as the one canonical explanation (code
     # review nice-to-have: stop re-deriving this argument at every call site).
+    # DIMENSIONS FIRST (`aximprint/site.py`): with a site skeleton, windowing assigns hosts to
+    # its declared subnets (the /24 only outside them) and counts a declared subnet as inside.
+    seg_kw = {}
+    if site is not None:
+        from aximprint.windowing.segments import segment_of as _seg24
+        seg_kw = {"segmenter": site.segmenter(_seg24), "declared_local": site.declared_local}
+        run_meta["site"] = {"source": site.source, "subnets": [x.cidr for x in site.subnets],
+                            "routers": [r.id for r in site.routers]}
+        print(f"site: {len(site.subnets)} declared subnet(s) "
+              f"{[x.cidr for x in site.subnets]}, {len(site.routers)} router(s)", flush=True)
     wm = WindowManager(window_seconds=window_seconds, subbuckets=subbuckets,
                        unparsed_log_types_provider=lambda: plugin.unparsed_stems,
-                       unrecognized_log_types_provider=lambda: plugin.unrecognized_stems)
+                       unrecognized_log_types_provider=lambda: plugin.unrecognized_stems,
+                       **seg_kw)
     opened = _open_sinks(specs, run_meta, open_kwargs)
     windows = 0
 
@@ -439,12 +450,31 @@ def cmd_ingest(args) -> int:
     if args.evidence_log:
         specs.append(("evidence", args.evidence_log))
     specs += _parse_sink_specs(args.sink)
+    site = dims = src = None
+    if getattr(args, "dimensions", False):
+        # Read BEFORE any flow: the skeleton shapes the windowing itself.
+        if args.plugin != "axquery":
+            print("aximprint ingest: --dimensions reads axquery's dimension tables; "
+                  f"plugin {args.plugin!r} has none", file=sys.stderr)
+            return 2
+        from aximprint.ingest.axquery.dimensions import read_dimensions, save_raw
+        from aximprint.ingest.axquery.sources import AxQuerySource
+        from aximprint.site import site_from_axquery
+
+        src = AxQuerySource(args.source)
+        dims = read_dimensions(src)
+        site = site_from_axquery(dims, source=f"axquery-site:{src.base}")
+        save_raw(dims, Path(f"{args.store}.axquery-dimensions.json"))
+        Path(f"{args.store}.site.json").write_text(site.to_json())
     summaries = _pipeline(args.plugin, args.source, ts_from=ts_from, ts_to=ts_to,
                          window_seconds=args.window, subbuckets=args.subbuckets,
                          specs=specs, vantage=args.vantage, network=args.network,
-                         scope=_scope_arg(args))
+                         scope=_scope_arg(args), site=site)
     for summary in summaries:
         _print_sink_summary(summary)
+    if site is not None:
+        out = _import_dimensions(args.store, dims, src.base, site=site)
+        print(json.dumps({"dimensions": out}, indent=2, default=str))
     return 0
 
 
@@ -1282,45 +1312,58 @@ def cmd_assertions(args) -> int:
     return 0
 
 
-def cmd_dimensions(args) -> int:
-    """Read axquery's dimension tables (`ingest/axquery/dimensions.py`) into a belief store as
-    `imported` facts: DHCP subnets -> segment membership, per-address app roles -> listens and
-    roles. Replace-by-source, so a re-run supersedes the previous read."""
-    from aximprint.ingest.axquery.dimensions import project, read_dimensions, save_raw
-    from aximprint.ingest.axquery.sources import AxQuerySource
+def _import_dimensions(store_path: str, dims: dict, base: str, *, site=None) -> dict:
+    """Write a dimension read into a belief store: the site skeleton (`site_facts`) when given,
+    and the per-address `imported` facts (`ingest/axquery/dimensions.py::project`) -- listens and
+    roles always; segment membership only WITHOUT a skeleton, since windowing already assigned
+    the declared subnets when there is one."""
+    from aximprint.ingest.axquery.dimensions import project
 
-    src = AxQuerySource(args.source)
-    dims = read_dimensions(src)
-    store = BeliefStore(args.store)
+    store = BeliefStore(store_path)
     try:
         con = store.con
         lo, hi = con.execute("SELECT min(window_start), max(window_start) FROM node_features"
                              ).fetchone()
         if lo is None:
-            print(f"aximprint dimensions: {args.store} holds no windows; ingest flows first",
-                  file=sys.stderr)
-            return 2
+            raise SystemExit(f"aximprint: {store_path} holds no windows; ingest flows first")
         # The last window's END: windows are hourly (`WindowManager`'s default width).
         span = (float(lo), float(hi) + 3600.0)
-        subjects = {e for (e,) in con.execute("SELECT DISTINCT entity FROM node_features").fetchall()}
+        subjects = {e for (e,) in con.execute(
+            "SELECT DISTINCT entity FROM node_features").fetchall()}
         listens: dict[str, set[str]] = {}
         for subj, obj in con.execute("SELECT DISTINCT subject, object FROM assertions "
                                      "WHERE predicate='listens_on' AND evidence_class <> ?",
                                      ("imported",)).fetchall():
             listens.setdefault(subj, set()).add(obj)
         snapshot, stats = project(dims, as_of=float(lo), span=span,
-                                  source=f"axquery-dimensions:{src.base}",
-                                  subjects=subjects, observed_listens=listens)
+                                  source=f"axquery-dimensions:{base}",
+                                  subjects=subjects, observed_listens=listens,
+                                  segments=site is None)
         summary = store.write_reference_snapshot(snapshot)
+        if site is not None:
+            summary.update(store.write_site_facts(site.source, site.rows()))
+            summary["site"] = {"subnets": [x.cidr for x in site.subnets],
+                               "routers": {r.id: list(r.legs) for r in site.routers},
+                               "declined": site.declined}
     finally:
         store.close()
+    return {"read": {k: len(v) for k, v in dims.items()}, "projected": stats, **summary}
+
+
+def cmd_dimensions(args) -> int:
+    """Read axquery's dimension tables (`ingest/axquery/dimensions.py`) into an EXISTING belief
+    store as `imported` facts (flows first, dimensions after -- the `imprint-v2-flows-first`
+    shape). `ingest --dimensions` is the dimensions-first path. Replace-by-source."""
+    from aximprint.ingest.axquery.dimensions import read_dimensions, save_raw
+    from aximprint.ingest.axquery.sources import AxQuerySource
+
+    src = AxQuerySource(args.source)
+    dims = read_dimensions(src)
+    out = _import_dimensions(args.store, dims, src.base)
     raw = Path(f"{args.store}.axquery-dimensions.json")
     save_raw(dims, raw)
-    print(json.dumps({"store": args.store, "raw": str(raw),
-                      "read": {k: len(v) for k, v in dims.items()},
-                      "projected": stats, **summary}, indent=2, default=str))
+    print(json.dumps({"store": args.store, "raw": str(raw), **out}, indent=2, default=str))
     return 0
-
 
 def _resolve_reference_subjects(store, snapshot, dataclasses):
     """Map a reference document's IR `entity_key`s onto the belief store's own subject ids.
@@ -1543,6 +1586,11 @@ def main(argv=None) -> int:
                          "and what it was written to. Operator-declared: nothing in traffic "
                          "identifies it. Two captures declaring one network may be compared and "
                          "merged across vantages; without it, only identical sources compare")
+    pi.add_argument("--dimensions", action="store_true",
+                    help="axquery only: read the source's dimension tables (subnets, devices, "
+                         "addresses) FIRST and window the flows inside that site skeleton -- "
+                         "declared DHCP subnets become the segments, their routers and gateways "
+                         "reach the cast (`aximprint/site.py`)")
     pi.add_argument("--scope", action="append", default=[], metavar="CIDR",
                     help="repeatable: the address space of the network being discovered, on a "
                          "shared sensor. A flow is kept when either endpoint is inside; an "
