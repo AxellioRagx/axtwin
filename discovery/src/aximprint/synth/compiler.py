@@ -2162,9 +2162,12 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
 
         # Segments the vantage saw ON-LINK (own MACs): a flow between two of them was captured
         # on both, which changes how its TTLs read (`routers._observations`).
-        onlink_segs = {c for c in (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or []))
-                       if c}
-        tree = build_router_tree(pit["ir_route"],
+        widen = _widener(list(seg_name_of))
+        onlink_segs = {widen(c) for c in
+                       (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
+        routes = [{**r, "src_segment": widen(r.get("src_segment")),
+                   "dst_segment": widen(r.get("dst_segment"))} for r in pit["ir_route"]]
+        tree = build_router_tree(routes,
                                  [c for c in seg_name_of if c != SINK_CIDR], onlink=onlink_segs)
     if segments and tree is not None:
         _emit_router_tree(tree, pit, nodes, segments, seg_name_of, conduits_ref=None,
@@ -2228,7 +2231,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             f"own segment is NOT tapped — see the tap-plan caveat below for why that loses "
             f"nothing.")
 
-    _split_wide_routers(nodes, segments, pit, cidr_of=_cidr, prov=prov, caveats=caveats)
+    _split_wide_routers(nodes, segments, pit, cidr_of=_cidr, prov=prov, caveats=caveats,
+                        widen=_widener(list(seg_name_of)))
     _name_shared_segment_gateways(nodes, segments, prov=prov, caveats=caveats)
 
     # -- conduits ---------------------------------------------------------------
@@ -2570,7 +2574,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # off-link split. A PIT with no L2 evidence (a sensor that reports no MACs) keeps the old
     # every-segment plan: nothing says where its vantage was.
     from aximprint.ir.locality import onlink_addresses
-    onlink_cidrs = {_cidr(c) for c in
+    _widen = _widener(list(seg_name_of))
+    onlink_cidrs = {_cidr(_widen(c)) for c in
                     (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
     tapped = [s for s in segments if s["cidr"] != SINK_CIDR
               and (not onlink_cidrs or s["cidr"] in onlink_cidrs)]
@@ -2763,6 +2768,7 @@ def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, 
     live = [sg["cidr"] for sg in segments]
     _obs, transit_macs = _route_transits(pit["ir_route"])
     leg_name: dict[str, str] = {c: n for c, n in seg_name_of.items()}
+    widen = _widener(list(seg_name_of))
     invented = [v for v in tree.invented_transits()]
     new_cidrs = invented_transit_cidrs(len(invented), live + [SINK_CIDR])
     for vid, cidr in zip(invented, new_cidrs):
@@ -2775,7 +2781,7 @@ def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, 
                     "crossed; its address is invented")
         leg_name[vid] = name
     for vid in sorted(v for v in tree.kind if v.startswith("X:")):
-        cidr = transit_cidr(vid, transit_macs.get(vid, ()), pit.get("ir_l2") or [])
+        cidr = widen(transit_cidr(vid, transit_macs.get(vid, ()), pit.get("ir_l2") or []))
         if cidr and cidr in seg_name_of:
             leg_name[vid] = seg_name_of[cidr]
             continue
@@ -2828,7 +2834,35 @@ def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, 
 MAX_ROUTER_LEGS = 30
 
 
-def _split_wide_routers(nodes, segments, pit, *, cidr_of, prov, caveats) -> None:
+def _widener(observed_cidrs):
+    """`/24 -> the twin segment containing it`, for evidence keyed on an address's /24.
+
+    `segment_of` names an address's /24, and so do `ir_route`'s segment columns (windowing time).
+    A segment wider than a /24 (a DHCP-declared /20, `ingest/axquery/dimensions.py`, 2026-11-29)
+    contains several such /24s; left unmapped, the router tree reads each as an EXTERNAL peer
+    (`routers._observations::leaf`) and the tap plan as an untapped segment. Returns the cidr
+    unchanged when it is a segment itself or no segment contains it.
+    """
+    wide = sorted(((ipaddress.ip_network(c, strict=False), c) for c in observed_cidrs
+                   if "/" in str(c) and ipaddress.ip_network(c, strict=False).prefixlen < 24),
+                  key=lambda nc: -nc[0].prefixlen)
+    known = set(observed_cidrs)
+
+    def widen(cidr):
+        if not cidr or cidr in known or not wide:
+            return cidr
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            return cidr
+        for w, c in wide:
+            if net.version == w.version and net.subnet_of(w):
+                return c
+        return cidr
+    return widen
+
+
+def _split_wide_routers(nodes, segments, pit, *, cidr_of, prov, caveats, widen=lambda c: c) -> None:
     """Give any router with more than `MAX_ROUTER_LEGS` legs a sibling for the overflow.
 
     The overflow moves to a new router joined to the wide one by an invented /29 transit, so
@@ -2842,8 +2876,8 @@ def _split_wide_routers(nodes, segments, pit, *, cidr_of, prov, caveats) -> None
     from aximprint.synth.routers import invented_transit_cidrs
 
     seg_by_name = {sg["name"]: sg for sg in segments}
-    onlink = {cidr_of(c) for c in (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or []))
-              if c}
+    onlink = {cidr_of(widen(c)) for c in
+              (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
     routers = [n for n in nodes if n.get("kind") == "router"]
     used = {n["name"] for n in nodes}
     pending = list(routers)

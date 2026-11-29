@@ -85,3 +85,16 @@ def test_segment_names_carry_a_non_default_prefix():
     assert segment_name("10.20.192.0/20") == "seg-10-20-192-0-20"
     assert segment_name("10.20.192.0/24") != segment_name("10.20.192.0/20")
     assert segment_name("fd7a:115c:a1e0::/64") == "seg-fd7a-115c-a1e0--"
+
+
+def test_a_24_inside_a_wider_segment_is_read_as_that_segment_not_as_an_external_peer():
+    """`ir_route` and `segment_of` key on an address's /24; under a DHCP /20 the router tree
+    read those /24s as EXTERNAL peers and the tap plan as untapped segments."""
+    from aximprint.synth.compiler import _widener
+
+    widen = _widener(["10.80.64.0/20", "10.80.48.0/24", "10.200.254.0/24"])
+    assert widen("10.80.72.0/24") == "10.80.64.0/20"
+    assert widen("10.80.79.0/24") == "10.80.64.0/20"
+    assert widen("10.80.80.0/24") == "10.80.80.0/24"        # just outside: unchanged
+    assert widen("10.80.48.0/24") == "10.80.48.0/24"        # a segment itself
+    assert widen(None) is None and widen("EXT") == "EXT"
