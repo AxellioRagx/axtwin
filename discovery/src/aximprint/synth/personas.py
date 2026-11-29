@@ -611,7 +611,8 @@ def engine_emits(os_family: str, emits: list, domain: Optional[dict]) -> list:
         e = dict(e)
         proto = e.get("proto")
         if proto == "icmp":
-            out.append(e)
+            if os_family != "windows":            # no ping row in the Windows table
+                out.append(e)
             continue
         port = int((e.get("ports") or [0])[0] or 0)
         transport = e.get("transport") or ("udp" if proto in ("dns", "ntp", "snmp") else "tcp")
@@ -1474,7 +1475,7 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
                         rate, peers=fanout, min_tier="low" if drive == "command" else tier)
                 else:
                     emit["cadence"], emit["volume"] = cadence, tier
-            if drive == "command":
+            if drive == "command" and os_family == "linux":
                 # ICMP echo to the LOCAL peers this variant already talks to, where the edge
                 # table saw this group ping them. The port-driven composition above cannot
                 # produce it (no port, no dial census), and only `command` can send it (`ping`;
@@ -1565,7 +1566,7 @@ def _evidence_persona(group: str, rates: dict, sink_fan: dict,
     img = _image_for(group, image_of)
     os_family = "windows" if "win" in img else "linux"
     drive = drive_for(os_family, emits, group, domain)
-    if drive == "command":
+    if drive == "command" and os_family == "linux":
         for _g, spec, peer in keys:
             if spec == "icmp" and peer != SINK_ROLE:
                 c, v = pace_for(rates[(group, spec, peer)])

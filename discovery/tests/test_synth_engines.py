@@ -149,3 +149,8 @@ def test_resolver_to_resolver_dns_survives_the_floor():
     assert not is_resolver_chain("dns-resolver-10-20-192", "dns-resolver-10-20-192", 53)
     assert not is_resolver_chain("corp-workstation", "dns-resolver-10-16", 53)
     assert not is_resolver_chain("dns-resolver-10-20-192", "web-tier", 53)
+
+
+def test_a_windows_command_persona_carries_no_ping():
+    assert engine_emits("windows", [{"proto": "icmp", "peer_role": "domain-controller"}],
+                        DOMAIN) == []
