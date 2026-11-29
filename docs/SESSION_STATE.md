@@ -4,99 +4,101 @@
 start (`/catchup`). Keep it under 8 KB and about NOW. A stale handoff is worse than none,
 because it will be believed. Earlier handoffs: docs/handoffs/<YYYY-MM>.md. -->
 
-**Last updated:** 2026-11-20 (discovery round trip on pace-test converged to a fixed point) ·
-**Branch:** `wip/design-platforms-canvas`, pushed to origin at the user's request (2026-11-20,
-through this handoff's commit; rule: commit locally, push only when asked). Note: the sessions of 2026-11-18/19
-(source Test connection, TLS toggle, run pre-fill, imprint versioning, axquery `/api/flows`,
-merge of `wip/trex-crowd` at `5d91500`) left no handoff; their story is in `git log` only.
+**Last updated:** 2026-11-29 · **Branch:** `wip/design-platforms-canvas`, pushed to origin
+through `a35ccff` (force-with-lease once, at the user's request, to replace 11 pre-rebase
+copies). Tag `imprint-v2-flows-first` (`677b4b5`) pushed. Rule unchanged: commit locally, push
+only when asked. Previous handoff (2026-11-20, pace-test): `docs/handoffs/2026-11.md`.
 
 ## What this session did
 
-The user asked to replace the standing twin with a simple, brisk one, tap it to the sensor,
-discover an imprint through `XPress-SW-Reader` (axquery), cast it, compare with the original and
-fix the pipeline until it converges. Destroyed `trex-test-cba811f5` (clean, 14 resources);
-built and deployed `catalog/twins/pace-test` (router, bind9/nginx/Samba, 4 clients on `drive:
-command`, tap on `srv`); ran the round trip several times; fixed 8 defects (commits `89c6e68`
-`95695ff` `b837754` `bb6911b` `2d5f4f8`, comparators `f328ea4`); deployed the cast live
-(relocated) and re-discovered it. Full table: `catalog/twins/pace-test/README.md`.
+The corp round trip: ingest corp-apcn-reader → cast `new-corp` → deploy on dev45, tap XPress-SW-A
+→ recapture via XPress-SW-Reader → recast → compare, iterating on discovery. Topology converged
+(router tree, scope, gateways); roles did not (see open items). Then, at the user's direction,
+axquery's **dimension tables** (`/api/subnets/discover`, `/api/devices`, `/api/addresses`) were
+added — first applied after the flows (`new-corp-v2`, tag `imprint-v2-flows-first`), then
+**dimensions first** (site skeleton read before the flows, IR 1.9, `ingest --dimensions`):
+`new-corp-v3`; `/api/devices` then closed the router-tree gap (nested VM routers, NAT boxes).
+Also: canvas expanded-fold layout fix (`a35ccff`), deployed to the :8080 console.
 
 ## Current state
 
-- **Converged.** Structure: the cast equals pace-test (2 segments, 4 clients, dns-resolver 53,
-  web-tier 80/443, file-server 445, all real daemons, lan→srv conduit). The re-discovered cast's
-  imprint has the same hosts/roles/listen sets. Traffic, post driver fix (hour 23:00–24:00):
-  both twins deliver their declared rates within 0.5%; re-casting that hour gives exactly
-  `personas/pace-client.yaml`'s cadences (5s med / 10s / 10s / 30s / 15s).
-- **Tests:** discovery 2505 pass, 1 skip. Engine 4514 pass, 3 fail — all from untracked
-  `catalog/twins/*` folders (the user's, plus this session's `pace-cast`, `pace-cast-r73`);
-  pre-existing class (registry/bundle-layout tests).
-- **dev45 now: two STANDING twins, on purpose, both traffic on, both tapped to XPress-SW-A:**
-  `pace-test-1f4a6c96` (tap `tap-pace-test-1f4a6c96-2bf5e29a`, tfc re-applied 23:01 on the fixed
-  driver) and `pace-cast-r73-7b02f2b7` (10.73.0/1.0/24 + sink 10.200.254.0/24; tap on its server
-  segment only, `tap-pace-cast-r73-7b02f2b7-211bde6e`). trex-test is gone; template 102
-  `img-trex-astf` is still kept.
-- **Serve NOT restarted** (pid 2614679 runs pre-`2d5f4f8` engine). tfc applied through the CLI
-  renders the fixed client; tfc applied through the API/console still renders the OLD loop until
-  a user-asked restart. aximprint is a subprocess from the editable install, so API casts already
-  use the new cast code.
+- **dev45:** `new-corp-v3-5ca31f59` deployed, tap `tap-new-corp-v3-5ca31f59-64ba5ff0` (8
+  bindings, XPress-SW-A), tfc `tfc-new-corp-v3-5ca31f59-4dd81662` (18 assignments, traffic on
+  since ~19:17 UTC). `canvas-test-exp1` untouched (user: leave it). `new-corp` (v1) destroyed.
+- **Catalog only (not deployed; dev45 fits ONE such twin):** `new-corp` (v1, 10.76/16),
+  `new-corp-v2` (10.77/16), `new-corp-v3b` (10.79/16, has the router fix, ~1.5 h data). The
+  deployed `new-corp-v3` (10.78/16) was cast from 6 h BEFORE the router fix.
+- **Tests:** discovery 2553 pass / 1 skip; UI 1241 pass (66 files / 1258 on wip/canvas-issues);
+  UI typecheck has 3 pre-existing errors in `ui/test/canvas.trafficgen.model.test.ts`
+  (present before `a35ccff`). Engine: 4 failures from untracked `catalog/twins/*` folders
+  (pre-existing class).
+- **Console (:8080, pid 3938331)** serves `~/work/axtwin-canvas` (branch `wip/canvas-issues`).
+  That branch got ONLY the fold fix (cherry-pick `0589ab0`, pushed; the push also published two
+  local commits already there: `0a4a9a8` Caldera 5.3.0, `77de479` per-node agent controls).
+  UI rebuilt to `dist.new` and swapped; previous bundle in `ui/dist.bak-202611291948`.
 
 ## Work in progress
 
-None half-edited. `catalog/twins/pace-cast/` and `pace-cast-r73/` are API cast output (untracked,
-like `test1`): keep or delete is the user's call.
+- **Step 3 for v3, running in background** (each waits for the reader's index):
+  `~/.axrange/newcorp-rt/run-step3-v3.sh v3r-h1 <20:00> <21:00>` and `v3r-h4 <20:00> <00:00>`
+  (UTC 2026-11-29/30). Output in `~/.axrange/newcorp-rt/v3r-h1|v3r-h4/` (`compare.txt` = recast vs
+  `catalog/twins/new-corp-v3`). Results not read yet. v1 baseline: `~/.axrange/newcorp-rt/r2h4/`.
+- No half-edited code. Docs written for the user (claude.ai docs): "axquery Endpoints in Network
+  Discovery" and "Twin Traffic Generation: Coverage and Gaps".
 
 ## Next steps (ordered)
 
-1. Ask the user what to do with the two standing twins; teardown when told:
-   `.venv/bin/axrange te destroy <id> --allow-destroy --db ~/.axrange/state.db` (cascades tap/tfc).
-2. Serve restart (only when asked) so console-applied traffic gets the anchored client — recipe
-   in memory `axrange-serve-restart-recipe`.
-3. Optional live 1.0 proof: re-cast from a post-fix, original-only imprint (the reader mixes both
-   twins in one PIT — suppress 10.73.* by assertions or stop the cast's tfc for an hour), re-apply
-   the cast's tfc, compare an hour with `discovery/scripts/compare_imprints.py --map
-   10.72.1=10.73.0,10.72.2=10.73.1`.
-4. Carried from 2026-11-17 (trex): DNS loss at ×2 (needs trex-test redeployed); gw
-   `axr-crowd-routes.service` enabled but inactive; TRex EMU for on-link ranges; image-build
-   smoke test (exporter op is config-class, no config backend); Debian `configure-router`
-   static-route handler.
+1. Read `v3r-h1`/`v3r-h4` `compare.txt`; compare against v1 (`r2h4`). Expect roles still short
+   (Windows ports unserved, Kerberos floor) — those are the P1 fixes below.
+2. When corp-apcn-reader retains ≥6 h again, re-ingest v3 with the router fix
+   (`~/.axrange/newcorp-rt/run-v3.sh`, check `/api/info` span first) and redeploy:
+   `~/.axrange/newcorp-rt/redeploy-as.sh new-corp-v3-5ca31f59 ~/.axrange/newcorp-rt/v3/cast new-corp-v3`.
+3. P1 traffic fixes (report "Twin Traffic Generation"): cast uses every `command` protocol
+   (`COMMAND_PROTO_PACKAGES` in `discovery/src/aximprint/synth/personas.py`); Windows cast
+   personas on `drive: command` (`engine/.../drivers/command_windows.py` exists); a PowerShell
+   serve recipe for Windows nodes (3389/7680/135); exempt Kerberos/LDAP/RPC to the DC from the
+   persona floor (`below_persona_floor`).
+4. Propagate this session's engine + discovery commits to `wip/canvas-issues` (or merge) so
+   console-driven casts/deploys get them — then a user-asked serve restart.
 
 ## Open questions / decisions pending
 
-- Merge of `wip/design-platforms-canvas` (pushed): the user's call.
-- Cast tap plan binds EVERY segment; the source vantage was one segment, so a re-capture of a
-  cast double-counts routed flows. Should the cast tap only where the source was observed? Not
-  decided; worked around by tapping manually.
-- `_cadence_for`/`pace_for` clamp at 600 s over-offers rare background emits (cast file-server →
-  sink TLS 16/h vs 0.5/h observed). Relax the clamp? Not decided.
-- The cast does not reproduce the source resolver's recursion to root servers (~20 flows/h).
-- Carried: Phase B sign-off of `docs/design/crowd-node.md` D1–D7 (status since the merge
-  unknown); serve auth mode `none` on 0.0.0.0; `corp-apcn-reader-20261028` still invalid.
+- **Sink addressing:** private `10.200.254.0/24` is always rediscovered as an internal /24
+  (step 3 casts move it to 10.201.254.0/24 "ANALYSIS ONLY"). (a) public stand-in addresses vs
+  (b) keep private and label it. User not decided.
+- **"10.78" site label** on relocated twins: canvas site key = two-octet prefix of the DEPLOYED
+  CIDR, so a relocated twin is one site. Proposed (not built): `TreeOptions.siteOf(segment)` from
+  `cast.segment_roster[].observed_cidr` in `CanvasPage`.
+- Closed-fold chevron (▸) — left off to keep collapsed rendering identical; user's call.
+- Drop our own lab GRE (10.80.72.52 → 10.255.251.x) from the corp source? It creates a phantom
+  segment (10.76.16 in v1). Changes step 1; not done.
+- Carried: merge of `wip/design-platforms-canvas`; 600 s pace clamp over-offering rare emits;
+  resolver recursion/forwarding not reproduced; serve auth mode `none` on 0.0.0.0;
+  `corp-apcn-reader-20261028` twin folder still invalid.
 
 ## Mental model / gotchas
 
-- **Reader timing:** XPress-SW-Reader (`src-69243c4e`, https://10.80.72.40/axquery) indexes
-  HOURLY chunks, available ~1 min after the hour. Rate quantiles in a PIT need ≥4 windows
-  (`_RATE_MIN_WINDOWS`), so a 1–3 h imprint has none — the cast now paces from `ir_edge.flows`.
-- **axquery labels TLS `tls`**, Zeek `ssl`; both are in `_IR_PROTO_ALIASES["https"]` now.
-- **Lab sensors:** `axrange tap deploy` (CLI) does not read `AXRANGE_TARGETS` lab sensors
-  ("unknown sensor 'XPress-SW-A'"); apply taps through `POST /api/taps`. `te destroy` takes no
-  `--images`. CLI `tfc deploy <path>` loads the bundle's own `personas/`.
-- **CLI discovery by hand:** `. ~/.axrange/pace-rt/env.sh` (0600; pulls the reader API key from
-  `~/.axrange/discovery.db` and sets TLS-verify off), then `aximprint ingest --plugin axquery
-  --source axquery:https://10.80.72.40/axquery --from/--to ...`. Scratch stores under
-  `~/.axrange/pace-rt/`.
-- **Gateway fold:** an entity at network+1 with role None/`generic-endpoint` and no listen set
-  is folded into `gw` (axRange gives router legs network+1). A role-bearing `.1` is kept.
-- **Persona clients** (scripted/command/browser) are held to a jitter-free anchor; the scripted
-  golden hashes in two engine tests were re-pinned for that on purpose.
-- Carried: router legs — declare `gateway:` on the segment, leave legs unpinned; `requires:` is
-  a closed vocabulary; image build fails at smoke test (build with `--skip-smoke`); tap GRE runs
-  at MTU 1600 (dev45 zone `o2zbe2d1`); ASTF needs port+range association for two templates on
-  one port. Build `ui/` to `dist.new` and swap; engine changes need the serve restart.
+- **corp-apcn-reader retention is HOURS, shrinking** (first_ts 13:56 → 16:56 UTC within 15 min on
+  2026-11-29; disk 80%; other people's test axquery instances on the box — don't touch). Always
+  check `/api/info` span and report hours actually ingested.
+- **XPress-SW-A's index holds 11 address-rewritten replicas** of twin traffic: always ingest step 3
+  with `--scope <twin /16>`.
+- **Dimension tables are current state**, not history (`firstSeen/lastSeen` = resident chunks).
+  `/api/devices` `relation: is` on a router trunk is polluted by routed hosts (merged-copy MAC
+  artifact) — use `interfaces[].ip` and self-only interfaces.
+- **Two checkouts:** `~/work/axtwin` (this branch, CLI runs) vs `~/work/axtwin-canvas` (console
+  serve, `wip/canvas-issues`) — engine/discovery differ (e.g. no apt-daily quiesce `c0c5b72`).
+- **Deploy gotchas fixed this session:** host segment shared by two routers needs an explicit
+  gateway (`89b277e`); hung boot `apt-daily` held the apt lock (`c0c5b72`); band personas took
+  linux OS (`642c403`). `te deploy` without `--fresh` resumes the last deploy.
+- Scripts in `~/.axrange/newcorp-rt/`: `run-v3.sh`, `run-step3-v3.sh`, `redeploy-as.sh OLD CAST NAME`,
+  `resume.sh`. Tap via `POST /api/taps` (CLI tap can't see lab sensors).
+- Carried: build `ui/` to `dist.new` and swap; engine changes need the serve restart (only when
+  asked); router legs — declare `gateway:`, leave legs unpinned.
 
 ## Environment
 
-One venv at `.venv/` (engine + discovery editable), node 22 for `ui/`, live state in
-`~/.axrange/` (targets `~/.axrange/targets.yaml`; logs `~/.axrange/pace-*-{te,tap,tfc}-*.log`).
-Images root `~/axr-product/deploy-dev45`. dev45 API 10.80.76.108:8006; sink XPress-SW-A mgmt
-10.80.72.43 (`fxadmin`; `ip -s link show gre-cap` for the RX counter).
+One venv `.venv/` (engine + discovery editable), node 22 for `ui/` (`npm ci`, not install). Live
+state `~/.axrange/` (targets `targets.yaml`, `state.db`, logs `new-corp-v3-*.log`, round-trip
+data `newcorp-rt/`). Corp source key helper `~/.axrange/newcorp-rt/env-corp.sh`; reader
+`env-xpr.sh`. dev45 API 10.80.76.108:8006; XPress-SW-A mgmt 10.80.72.43 (`fxadmin`).
