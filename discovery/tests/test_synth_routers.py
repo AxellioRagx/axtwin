@@ -246,3 +246,13 @@ def test_both_segments_captured_reads_the_far_copy_not_the_sum():
     assert tree is not None and not tree.mismatches
     assert tree.dist(A, B) == 2 and tree.dist(A, C) == 4
     assert not any(v.startswith("X:") for v in tree.kind)     # far+far is not a transit capture
+
+
+def test_a_band_persona_takes_its_roles_image_os():
+    """`image_of` is keyed by role; `cast-<role>-heavy` must still see the role's Windows image."""
+    from aximprint.synth.personas import _image_for
+
+    img = {"corp-workstation-10-80-16": "win11-finance@v4"}
+    assert _image_for("corp-workstation-10-80-16-heavy", img) == "win11-finance@v4"
+    assert _image_for("corp-workstation-10-80-16", img) == "win11-finance@v4"
+    assert _image_for("web-tier-light", img) == ""

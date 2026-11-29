@@ -1191,7 +1191,7 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
             tier = _volume_for(mean_bytes / max(1.0, mean_flows))
             per_row_rate = (mean_bytes / window_s) / max(1, rows)
             cadence = _cadence_for(tier, per_row_rate)
-            img = (image_of or {}).get(group, "")
+            img = _image_for(group, image_of)
             os_family = "windows" if "win" in img else "linux"
             drive = ("command" if os_family == "linux" and all(
                 e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted")
@@ -1246,6 +1246,19 @@ def synthesize_personas(pit: dict, *, window_s: int = 60,
     return out
 
 
+def _image_for(group: str, image_of: Optional[dict]) -> str:
+    """The image a persona group's hosts run. `image_of` is keyed by ROLE; a band group carries
+    a `-heavy`/`-light` suffix the role does not (new-corp-v3, 2026-11-29: the heavy Windows
+    workstations' personas fell back to `linux` and tfc refused the profile)."""
+    image_of = image_of or {}
+    if group in image_of:
+        return image_of[group]
+    for suffix in ("-heavy", "-light"):
+        if group.endswith(suffix):
+            return image_of.get(group[: -len(suffix)], "")
+    return ""
+
+
 def _evidence_persona(group: str, rates: dict, sink_fan: dict,
                       image_of: Optional[dict]) -> Optional[dict]:
     """A persona composed straight from what the group was OBSERVED doing, or `None` when the
@@ -1283,7 +1296,7 @@ def _evidence_persona(group: str, rates: dict, sink_fan: dict,
             continue
         emit["cadence"], emit["volume"] = pace_for(rates[(group, spec, peer)], peers=fanout)
         emits.append(emit)
-    img = (image_of or {}).get(group, "")
+    img = _image_for(group, image_of)
     os_family = "windows" if "win" in img else "linux"
     drive = ("command" if os_family == "linux" and emits
              and all(e["proto"] in COMMAND_PROTO_PACKAGES for e in emits) else "scripted")
