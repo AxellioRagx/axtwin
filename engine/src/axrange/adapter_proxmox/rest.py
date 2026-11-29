@@ -1550,9 +1550,9 @@ WINDOWS_OSREADY_MARKER = r"C:\Windows\Temp\axr-osready"
 
 def _netbios(hostname: str) -> str:
     """A valid NetBIOS computer name (<=15 chars, alnum + hyphen) from a host id."""
-    import re as _re
+    from axrange.config_exec.render import windows_computer_name
 
-    s = _re.sub(r"[^A-Za-z0-9-]", "-", hostname).strip("-")[:15].strip("-")
+    s = windows_computer_name(hostname)
     return s or "axr-host"
 
 

@@ -137,6 +137,15 @@ instance_id renders byte-identical PowerShell. The seed shows up in exactly two
 places — the literal `$Seed` the guest draws its runtime jitter from, and the
 render-time shuffle of `knobs.web_names`.
 
+**Raw `tcp` / `udp` rows (2026-11) — the documented exception to name
+addressing.** A protocol with no real client (a bare high port) has no name or
+SPN, so these two rows dial the orchestrator-resolved PEER IPs through a
+`{"Kind": "socket"}` step (`TcpClient`/`UdpClient`, data only, hard timeouts,
+the scripted driver's tagged filler). Peer IPs are declared as `endpoints`,
+never `targets`, and the rows are `targetless`, so `_check_windows_targets`
+stays meaningful for every other row; for a socket step it additionally
+requires the Address to be a declared IP-literal endpoint.
+
 **Honest limit — this runs as SYSTEM, i.e. as the MACHINE account.** The
 launch path is the existing Scheduled Task, registered `-LogonType
 ServiceAccount` with no `-User`/`-Password` (`config_exec.render.
@@ -214,6 +223,8 @@ _SHARE_RE = re.compile(r"^[A-Za-z0-9_.$-]{1,80}$")
 # SPEND a byte budget (the `ping -s` of this table). Clamped, and the clamping
 # is logged, never silently applied.
 _SMB_MAX_BYTES = 256 * 1024 * 1024
+# Raw `tcp`/`udp` rows: per-invocation ceiling (same as the Linux table's).
+_RAW_MAX_BYTES = 64 * 1024 * 1024
 
 # `knobs.win_step_timeout_s` bounds (a per-persona override of every row's own
 # per-step timeout).
@@ -304,6 +315,24 @@ class _WindowsTemplate:
     setup_note: str = ""
     # The knob keys whose value supplies this row's per-invocation target(s).
     multi_target_knob: str = ""
+    # The raw `tcp`/`udp` rows: one invocation per orchestrator-resolved PEER
+    # IP (x port) instead of per knob name. See `_build_raw`.
+    iterates_peers: bool = False
+    # Byte-budget ceiling for a `spends_bytes` row (default: the SMB staged-file
+    # ceiling).
+    max_bytes: int = 256 * 1024 * 1024
+
+
+def _socket(
+    proto: str, address: str, port: int, nbytes: int, tag: str,
+) -> dict[str, Any]:
+    """A raw-socket step (the `tcp`/`udp` rows): DATA only, executed in-process
+    by the client with `TcpClient`/`UdpClient` and hard timeouts -- never a
+    rendered string handed to `Invoke-Expression`."""
+    return {
+        "Kind": "socket", "Proto": proto, "Address": address, "Port": int(port),
+        "Bytes": int(nbytes), "Tag": tag, "Always": False,
+    }
 
 
 def _exe(file: str, args: list[str], *, always: bool = False) -> dict[str, Any]:
@@ -487,6 +516,27 @@ def _build_ntp(ctx: dict[str, Any]):
     return ([_exe("w32tm.exe", ["/resync", "/rediscover"])], (), ())
 
 
+# --- tcp / udp (raw filler) -------------------------------------------------
+# THE documented exception to this table's name addressing: these two rows dial
+# the orchestrator-resolved PEER IP, because a protocol with no real client (a
+# bare high port) has no name or SPN to address. The peer IP is declared as an
+# ENDPOINT (never a target) and the row is `targetless`, so
+# `_check_windows_targets` stays meaningful for every other row; it additionally
+# verifies a socket step's Address is a declared endpoint and an IP literal.
+# Same tagged filler the scripted driver sends (`axrange-persona <persona>
+# <proto> ` then `axrange-persona-payload ` repeated).
+def _build_raw(proto: str):
+    def build(ctx: dict[str, Any]):
+        peer = ctx["peer"]
+        tag = f"axrange-persona {ctx['persona_id']} {proto} "
+        return (
+            [_socket(proto, peer, int(ctx["port"]), int(ctx["spend_bytes"]), tag)],
+            (),
+            (peer,),
+        )
+    return build
+
+
 # --- http / https -----------------------------------------------------------
 def _build_web(ctx: dict[str, Any]):
     # ANTI-CACHE: `-DisableKeepAlive` forces a fresh TCP connection (and, for
@@ -611,6 +661,26 @@ _WINDOWS_TEMPLATES: dict[str, _WindowsTemplate] = {
                     "rather than riding the .NET connection pool",
         label="Invoke-WebRequest", build=_build_web,
         needs=("web_names",), multi_target_knob="web_names",
+    ),
+    "tcp": _WindowsTemplate(
+        # .NET classes, not commands: nothing for the Get-Command probe to check.
+        commands=(),
+        default_port=0, uses_port=True, spends_bytes=True, timeout_s=30,
+        explicit_transports=frozenset({"tcp"}),
+        dials=(),
+        forces_wire="a fresh TcpClient connect + N filler bytes per fire; "
+                    "nothing is cached",
+        label="TcpClient", build=_build_raw("tcp"), targetless=True,
+        iterates_peers=True, max_bytes=_RAW_MAX_BYTES,
+    ),
+    "udp": _WindowsTemplate(
+        commands=(),
+        default_port=0, uses_port=True, spends_bytes=True, timeout_s=30,
+        explicit_transports=frozenset({"udp"}),
+        dials=(),
+        forces_wire="a fresh UdpClient datagram stream of N filler bytes per fire",
+        label="UdpClient", build=_build_raw("udp"), targetless=True,
+        iterates_peers=True, max_bytes=_RAW_MAX_BYTES,
     ),
     "https": _WindowsTemplate(
         commands=(("Invoke-WebRequest", "Microsoft.PowerShell.Utility (built in)"),),
@@ -836,6 +906,8 @@ def _step_strings(step: dict[str, Any]) -> list[str]:
     if step["Kind"] == "exe":
         out.append(str(step["File"]))
         out += [str(a) for a in step["Args"]]
+    elif step["Kind"] == "socket":
+        out.append(str(step["Address"]))
     else:
         out.append(str(step["Cmdlet"]))
         out += [str(v) for v in step["Params"].values() if isinstance(v, str)]
@@ -882,6 +954,17 @@ def _check_windows_targets(
     for value in (*targets, *endpoints):
         if not any(value in s for s in blob):
             raise fail(f"declared target {value!r} that appears in none of its steps")
+    declared = set(endpoints)
+    for step in steps:
+        if step["Kind"] == "socket":
+            # A raw-socket step is the one place an IP literal is REQUIRED:
+            # it must be an orchestrator-resolved peer, declared as an
+            # endpoint, never a name and never an undeclared address.
+            if step["Address"] not in declared or not _is_ip_literal(step["Address"]):
+                raise fail(
+                    f"dials socket address {step['Address']!r} that is not a "
+                    "declared peer-IP endpoint"
+                )
     for name in targets:
         if _is_ip_literal(name):
             raise fail(
@@ -1002,12 +1085,18 @@ def build_emit_invocations(
     notes: list[str] = []
     timeout_s = knobs["win_step_timeout_s"] or tpl.timeout_s
     payload_bytes = 0
+    spend_bytes = 0
     if tpl.spends_bytes:
-        payload_bytes = max(0, min(int(nbytes), _SMB_MAX_BYTES))
-        if payload_bytes != int(nbytes):
+        spend_bytes = max(0, min(int(nbytes), tpl.max_bytes))
+        # Only a row that stages a file (smb) reports a payload to stage; the
+        # raw socket rows spend their budget on the wire instead.
+        if not tpl.iterates_peers:
+            payload_bytes = spend_bytes
+        if spend_bytes != int(nbytes):
             notes.append(
-                f"bytes={int(nbytes)} clamped to {payload_bytes} -- the "
-                f"{tpl.label} template's maximum staged payload"
+                f"bytes={int(nbytes)} clamped to {spend_bytes} -- the "
+                f"{tpl.label} template's maximum "
+                + ("payload" if tpl.iterates_peers else "staged payload")
             )
     else:
         notes.append(
@@ -1017,6 +1106,13 @@ def build_emit_invocations(
         )
 
     ports = _resolve_ports(persona, instance_id, emit, tpl)
+    if tpl.uses_port and not all(ports):
+        raise _fail(
+            persona, instance_id,
+            f"emit proto {emit.proto!r} needs an explicit port (the "
+            f"{tpl.label} Windows template has no well-known default) -- "
+            "author `ports:` on the emit",
+        )
     base_ctx: dict[str, Any] = {
         "timeout_s": timeout_s,
         "default_port": tpl.default_port,
@@ -1027,6 +1123,8 @@ def build_emit_invocations(
         "fileserver": knobs["fileserver"],
         "qname": knobs["dns_qname"],
         "force_kerberos_tcp": knobs["force_kerberos_tcp"],
+        "persona_id": persona.id,
+        "spend_bytes": spend_bytes,
     }
     if emit.proto == "kerberos":
         spn = knobs["kerberos_spn"] or f"HOST/{knobs['dc_name']}"
@@ -1067,10 +1165,16 @@ def build_emit_invocations(
     targets_for_row: list[str] = (
         list(names) if tpl.multi_target_knob else [""]
     )
+    if tpl.iterates_peers:
+        # Raw tcp/udp rows: one invocation per resolved PEER IP (x port),
+        # port-major so the guest's round-robin visits every peer in turn.
+        targets_for_row = list(peer_ips)
     invocations: list[dict[str, Any]] = []
     for port in ports:
         for target in targets_for_row:
             ctx = dict(base_ctx, port=port, name=target)
+            if tpl.iterates_peers:
+                ctx["peer"] = target
             steps, targets, endpoints = tpl.build(ctx)
             _check_windows_targets(
                 persona, instance_id, emit.proto, tpl, steps, targets, endpoints
@@ -1190,9 +1294,82 @@ function New-AxrPayload([string]$Path, [int]$N) {{
     }}
 }}
 
+# Raw `socket` steps (the tcp/udp rows): the scripted driver's tagged filler,
+# one chunk at a time (tag at the front of every chunk, then the filler text
+# repeated). ASCII bytes only.
+function New-AxrFiller([byte[]]$Tag, [int]$N) {{
+    if ($N -le 0) {{ return [byte[]]::new(0) }}
+    $filler = [System.Text.Encoding]::ASCII.GetBytes('axrange-persona-payload ')
+    $buf = [byte[]]::new($N)
+    for ($j = 0; $j -lt $N; $j++) {{
+        if ($j -lt $Tag.Length) {{ $buf[$j] = $Tag[$j] }}
+        else {{ $buf[$j] = $filler[($j - $Tag.Length) % $filler.Length] }}
+    }}
+    return $buf
+}}
+
+function Invoke-AxrSocket($Step, [int]$TimeoutS) {{
+    # DATA only: Proto/Address/Port/Bytes/Tag come from the rendered step; no
+    # string is ever evaluated. Hard timeouts on connect, send and the brief
+    # reply read, so a dead peer costs seconds, never a stalled persona.
+    $tag = [System.Text.Encoding]::ASCII.GetBytes([string]$Step.Tag)
+    $n = [int]$Step.Bytes
+    $ms = [Math]::Min($TimeoutS, 5) * 1000
+    if ($Step.Proto -eq 'udp') {{
+        $client = [System.Net.Sockets.UdpClient]::new()
+        try {{
+            $client.Client.ReceiveTimeout = 2000
+            $sent = 0
+            while ($true) {{
+                $chunk = [Math]::Min($n - $sent, 1400)
+                $buf = New-AxrFiller $tag $chunk
+                [void]$client.Send($buf, $buf.Length, [string]$Step.Address, [int]$Step.Port)
+                $sent += $chunk
+                if ($sent -ge $n) {{ break }}
+            }}
+            try {{
+                $ep = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
+                [void]$client.Receive([ref]$ep)
+            }} catch {{ }}
+        }} finally {{ $client.Close() }}
+        return
+    }}
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {{
+        $iar = $client.BeginConnect([string]$Step.Address, [int]$Step.Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($ms)) {{
+            throw [System.TimeoutException]::new('connect timeout')
+        }}
+        $client.EndConnect($iar)
+        $client.SendTimeout = $ms
+        $client.ReceiveTimeout = 2000
+        $stream = $client.GetStream()
+        $sent = 0
+        while ($sent -lt $n) {{
+            $chunk = [Math]::Min($n - $sent, 65536)
+            $buf = New-AxrFiller $tag $chunk
+            $stream.Write($buf, 0, $buf.Length)
+            $sent += $chunk
+        }}
+        try {{
+            $rb = [byte[]]::new(4096)
+            [void]$stream.Read($rb, 0, $rb.Length)
+        }} catch {{ }}
+    }} finally {{ $client.Close() }}
+}}
+
 function Invoke-AxrStep($Step, [int]$TimeoutS) {{
     # Returns @{{ Ok; TimedOut; Missing; Detail }} -- never throws, so one bad
     # step can never take the whole persona down.
+    if ($Step.Kind -eq 'socket') {{
+        try {{
+            Invoke-AxrSocket $Step $TimeoutS
+            return @{{ Ok = $true; TimedOut = $false; Missing = $false; Detail = 'ok' }}
+        }} catch {{
+            $to = ($_.Exception -is [System.TimeoutException])
+            return @{{ Ok = $false; TimedOut = $to; Missing = $false; Detail = $_.Exception.Message }}
+        }}
+    }}
     $name = $Step.Cmdlet
     if ($Step.Kind -eq 'exe') {{ $name = $Step.File }}
     # SECOND guard (the start-time Get-Command probe is the first): a tool that
@@ -1447,7 +1624,9 @@ def render_command_client_windows(
                     "Gate": sched["gate"],
                     "IntervalS": float(sched["interval_s"]),
                     "GapS": float(sched["gap_s"]),
-                    "Runs": int(sched["messages"]),
+                    # Raw rows keep the Linux client's "messages per peer".
+                    "Runs": int(sched["messages"])
+                    * (max(len(peer_ips), 1) if tpl.iterates_peers else 1),
                 }
             )
         )

@@ -1131,12 +1131,25 @@ def sh_squote(s: str) -> str:
 
 
 def windows_computer_name(hostname: str) -> str:
-    """Sanitize a node id to a valid Windows ComputerName: alphanumeric/hyphen
-    only, <=15 chars (NetBIOS limit), no leading/trailing hyphen. `member01`
-    stays `member01`; `db-srv.corp` -> `db-srv`. Empty -> '' (caller skips)."""
+    """Sanitize a node id to a valid, UNIQUE Windows ComputerName: first DNS
+    label, alphanumeric/hyphen only, no leading/trailing hyphen, <=15 chars
+    (NetBIOS limit). `member01` stays `member01`; `db-srv.corp` -> `db-srv`.
+    Empty -> '' (caller skips).
+
+    A label longer than 15 chars is NOT plainly truncated: that collapsed
+    `corp-workstation-10-80-48-core` and `corp-workstation-10-80-16-core` to
+    the same `corp-workstatio`, and every such host joined the domain as ONE
+    computer account (only the last join kept a working secure channel; live
+    deploy 2026-11). Instead: `<first 10 chars, trailing '-' stripped>-<4 hex>`
+    where the hex is the head of sha1(<full sanitized label, lowercased>), so
+    distinct long names stay distinct and the result is deterministic. This
+    rule is cross-checked by discovery; change both or neither."""
     label = (hostname or "").split(".")[0]
-    safe = re.sub(r"[^A-Za-z0-9-]", "-", label).strip("-")[:15].strip("-")
-    return safe
+    safe = re.sub(r"[^A-Za-z0-9-]", "-", label).strip("-")
+    if len(safe) <= 15:
+        return safe
+    h = hashlib.sha1(safe.lower().encode()).hexdigest()[:4]
+    return safe[:10].rstrip("-") + "-" + h
 
 
 def render_windows_set_hostname(hostname: str) -> str:
