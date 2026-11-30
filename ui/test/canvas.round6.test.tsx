@@ -11,6 +11,7 @@ import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
 import { REHOME_MIN_DRAG, freeSpotNear, keyOnCanvas, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
 import { addMissingLegs, attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
+import { applyIntent, connectIntent } from "../src/features/edit-canvas/edit/connect";
 import { localFindings, resolveFinding, type CheckRecord } from "../src/features/edit-canvas/edit/check";
 import { Checks } from "../src/features/edit-canvas/SidePanel";
 import { parkedDevices, standbyDevices } from "../src/features/edit-canvas/edit/subtree";
@@ -470,6 +471,54 @@ describe("item 10: a key belongs to the canvas only when it is typed on the canv
     for (const id of ["rail", "field", "btn", "dlg", "out"]) expect(keyOnCanvas(at(id), shell)).toBe(false);
     expect(keyOnCanvas(document.body, shell)).toBe(false);
     document.body.innerHTML = "";
+  });
+});
+
+describe("item 6 (D13): one Connect drag from a VyOS router writes one trunk carrying every shared segment", () => {
+  const segs = ["s16", "s0", "s48", "s64", "s192"];
+  const te = (image: string, links = "") => `twin_config:
+  id: c6
+  segments:
+${segs.map((s, i) => `    - { name: ${s}, cidr: 10.80.${i * 16}.0/24 }`).join("\n")}
+  nodes:
+    - name: hq-mx
+      kind: router
+      image: ${image}
+      nets:
+${segs.map((s) => `        - { segment: ${s} }`).join("\n")}
+    - name: telstar-switch
+      kind: switch
+      role: l2-switch
+      nets:
+${segs.map((s) => `        - { segment: ${s} }`).join("\n")}
+${links}`;
+  const drag = (d: WorkingDoc) => step(d, (x) => applyIntent(x, readDoc(x), connectIntent(readDoc(x).te, { kind: "router", name: "hq-mx" }, { kind: "switch", name: "telstar-switch" })));
+
+  it("five shared segments: one link, five VLANs, native empty, Check clean; a second drag is refused", () => {
+    const d = drag({ id: "c6", teFile: "te.yaml", files: { "te.yaml": te("vyos@2026.06") } });
+    const m = readDoc(d);
+    expect(m.te.links.map((l) => ({ a: `${l.a.device}#${l.a.port}`, b: `${l.b.device}#${l.b.port}`, mode: l.mode, native: l.native, vlans: l.vlans }))).toEqual([
+      { a: "hq-mx#eth1", b: "telstar-switch#P1", mode: "trunk", native: null, vlans: segs },
+    ]);
+    expect(validateTe(m.te).filter((f) => f.severity === "error")).toEqual([]);
+    expect(connectIntent(m.te, { kind: "router", name: "hq-mx" }, { kind: "switch", name: "telstar-switch" })).toMatchObject({ kind: "refused", reason: expect.stringContaining("two interfaces in one subnet") });
+  });
+
+  it("re-dragging over the five per-segment links of before replaces them with the one trunk (one edit)", () => {
+    const old = `  links:
+${segs.map((s, i) => `    - a: { device: hq-mx, port: eth${i + 2} }
+      b: { device: telstar-switch, port: P${i + 1} }
+      mode: trunk
+      native: ${s}
+      vlans: [${s}]
+`).join("")}`;
+    const d = drag({ id: "c6", teFile: "te.yaml", files: { "te.yaml": te("vyos@2026.06", old) } });
+    expect(readDoc(d).te.links.map((l) => [l.native, l.vlans])).toEqual([[null, segs]]);
+  });
+
+  it("a Debian router keeps one link per segment (the engine's NSW-060)", () => {
+    const d = drag({ id: "c6", teFile: "te.yaml", files: { "te.yaml": te("debian-12-cloud@v1") } });
+    expect(readDoc(d).te.links.map((l) => l.vlans)).toEqual(segs.map((s) => [s]));
   });
 });
 

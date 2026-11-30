@@ -1577,3 +1577,13 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       canvas only, and Undo (Ctrl+Z) takes each back. Chords: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo /
       redo, Ctrl+D carry a copy of the selected subtree, Ctrl+Enter Check, Ctrl+O Open, Ctrl+A select
       all on the canvas.
+- [x] 6 — **One Connect drag, one trunk** (D13, in-guest 802.1Q, `docs/design/canvas-add-panel.md`
+      §8): router → switch gives the router its legs as before (A5) and writes ONE trunk link,
+      `vlans:` every segment the switch carries, `native` empty (set it in the Link panel; it then
+      rides untagged). The engine gives the router one NIC with a VyOS vif per segment. Re-dragging
+      over the per-segment links of before replaces them with the one trunk (one edit). A second
+      drag between the pair is refused ("a second uplink carrying the same segments would give
+      <router> two interfaces in one subnet", NSW-050). Only a VyOS router takes a VLAN trunk
+      (`subtree.ts` `vlanTrunkRouter`): another router keeps one link per segment, and a note says
+      so; switch its image to VyOS (`vyos@2026.06`) and drag again for the one trunk. Live it had
+      written `eth2..eth6 ↔ P1..P5`, one VLAN each.

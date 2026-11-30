@@ -102,7 +102,7 @@ import { SaveTemplateDialog } from "./add/SaveTemplateDialog";
 import { refOfItem } from "./add/AddPanel";
 import { SaveAsDialog } from "./SaveAsDialog";
 import { moveMember } from "./edit/members";
-import { attachDevices, copyPositions, duplicateSubtree, parkedDevices, standbyDevices, type DuplicateResult } from "./edit/subtree";
+import { attachDevices, copyPositions, duplicateSubtree, parkedDevices, standbyDevices, vlanTrunkRouter, type DuplicateResult } from "./edit/subtree";
 import { Checks, SidePanel, checksBadge, knownSensors, pruneSelection, type FabricResult, type ProvenanceAction, type ProvenanceSubject, type Selection } from "./SidePanel";
 
 interface Loaded {
@@ -1589,7 +1589,11 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
         // A6: the second gateway on a LAN says so at once (the hint stays on the health line and the segment).
         if (intent.kind === "gateway" && after) {
           const two = twoGatewayLans(after).filter((g) => intent.segments.includes(g.segment) && g.routers.includes(intent.router));
-          if (two.length) setExitNote(two.map(twoGatewayText).join("; "));
+          // D13: only a VyOS router takes several VLANs on one trunk; another keeps a link per segment, and says so.
+          const r = (after as DocModel["te"]).nodes.find((n) => n.name === intent.router);
+          const perSegment = intent.segments.length > 1 && !vlanTrunkRouter(r) ? [`${intent.router} is not a VyOS router: one link per segment (${intent.segments.length}); on VyOS they are one trunk`] : [];
+          const notes = [...two.map(twoGatewayText), ...perSegment];
+          if (notes.length) setExitNote(notes.join("; "));
         }
         // A new LAN stands where it was dropped: its implied switch's pin.
         if (intent.kind === "lan" && at) onPin(`segment:${intent.cidr}`, at);

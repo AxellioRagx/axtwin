@@ -479,16 +479,28 @@ function readDocTe(text: string, doc: WorkingDoc): TeModel {
 
 /** What wiring router `router` to switch `sw` does (A5, 2026-11-21): the segments the switch carries,
  *  those the router still needs a leg on, and the links between the two already there. */
-export function gatewayPlan(te: TeModel, router: string, sw: string): { carried: string[]; legs: string[]; links: TeLink[] } {
+export function gatewayPlan(te: TeModel, router: string, sw: string): { carried: string[]; legs: string[]; links: TeLink[]; trunk: boolean } {
   const r = te.nodes.find((n) => n.name === router);
+  const pairLink = (l: TeLink) => (l.a.device === router && l.b.device === sw) || (l.b.device === router && l.a.device === sw);
   const carried = carriedBy(te, sw).filter((s) => te.segments.some((x) => x.name === s));
   const legs = carried.filter((s) => !r?.nets.some((l) => l.segment === s));
-  const links = te.links.filter((l) => (l.a.device === router && l.b.device === sw) || (l.b.device === router && l.a.device === sw));
-  return { carried, legs, links };
+  const links = te.links.filter(pairLink);
+  return { carried, legs, links, trunk: vlanTrunkRouter(r) };
 }
 
-/** Whether the pair's links are already the gateway's wiring: one single-segment link per carried segment. */
+/** A router that takes several VLANs on one trunk (D13, in-guest 802.1Q): a VyOS router. A Debian
+ *  router keeps one single-segment link per segment (the engine's NSW-060). */
+export function vlanTrunkRouter(r: Pick<TeNode, "image" | "kind"> | undefined): boolean {
+  return Boolean(r && r.kind === "router" && r.image.toLowerCase().startsWith("vyos"));
+}
+
+/** Whether the pair's links are already the gateway's wiring: one trunk carrying every carried segment
+ *  (a VyOS router, D13), else one single-segment link per carried segment. */
 export function wiredAsGateway(plan: ReturnType<typeof gatewayPlan>): boolean {
+  if (plan.trunk) {
+    const l = plan.links[0];
+    return plan.links.length === 1 && !!l && l.mode === "trunk" && plan.carried.length === new Set([...(l.native ? [l.native] : []), ...l.vlans]).size && plan.carried.every((s) => l.vlans.includes(s) || l.native === s);
+  }
   const single = (l: TeLink) => (l.mode === "access" ? l.vlans : l.native && l.vlans.every((v) => v === l.native) ? [l.native] : []);
   const got = plan.links.flatMap(single);
   return plan.links.length === plan.carried.length && plan.carried.every((s) => got.includes(s));
@@ -527,6 +539,12 @@ export function gatewayOnSwitch(doc: WorkingDoc, model: DocModel, router: string
   // `gateway:` none) or, with a VRRP group, takes the router in (D5).
   for (const seg of plan.legs) text = joinGateway(text, router, seg);
   cur = readDocTe(text, doc);
+  if (plan.trunk) {
+    // D13 (round 6 item 6): a VyOS router takes ONE trunk carrying every segment, `native` empty
+    // (set it in the Link panel); the engine gives it one NIC whose legs are VLAN subinterfaces.
+    text = addLink(text, { a: { device: router, port: freePort(cur, router) }, b: { device: sw, port: freePort(cur, sw) }, mode: "trunk", native: null, vlans: plan.carried });
+    return { ...doc.files, [doc.teFile]: text };
+  }
   for (const seg of plan.carried) {
     text = addLink(text, { a: { device: router, port: freePort(cur, router) }, b: { device: sw, port: freePort(cur, sw) }, mode: "trunk", native: seg, vlans: [seg] });
     cur = readDocTe(text, doc);
