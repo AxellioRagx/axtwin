@@ -332,3 +332,43 @@ export function setSpanSources(text: string, index: number, sources: SpanSource[
   lines.splice(e.line, contentEnd(lines, e.end) - e.line, `${keyLine.slice(0, keyIndent)}span:`, ...spanBlock(it.value.indent + 2, sw, sources));
   return joinLines(lines, trailingNewline);
 }
+
+/** Rewrite binding `index`'s SPAN session on switch `sw` with `sources` (a switch rename, a segment rename in a source's `vlans`). */
+function rewriteSpan(text: string, index: number, sw: string, sources: SpanSource[]): string {
+  const { lines, seq, trailingNewline } = bindingsSeq(text);
+  const it = seq?.items[index];
+  if (!it || it.value.kind !== "map") throw new Error(`no tap binding ${index}`);
+  const e = entry(it.value, "span");
+  if (!e) throw new Error(`tap binding ${index} is not a SPAN session`);
+  const keyLine = lines[e.line]!;
+  lines.splice(e.line, contentEnd(lines, e.end) - e.line, `${keyLine.slice(0, keyLine.indexOf("span"))}span:`, ...spanBlock(it.value.indent + 2, sw, sources));
+  return joinLines(lines, trailingNewline);
+}
+
+/** A node group or a segment renamed (round 6 item 1): every selector and SPAN session naming it
+ *  follows -- a port selector's device, a SPAN session's switch (node); a segment / boundary target,
+ *  a port selector's segment, a SPAN source's `vlans` (segment). A binding addressed by the older
+ *  `tap:` / `tap_point:` keys is left as it is. Text in, text out. */
+export function renameInTap(text: string, kind: "node" | "segment", from: string, to: string): string {
+  let out = text;
+  for (const b of readTap(text).bindings) {
+    if (b.scope === "span") {
+      const sw = b.targets[0]!;
+      const sources = kind === "segment" ? b.sources.map((s) => (s.vlans?.includes(from) ? { ...s, vlans: s.vlans.map((v) => (v === from ? to : v)) } : s)) : b.sources;
+      const nsw = kind === "node" && sw === from ? to : sw;
+      if (nsw !== sw || sources.some((s, i) => s !== b.sources[i])) out = rewriteSpan(out, b.index, nsw, sources);
+      continue;
+    }
+    const sel = selectorOf(b);
+    if (!sel) continue;
+    let next: TapSelector | null = null;
+    if (kind === "node" && sel.scope === "port" && sel.target === from) next = { ...sel, target: to };
+    if (kind === "segment") {
+      if (sel.scope === "segment" && sel.target === from) next = { scope: "segment", target: to };
+      if (sel.scope === "boundary" && sel.target.includes(from)) next = { scope: "boundary", target: sel.target.map((t) => (t === from ? to : t)) as [string, string] };
+      if (sel.scope === "port" && sel.segment === from) next = { ...sel, segment: to };
+    }
+    if (next) out = setTapSelector(out, b.index, next);
+  }
+  return out;
+}

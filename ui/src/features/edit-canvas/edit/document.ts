@@ -15,7 +15,7 @@ import { authoredGraph, type AuthoredGraph } from "../canvas/authored";
 import { allocateHostAddresses, takenAddresses } from "./allocate";
 import type { Files } from "./commands";
 import { isTierFile, MANIFEST, readManifest, retargetTierFile, setManifestCluster, setManifestDescription, setManifestId, unwireTierDefault, wireTapDefault, wireTfcDefault, type Manifest } from "./manifest";
-import { addTapBinding, emptyTap, moveTapBinding, readTap, removeTapBinding, setTapSelector, setTapSensors, type TapModel, type TapSelector, addSpanBinding, setSpanSources, type SpanSource } from "./tap";
+import { addTapBinding, renameInTap, emptyTap, moveTapBinding, readTap, removeTapBinding, setTapSelector, setTapSensors, type TapModel, type TapSelector, addSpanBinding, setSpanSources, type SpanSource } from "./tap";
 import {
   addConduit as teAddConduit,
   addLink as teAddLink,
@@ -335,9 +335,21 @@ export function setNodeAgent(doc: WorkingDoc, node: string, key: "default_agents
   return withTe(doc, (t) => teSetNodeListMember(t, node, key, value, present));
 }
 
+/** Rename a node group and every reference to it, as ONE edit (round 6 item 1): the te (`te.ts`
+ *  `renameNode`: name, link ends, VRRP), the traffic profile (`node:` bindings, `emulated[]` groups,
+ *  `lines[]` ends) and the tap plan (port selectors, SPAN sessions). The layout's pins are the page's. */
 export function renameNode(doc: WorkingDoc, model: DocModel, from: string, to: string): Files {
-  const files = withTe(doc, (t) => teRenameNode(t, from, to));
-  if (model.tfcPath && files[model.tfcPath] !== undefined) files[model.tfcPath] = renameNodeBindings(files[model.tfcPath]!, from, to);
+  const files = withTe(doc, (t) => teRenameNode(t, from, to.trim()));
+  to = to.trim();
+  if (model.tfcPath && files[model.tfcPath] !== undefined) {
+    let tfc = renameNodeBindings(files[model.tfcPath]!, from, to);
+    const m = readTfc(tfc);
+    if (m.emulated.some((e) => e.group === from) || m.lines.some((l) => l.from === from || l.to === from)) {
+      tfc = setTrafficgen(tfc, { budget: m.budget, emulated: m.emulated.map((e) => (e.group === from ? { ...e, group: to } : e)), lines: m.lines.map((l) => ({ ...l, from: l.from === from ? to : l.from, to: l.to === from ? to : l.to })) });
+    }
+    files[model.tfcPath] = tfc;
+  }
+  if (model.tapPath && files[model.tapPath] !== undefined) files[model.tapPath] = renameInTap(files[model.tapPath]!, "node", from, to);
   return files;
 }
 
@@ -398,8 +410,18 @@ export function setSegmentField(doc: WorkingDoc, name: string, key: "cidr" | "zo
   return withTe(doc, (t) => teSetSegmentField(t, name, key, value));
 }
 
-export function renameSegment(doc: WorkingDoc, from: string, to: string): Files {
-  return withTe(doc, (t) => teRenameSegment(t, from, to));
+/** Rename a segment and every reference to it, as ONE edit (round 6 item 1): the te (`te.ts`
+ *  `renameSegment`: attachments, conduits, link `native` / `vlans`), the tap plan (segment, boundary
+ *  and port selectors, SPAN `vlans`) and the traffic profile's `emulated[].segment`. */
+export function renameSegment(doc: WorkingDoc, model: DocModel, from: string, to: string): Files {
+  to = to.trim();
+  const files = withTe(doc, (t) => teRenameSegment(t, from, to));
+  if (model.tapPath && files[model.tapPath] !== undefined) files[model.tapPath] = renameInTap(files[model.tapPath]!, "segment", from, to);
+  if (model.tfcPath && files[model.tfcPath] !== undefined) {
+    const m = readTfc(files[model.tfcPath]!);
+    if (m.emulated.some((e) => e.segment === from)) files[model.tfcPath] = setTrafficgen(files[model.tfcPath]!, { budget: m.budget, emulated: m.emulated.map((e) => (e.segment === from ? { ...e, segment: to } : e)), lines: m.lines });
+  }
+  return files;
 }
 
 /** Remove a segment and every leg on it. */

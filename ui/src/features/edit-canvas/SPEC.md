@@ -1478,3 +1478,16 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       `twin config · edit · undeployed`, the Twins row Deploy again; `/api/deploys` empty, the
       follow-on record gone. The catalog's switch-test is unchanged (the move lived in the copy).
       Nothing deployed on dev45.
+
+### Round 6 checklist (2026-11-30, rebuilding the corp twin by hand: `corp-hq-combined`)
+
+- [x] 1 — **Rename** rewrites every reference to the name as one edit (one undo step). A node
+      (`edit/document.ts` `renameNode` over `te.ts` `renameNode`): its `name:`, every link end naming
+      it or one instance of it (`crowd02` → `mob02`), each segment's VRRP `members` / `priority`; the
+      tap plan's port selectors and SPAN switch (`tap.ts` `renameInTap`); the traffic profile's
+      `node:` bindings, `emulated[].group` and `lines[]` ends; its layout pin follows (the old one
+      stays dormant, so Undo finds it). A segment (`renameSegment`): attachments, conduits, link
+      `native` / `vlans`, tap segment / boundary / port selectors and SPAN `vlans`, and
+      `emulated[].segment`. A name already taken, or not a name, is refused with nothing changed.
+      Live it had renamed the node only: an inserted switch renamed to `telstar-switch` left its 10
+      links on the old name (CV-040 ×10, the switch drawn parked). `canvas.round6.test.ts`.

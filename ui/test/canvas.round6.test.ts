@@ -1,0 +1,162 @@
+/**
+ * Canvas round 6 (2026-11-30): the bugs found rebuilding the corp twin by hand. One block per item;
+ * each reproduces the live failure first, then holds the fix.
+ */
+import { describe, expect, it } from "vitest";
+
+import { readDoc, removeSegment, renameNode, renameSegment, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
+import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
+import { readTap } from "../src/features/edit-canvas/edit/tap";
+import { readTfc } from "../src/features/edit-canvas/edit/tfc";
+import { validateTe } from "../src/features/edit-canvas/edit/validate";
+
+/** A router on three LANs; `users` holds three single hosts and a ×4 group, the shape of new-corp-v3's seg-10-80-16-0-20. */
+const TE = `twin_config:
+  id: r6
+  segments:
+    - { name: users, cidr: 10.80.16.0/24 }
+    - { name: servers, cidr: 10.80.32.0/24 }
+    - { name: lab, cidr: 10.80.48.0/24, vrrp: { vip: 10.80.48.1, members: [gw, gw2], priority: { gw: 200 } } }
+  nodes:
+    - name: gw
+      kind: router
+      image: vyos@v1
+      nets:
+        - { segment: users }
+        - { segment: servers }
+        - { segment: lab, ip: 10.80.48.2 }
+    - name: gw2
+      kind: router
+      image: vyos@v1
+      nets:
+        - { segment: lab, ip: 10.80.48.3 }
+    - { name: ws1, image: debian@v1, nets: [{ segment: users, ip: 10.80.16.10 }] }
+    - { name: ws2, image: debian@v1, nets: [{ segment: users, ip: 10.80.16.11 }] }
+    - { name: ws3, image: debian@v1, nets: [{ segment: users, ip: 10.80.16.12 }] }
+    - { name: crowd, image: debian@v1, count: 4, net: users }
+    - { name: db, image: debian@v1, net: servers }
+`;
+
+const TAP = `tap-plan:
+  target: r6
+  bindings:
+  - selector:
+      scope: segment
+      target: users
+    sensors: [s1]
+  - selector: { scope: port, target: ws1, segment: users }
+    sensors: [s1]
+  - selector: { scope: boundary, target: [users, servers] }
+    sensors: [s1]
+`;
+
+const TFC = `traffic-profile:
+  target: r6
+  assignments:
+  - node: ws1
+    persona: office
+  emulated:
+    - { group: ws1, count: 3 }
+    - { group: inet, external: true, segment: users, role: web, count: 2 }
+  lines:
+    - { from: ws1, to: db, mix: web, rate_cps: 5 }
+`;
+
+const doc = (files: Record<string, string> = {}): WorkingDoc => ({ id: "r6", teFile: "te.yaml", files: { "te.yaml": TE, "tap/default.yaml": TAP, "tfc/default.yaml": TFC, ...files } });
+const step = (d: WorkingDoc, fn: (d: WorkingDoc) => Record<string, string>): WorkingDoc => ({ ...d, files: fn(d) });
+const errors = (d: WorkingDoc) => validateTe(readDoc(d).te).filter((f) => f.severity === "error");
+
+/** Lines of `b` that differ from `a`, as [before, after] pairs (the files keep their line count on a rename). */
+function changedLines(a: string, b: string): Array<[string, string]> {
+  const x = a.split("\n");
+  const y = b.split("\n");
+  expect(y.length).toBe(x.length);
+  return x.flatMap((l, i) => (l === y[i] ? [] : [[l, y[i]!] as [string, string]]));
+}
+
+describe("item 1: a rename rewrites every reference to the name, in one edit", () => {
+  it("renaming an inserted switch keeps its router trunk and host links (the live CV-040 x10)", () => {
+    let d = doc();
+    const ins = insertSwitch(d, readDoc(d), "users");
+    d = step(d, () => ins.files);
+    expect(ins.name).toBe("sw-users");
+    expect(errors(d)).toEqual([]);
+    const before = d.files["te.yaml"]!;
+    d = step(d, (x) => renameNode(x, readDoc(x), "sw-users", "telstar-switch"));
+    const te = readDoc(d).te;
+    expect(te.links.filter((l) => [l.a.device, l.b.device].includes("telstar-switch"))).toHaveLength(4); // trunk + 3 hosts
+    expect(te.links.some((l) => [l.a.device, l.b.device].includes("sw-users"))).toBe(false);
+    expect(errors(d)).toEqual([]);
+    // The te diff is the name and nothing else.
+    for (const [was, now] of changedLines(before, d.files["te.yaml"]!)) expect(now).toBe(was.replace("sw-users", "telstar-switch"));
+  });
+
+  it("rename once and back is the original text", () => {
+    let d = doc();
+    d = step(d, (x) => insertSwitch(x, readDoc(x), "users").files);
+    const start = d.files;
+    d = step(d, (x) => renameNode(x, readDoc(x), "sw-users", "telstar-switch"));
+    d = step(d, (x) => renameNode(x, readDoc(x), "telstar-switch", "sw-users"));
+    expect(d.files).toEqual(start);
+  });
+
+  it("a host rename follows into its tap port selector, its traffic binding, emulated group and lines", () => {
+    let d = doc();
+    d = step(d, (x) => insertSwitch(x, readDoc(x), "users").files);
+    d = step(d, (x) => renameNode(x, readDoc(x), "ws1", "desk1"));
+    const m = readDoc(d);
+    expect(m.te.links.some((l) => l.b.device === "desk1")).toBe(true);
+    expect(readTap(d.files["tap/default.yaml"]!).bindings[1]).toMatchObject({ scope: "port", targets: ["desk1"], segment: "users" });
+    const tfc = readTfc(d.files["tfc/default.yaml"]!);
+    expect(tfc.assignments[0]).toMatchObject({ by: "node", target: "desk1" });
+    expect(tfc.emulated.map((e) => e.group)).toEqual(["desk1", "inet"]);
+    expect(tfc.lines[0]).toMatchObject({ from: "desk1", to: "db" });
+  });
+
+  it("a router rename follows into a segment's VRRP members and priority", () => {
+    let d = doc();
+    d = step(d, (x) => renameNode(x, readDoc(x), "gw", "hq-mx"));
+    const lab = readDoc(d).te.segments.find((s) => s.name === "lab")!;
+    expect(lab.vrrp).toMatchObject({ members: ["hq-mx", "gw2"], priority: { "hq-mx": 200 } });
+  });
+
+  it("a link end naming one instance of a ×N group follows the group's rename", () => {
+    const te = TE.replace("    - { name: db,", "    - { name: tor, kind: switch, role: l2-switch }\n    - { name: db,") + `  links:
+    - a: { device: tor, port: P1 }
+      b: { device: crowd02, port: eth0 }
+      mode: access
+      vlans: [users]
+`;
+    let d = doc({ "te.yaml": te });
+    d = step(d, (x) => renameNode(x, readDoc(x), "crowd", "mob"));
+    expect(readDoc(d).te.links[0]!.b.device).toBe("mob02");
+  });
+
+  it("refuses a name that is taken or not a name, changing nothing", () => {
+    const d = doc();
+    expect(() => renameNode(d, readDoc(d), "ws1", "ws2")).toThrow(/already exists/);
+    expect(() => renameNode(d, readDoc(d), "ws1", "bad name")).toThrow(/not a name/);
+  });
+
+  it("a segment rename follows into link native / vlans, tap targets and an external group's segment", () => {
+    let d = doc();
+    d = step(d, (x) => insertSwitch(x, readDoc(x), "users").files);
+    d = step(d, (x) => renameSegment(x, readDoc(x), "users", "corp-lan"));
+    const m = readDoc(d);
+    expect(m.te.links.every((l) => !l.vlans.includes("users") && l.native !== "users")).toBe(true);
+    expect(m.te.links.find((l) => l.a.device === "gw")).toMatchObject({ native: "corp-lan", vlans: ["corp-lan"] });
+    const taps = readTap(d.files["tap/default.yaml"]!).bindings;
+    expect(taps.map((b) => [b.targets, b.segment])).toEqual([[["corp-lan"], null], [["ws1"], "corp-lan"], [["corp-lan", "servers"], null]]);
+    expect(readTfc(d.files["tfc/default.yaml"]!).emulated[1]!.segment).toBe("corp-lan");
+    expect(errors(d)).toEqual([]);
+  });
+});
+
+describe("item 2: Remove segment touches only that segment's attachments", () => {
+  it("a router on three segments keeps the other two legs, addresses and all", () => {
+    let d = doc();
+    d = step(d, (x) => removeSegment(x, readDoc(x), "servers"));
+    const gw = readDoc(d).te.nodes.find((n) => n.name === "gw")!;
+    expect(gw.nets).toEqual([{ segment: "users", ip: null }, { segment: "lab", ip: "10.80.48.2" }]);
+  });
+});

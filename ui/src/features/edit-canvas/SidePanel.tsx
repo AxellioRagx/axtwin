@@ -907,7 +907,7 @@ function TeNodePanel(p: SidePanelProps & { name: string }) {
       </h3>
       <h4>Identity &amp; placement <span className="muted">· topology</span></h4>
       <Field label="Name">
-        <Text ariaLabel="Node name" value={n.name} disabled={ro} mono onCommit={(v) => { if (p.apply(`rename ${n.name} → ${v}`, (d, m) => renameNode(d, m, n.name, v)) === null) p.onRenamed?.("node", n.name, v); }} />
+        <Text ariaLabel="Node name" value={n.name} disabled={ro} mono onCommit={(v) => { const to = v.trim(); if (to === n.name) return; if (p.apply(`rename ${n.name} → ${to}`, (d, m) => renameNode(d, m, n.name, to)) === null) p.onRenamed?.("node", n.name, to); }} />
       </Field>
       <Field label="Kind" hint={kindHint}>
         <select aria-label="Kind" value={n.kind} disabled={ro} onChange={(e) => p.apply(`kind of ${n.name}`, (d) => setNodeField(d, n.name, "kind", e.target.value === "host" ? null : e.target.value))}>
@@ -1311,7 +1311,7 @@ function SegmentPanel(p: SidePanelProps & { name: string }) {
         </div>
       )}
       <Field label="Name">
-        <Text ariaLabel="Segment name" value={s.name} disabled={ro} mono onCommit={(v) => { if (p.apply(`rename segment ${s.name} → ${v}`, (d) => renameSegment(d, s.name, v)) === null) p.onRenamed?.("segment", s.name, v); }} />
+        <Text ariaLabel="Segment name" value={s.name} disabled={ro} mono onCommit={(v) => { const to = v.trim(); if (to === s.name) return; if (p.apply(`rename segment ${s.name} → ${to}`, (d, m) => renameSegment(d, m, s.name, to)) === null) p.onRenamed?.("segment", s.name, to); }} />
       </Field>
       <Field label="CIDR" hint="the deployed network, as its network address">
         <Text ariaLabel="CIDR" value={s.cidr} disabled={ro} mono onCommit={(v) => p.apply(`cidr of ${s.name}`, (d) => setSegmentField(d, s.name, "cidr", v.trim()))} />

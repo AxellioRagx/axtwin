@@ -2253,7 +2253,12 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
                         }}
                         changes={deployed ? (config?.changes ?? []) : null}
                         blocked={blocked}
-                        onRenamed={(kind, from, to) => setSelection((sel) => (sel.kind === kind ? { kind, names: sel.names.map((n) => (n === from ? to : n)) } : sel))}
+                        onRenamed={(kind, from, to) => {
+                          setSelection((sel) => (sel.kind === kind ? { kind, names: sel.names.map((n) => (n === from ? to : n)) } : sel));
+                          // The position follows the name (round 6 item 1); the old pin stays dormant, so an Undo finds it.
+                          const at = kind === "node" ? pins[`host:${from}`] : undefined;
+                          if (at) onPin(`host:${to}`, at);
+                        }}
                         observedSegments={(node) => observedSegments(data?.exportData ?? null, cast, node, model.te.nodes.find((n) => n.name === node)?.nets.map((l) => l.segment) ?? [])}
                         onProvenance={pit !== null ? onProvenance : undefined}
                         provenanceBlock={provenanceBlock}

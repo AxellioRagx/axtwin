@@ -499,10 +499,19 @@ export function removeSegment(text: string, name: string): string {
   return t.out();
 }
 
-/** Rename a segment and every attachment that names it. */
+/** Rename a segment and every te reference to it: the attachments (`net` / `nets`), the conduits,
+ *  and each link's `native` and `vlans` (round 6 item 1). The tap plan and the traffic profile are
+ *  the caller's (`document.ts` `renameSegment`). */
 export function renameSegment(text: string, from: string, to: string): string {
+  if (from === to) return text;
+  if (!NODE_NAME.test(to)) throw new Error(`'${to}' is not a name (letters, digits, '.', '_', '-')`);
+  if (readTe(text).segments.some((s) => s.name === to)) throw new Error(`a segment named '${to}' already exists`);
   let out = setSegmentField(text, from, "name", to);
   const model = readTe(out);
+  for (const l of model.links) {
+    if (l.native === from) out = setLinkField(out, l.index, "native", to);
+    if (l.vlans.includes(from)) out = setLinkField(out, l.index, "vlans", l.vlans.map((v) => (v === from ? to : v)));
+  }
   for (const n of model.nodes) {
     if (n.nets.some((x) => x.segment === from)) {
       out = setNodeNets(out, n.name, n.nets.map((x) => (x.segment === from ? { ...x, segment: to } : x)));
@@ -762,12 +771,39 @@ export function setNodeNets(text: string, name: string, nets: readonly TeNet[]):
   return t.out();
 }
 
-/** Rename a node group; traffic-profile references are the caller's (`tfc.ts`). */
+/** Rename a node group and every te reference to it (round 6 item 1): the `name:`, each link end
+ *  naming it (or one instance of it, `web01` -> `app01`), and each segment's VRRP `members` and
+ *  `priority` keys. The tap plan, the traffic profile and the layout are the callers' (`document.ts`
+ *  `renameNode`, the page's pins); all of it is one edit. */
 export function renameNode(text: string, from: string, to: string): string {
   const t = new TeText(text);
+  if (from === to) return text;
+  if (!NODE_NAME.test(to)) throw new Error(`'${to}' is not a name (letters, digits, '.', '_', '-')`);
   if (t.seq("nodes")?.items.some((i) => itemName(i) === to)) throw new Error(`a node group named '${to}' already exists`);
-  return setNodeField(text, from, "name", to);
+  const before = readTe(text);
+  const node = before.nodes.find((n) => n.name === from);
+  if (!node) throw new Error(`no node group named '${from}'`);
+  let out = setNodeField(text, from, "name", to);
+  const renamed = (device: string): string | null => {
+    if (device === from) return to;
+    const hit = nodeOfEnd(before, device);
+    return hit && hit.node.name === from && hit.member !== null ? `${to}${device.slice(from.length)}` : null;
+  };
+  for (const l of before.links) {
+    const a = renamed(l.a.device);
+    const b = renamed(l.b.device);
+    if (a) out = setLinkField(out, l.index, "a.device", a);
+    if (b) out = setLinkField(out, l.index, "b.device", b);
+  }
+  for (const s of before.segments) {
+    if (!s.vrrp || (!s.vrrp.members.includes(from) && !(s.vrrp.priority && from in s.vrrp.priority))) continue;
+    const priority = s.vrrp.priority ? Object.fromEntries(Object.entries(s.vrrp.priority).map(([k, v]) => [k === from ? to : k, v])) : null;
+    out = setSegmentVrrp(out, s.name, { ...s.vrrp, members: s.vrrp.members.map((m) => (m === from ? to : m)), priority });
+  }
+  return out;
 }
+
+const NODE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** The `twin_config.id` line, rewritten for a Save-As. */
 export function setTwinId(text: string, id: string): string {
