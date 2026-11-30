@@ -74,7 +74,7 @@ import { insertSwitch } from "./edit/switches";
 import type { PlaceChoices, PlaceVia } from "./Canvas";
 import { type EnableOspfResult } from "./edit/ospf";
 import { applyIntent, ospfImageGaps, OSPF_PROFILE, wirePlan, wirePlanText, wireRouters, type WireShape } from "./edit/connect";
-import { addConduit, addSegment, danglingLinks, removeDanglingLinks, attach, detach, documentGraph, legacyLayout, moveTo, readDoc, rehome, removeNode, removeSegment, renamedFiles, retargetTap, saveAsFiles, setTwinCluster, type DocModel, type WorkingDoc, moveTap } from "./edit/document";
+import { addConduit, addSegment, danglingLinks, removeDanglingLinks, attach, detach, documentGraph, legacyLayout, moveTo, readDoc, rehome, removeNode, routerLegsAdded, removeSegment, renamedFiles, retargetTap, saveAsFiles, setTwinCluster, type DocModel, type WorkingDoc, moveTap } from "./edit/document";
 import { applyFabricPlan } from "./edit/fabric";
 import { observedSegments } from "./canvas/evidence";
 import type { PaletteItem } from "./edit/EditContext";
@@ -999,7 +999,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
       const s = c.spec;
       let placed: string[] = [];
       let span: { before: DocModel["te"]; after: DocModel["te"] } | null = null;
-      const where = "segment" in s.target ? ` on ${s.target.segment}` : "router" in s.target ? ` under ${s.target.router}` : "";
+      const where = "segment" in s.target ? ` on ${s.target.segment}` : "router" in s.target ? ` under ${s.target.router} (a new segment with ${s.target.router}'s leg on it)` : "";
       const label = `add ${p.item.label}${s.role ? ` (${s.role})` : ""}${s.count > 1 ? ` ×${s.count}` : ""}${where}`;
       const reason = edit(label, (d, m) => {
         const r = applyDeviceDrop(d, m, s);
@@ -1008,6 +1008,10 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
         return r.files;
       });
       if (reason) return;
+      // A drop under a router gives that router a leg on the new segment (§7.1): said where it happened
+      // (round 6 item 2), as the undo label says it.
+      const legs = span ? routerLegsAdded((span as { before: DocModel["te"] }).before, (span as { after: DocModel["te"] }).after) : [];
+      if (legs.length) setExitNote(legs.map((x) => `${x.router} took a leg on ${x.segment} (the new segment it was dropped under)`).join("; "));
       // B6 (2026-11-21): N routers / L3 switches dropped stand selected (right-click -> Wire…); with
       // routers already selected, the wiring dialog opens to wire the new set to that one.
       if ((s.card === "router" || s.card === "l3switch") && placed.length) {

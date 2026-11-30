@@ -362,6 +362,28 @@ Storage and API:
   originated into OSPF: every VyOS router egresses through its own eth0 WAN
   with masquerade (`configure-router`), and the internet sink's segment is
   advertised by `ospf_area` on core's internet leg.
+- **D12 [SIGN-OFF] (round 6 item 2, 2026-11-30): a link carrying a segment its
+  router end has no leg on.** Live, `corp-hq-combined` saved and Checked valid with
+  `n9k-tor#eth1 ↔ c3850#P2` (`native: c3850-lan`) after `n9k-tor`'s `c3850-lan`
+  leg had gone. The engine has the rule but scopes it to native switches:
+  NSW-050 ("carries '<net>', on which '<vm>' has no leg") and NSW-060 run only
+  when the switch end resolves `native` (`switchmodel.py`). This twin's
+  imageless switches resolved logical, where a link deploys nothing, so no rule
+  looked. The canvas's own rules (`validate.ts`) check link ends and segment
+  names (CV-040..047), not legs. Proposal: **(a)** a canvas rule **CV-049
+  (error)**: "link N: '<router>' carries '<seg>' but has no leg on it", for every
+  `up` link whose router (or host) end lacks a leg on any segment in its
+  `native` / `vlans`. It stays canvas-side, mirrors NSW-050's leg clause for
+  any switch resolution, and leaves the contract alone. **(b)** drop the
+  native-only scope from NSW-050's leg clause in the engine (a `VALIDATOR.md`
+  change; the API's Check and every write would then refuse it). For a logical
+  switch the link deploys nothing, so (b) would refuse twins that deploy fine
+  today. **Recommendation: (a).** The rule diff is one new id in `validate.ts`.
+  Checks list it like CV-044, with a one-click fix ("give <router> a leg on
+  <seg>", or remove the segment from the link). **Not built**: awaiting the
+  call. The two causes behind the live loss are fixed without it: a click on a
+  router's drop line no longer re-homes the leg (`Canvas.tsx`
+  `rehomeOnRelease`), and a drop under a router names the leg it gives the router.
 
 ## 9. Phases
 

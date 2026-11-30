@@ -4,7 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { readDoc, removeSegment, renameNode, renameSegment, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
+import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
+import { REHOME_MIN_DRAG, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
+import { attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
 import { readTap } from "../src/features/edit-canvas/edit/tap";
 import { readTfc } from "../src/features/edit-canvas/edit/tfc";
@@ -158,5 +160,52 @@ describe("item 2: Remove segment touches only that segment's attachments", () =>
     d = step(d, (x) => removeSegment(x, readDoc(x), "servers"));
     const gw = readDoc(d).te.nodes.find((n) => n.name === "gw")!;
     expect(gw.nets).toEqual([{ segment: "users", ip: null }, { segment: "lab", ip: "10.80.48.2" }]);
+  });
+
+  it("a click on a router's drop line, released over another segment's box, re-homes nothing", () => {
+    const d = { segment: "c3850-lan", down: { x: 400, y: 300 } };
+    expect(rehomeOnRelease(d, { x: 400, y: 300 }, "eng-lan")).toBeNull();
+    expect(rehomeOnRelease(d, { x: 403, y: 302 }, "eng-lan")).toBeNull();
+    expect(rehomeOnRelease(d, { x: 400 + REHOME_MIN_DRAG, y: 300 }, "eng-lan")).toBe("eng-lan");
+    expect(rehomeOnRelease(d, { x: 480, y: 300 }, "c3850-lan")).toBeNull();
+    expect(rehomeOnRelease(d, { x: 480, y: 300 }, null)).toBeNull();
+  });
+
+  it("the live chain: a re-home is what moved the leg, and Remove segment then took it (the cause)", () => {
+    // n9k-tor on two segments; a switch dropped on the pane gets eng-lan. The click re-homed
+    // c3850-lan -> eng-lan (n9k-tor "on this segment", never attached); removing eng-lan left one leg.
+    const te = `twin_config:
+  id: chain
+  segments:
+    - { name: seg-34, cidr: 10.80.34.0/24 }
+    - { name: c3850-lan, cidr: 10.80.97.0/24 }
+  nodes:
+    - name: n9k-tor
+      kind: router
+      image: vyos@v1
+      nets:
+        - { segment: seg-34 }
+        - { segment: c3850-lan }
+`;
+    let d: WorkingDoc = { id: "chain", teFile: "te.yaml", files: { "te.yaml": te } };
+    d = step(d, (x) => applyDeviceDrop(x, readDoc(x), { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "eng-8325", target: { pane: true }, image: null }).files);
+    d = step(d, (x) => attach(x, readDoc(x), "eng-8325", "seg-34"));
+    d = step(d, (x) => detach(x, readDoc(x), "eng-8325", "eng-lan"));
+    const clicked = step(d, (x) => rehome(x, readDoc(x), "n9k-tor", "c3850-lan", "eng-lan"));
+    const lost = step(clicked, (x) => removeSegment(x, readDoc(x), "eng-lan"));
+    expect(readDoc(lost).te.nodes.find((n) => n.name === "n9k-tor")!.nets.map((l) => l.segment)).toEqual(["seg-34"]);
+    expect(lost.files["te.yaml"]).toMatch(/name: n9k-tor[\s\S]*?net: seg-34\n/);
+    // Without the re-home (a click now re-homes nothing), the removal keeps both legs.
+    const kept = step(d, (x) => removeSegment(x, readDoc(x), "eng-lan"));
+    expect(readDoc(kept).te.nodes.find((n) => n.name === "n9k-tor")!.nets.map((l) => l.segment)).toEqual(["seg-34", "c3850-lan"]);
+  });
+
+  it("a drop under a router names the leg the router took (the other auto-attach)", () => {
+    const d = doc();
+    const before = readDoc(d).te;
+    const r = applyDeviceDrop(d, readDoc(d), { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "eng-8325", target: { router: "gw" }, image: null });
+    expect(routerLegsAdded(before, readDoc({ ...d, files: r.files }).te)).toEqual([{ router: "gw", segment: "eng-lan" }]);
+    const pane = applyDeviceDrop(d, readDoc(d), { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "eng-8325", target: { pane: true }, image: null });
+    expect(routerLegsAdded(before, readDoc({ ...d, files: pane.files }).te)).toEqual([]);
   });
 });

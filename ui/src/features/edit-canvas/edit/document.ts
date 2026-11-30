@@ -780,3 +780,16 @@ export function setTwinCluster(doc: WorkingDoc, cluster: string | null): Files {
   if (m === undefined) throw new Error(`the design has no ${MANIFEST} to name a target in`);
   return { ...doc.files, [MANIFEST]: setManifestCluster(m, cluster) };
 }
+
+/** The router legs an edit added (round 6 item 2): a drop under a router gives it a leg on the new
+ *  segment, which the page names in the undo label and a note, so a leg never appears unannounced. */
+export function routerLegsAdded(before: Pick<TeModel, "nodes">, after: Pick<TeModel, "nodes">): Array<{ router: string; segment: string }> {
+  const out: Array<{ router: string; segment: string }> = [];
+  for (const n of after.nodes) {
+    if (n.kind !== "router") continue;
+    const was = before.nodes.find((x) => x.name === n.name);
+    if (!was) continue;
+    for (const l of n.nets) if (!was.nets.some((x) => x.segment === l.segment)) out.push({ router: n.name, segment: l.segment });
+  }
+  return out;
+}

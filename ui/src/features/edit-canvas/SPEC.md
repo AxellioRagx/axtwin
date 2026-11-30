@@ -1491,3 +1491,15 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       `emulated[].segment`. A name already taken, or not a name, is refused with nothing changed.
       Live it had renamed the node only: an inserted switch renamed to `telstar-switch` left its 10
       links on the old name (CV-040 ×10, the switch drawn parked). `canvas.round6.test.ts`.
+- [x] 2 — **Remove segment detaches only that segment** (it always did; `canvas.round6.test.ts`
+      holds it: a router on three segments keeps the other two legs). The live loss had two
+      causes upstream of it. (a) A press on a router's drop line starts a re-home drag; the release
+      re-homed the leg onto whatever segment box lay under the pointer, with no movement needed. A
+      plain click where `n9k-tor`'s `c3850-lan` line crossed a newly parked switch's `eng-lan` box
+      moved that leg to `eng-lan` (so `n9k-tor` showed "on this segment", never attached), and
+      Remove segment then took it: `net: seg-10-80-34-0`. Now a release re-homes only after a drag of
+      `REHOME_MIN_DRAG` (8 px) onto another segment (`Canvas.tsx` `rehomeOnRelease`). (b) A drop
+      under a router gives that router a leg on the new segment (§7.1), intended: the undo label
+      says so ("under n9k-tor (a new segment with n9k-tor's leg on it)") and a note names the leg
+      (`document.ts` `routerLegsAdded`). A link carrying a segment its router end has no leg on is
+      not yet a finding: `docs/design/canvas-add-panel.md` §8 D12, [SIGN-OFF].

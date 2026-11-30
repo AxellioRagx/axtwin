@@ -336,6 +336,18 @@ export function selectionSavable(sel: Selection): boolean {
   return (sel.kind === "node" && sel.names.length > 0) || (sel.kind === "segment" && sel.names.length > 0) || sel.kind === "subtree";
 }
 
+/** How far (screen px) a router's drop line must be dragged before its release re-homes the leg. */
+export const REHOME_MIN_DRAG = 8;
+
+/** The segment a released leg drag re-homes to, or null (round 6 item 2): only a real drag -- the
+ *  pointer moved REHOME_MIN_DRAG or more since the press -- onto another segment. A click on a drop
+ *  line where it crosses another segment's box had re-homed the leg (live: n9k-tor's c3850-lan leg
+ *  moved onto a new switch's eng-lan, which a Remove segment then took with it). */
+export function rehomeOnRelease(d: { segment: string; down: { x: number; y: number } }, up: { x: number; y: number }, over: string | null): string | null {
+  if (!over || over === d.segment) return null;
+  return Math.hypot(up.x - d.down.x, up.y - d.down.y) >= REHOME_MIN_DRAG ? over : null;
+}
+
 export function segmentAt(nodes: ReadonlyArray<Pick<CanvasNode, "id" | "position" | "parentId" | "data" | "width" | "height" | "measured">>, at: { x: number; y: number }): string | null {
   for (const n of nodes) {
     if (n.data.kind !== "segment") continue;
@@ -856,7 +868,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
   // pane's hit-test), follows the pointer with a rubber line, highlights the bus under
   // it, and on release asks the page to move the attachment. The press is kept from
   // React Flow (no marquee, no pan) by stopping the native mousedown in the capture phase.
-  const [legDrag, setLegDrag] = useState<{ node: string; segment: string; hue: string; from: { x: number; y: number }; to: { x: number; y: number }; over: string | null } | null>(null);
+  const [legDrag, setLegDrag] = useState<{ node: string; segment: string; hue: string; from: { x: number; y: number }; to: { x: number; y: number }; over: string | null; down: { x: number; y: number } } | null>(null);
   const legDragRef = useRef<typeof legDrag>(null);
   // ---- the connect drag (2026-11-20, round 2): a press on a device's connect zone -- a router's or
   // switch's ring, a host's dots -- or anywhere on a device while the Connect tool is on, draws a
@@ -969,7 +981,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       const port = router ? rf.flowToScreenPosition({ x: router.position.x + (router.measured?.width ?? router.width ?? 0) / 2, y: router.position.y + (router.measured?.height ?? router.height ?? 0) }) : { x: e.clientX, y: e.clientY };
       const from = { x: port.x - (shell?.left ?? 0), y: port.y - (shell?.top ?? 0) };
       const to = { x: e.clientX - (shell?.left ?? 0), y: e.clientY - (shell?.top ?? 0) };
-      setLegDrag({ node: parts.node, segment: parts.segment, hue, from, to, over: null });
+      setLegDrag({ node: parts.node, segment: parts.segment, hue, from, to, over: null, down: { x: e.clientX, y: e.clientY } });
       e.preventDefault();
     },
     [editing, edit, legUnder, rf, dropCarry, tool, spaceHeld],
@@ -1048,8 +1060,8 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       setLegDrag(null);
       if (!d || !edit) return;
       const at = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }, { snapToGrid: false });
-      const over = segmentAt(rf.getNodes(), at);
-      if (over && over !== d.segment) edit.onRehome(d.node, d.segment, over);
+      const to = rehomeOnRelease(d, { x: e.clientX, y: e.clientY }, segmentAt(rf.getNodes(), at));
+      if (to) edit.onRehome(d.node, d.segment, to);
     };
     const cancel = (e: KeyboardEvent) => {
       if (e.key === "Escape") setLegDrag(null);
