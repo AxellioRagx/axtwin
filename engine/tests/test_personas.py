@@ -3235,6 +3235,18 @@ def test_windows_render_is_byte_stable_given_seed():
     assert a == b
 
 
+def test_windows_client_never_starts_a_line_with_an_operator():
+    """dev45 2026-11-30, new-corp-v3: every Windows command persona's task stayed `Ready` --
+    the client continued expressions onto lines starting with `+`, which PowerShell 7 accepts
+    and the guests' Windows PowerShell 5.1 rejects as a parse error. The operator ends the line."""
+    import re
+
+    src = render_command_client_windows(_all_protos_persona(), instance_id="ws01-win",
+                                        peers=_WIN_PEERS, seed=7)
+    bad = [ln for ln in src.splitlines() if re.match(r"^\s*(\+|\||-and\b|-or\b)\s", ln)]
+    assert bad == []
+
+
 def test_windows_render_differs_across_seed_and_instance():
     p = _win_persona(Emit(proto="https", peer_role="web-tier"))
     a = render_command_client_windows(p, instance_id="ws01", peers={}, seed=1)

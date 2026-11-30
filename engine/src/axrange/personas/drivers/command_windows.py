@@ -1435,9 +1435,9 @@ function Invoke-PersonaEmit($Emit) {{
                 if ($res.Missing) {{
                     $missing += 1
                     if ($missing -eq 1) {{
-                        Write-PersonaLog ('MISSING TOOL ' + $Emit.Proto + ' -- ' + $Emit.Label
-                            + ' needs a command this guest does not have; see '
-                            + 'docs/WORK_ORDER_protocol_engines.md S5 E7 (bake it into the image)')
+                        Write-PersonaLog ('MISSING TOOL ' + $Emit.Proto + ' -- ' + $Emit.Label +
+                            ' needs a command this guest does not have; see ' +
+                            'docs/WORK_ORDER_protocol_engines.md S5 E7 (bake it into the image)')
                     }}
                 }}
                 if ($fails -lt 3) {{
@@ -1461,10 +1461,10 @@ function Invoke-PersonaEmit($Emit) {{
     # the member produced no traffic at all, however healthy the task looks;
     # `timeouts=` separates "nothing answered" from "it answered with an
     # error"; `missing_tool=` separates "no server" from "no client".
-    Write-PersonaLog ('ran ' + $Emit.Proto + ' tool=' + $Emit.Label
-        + ' targets=' + $invocations.Count + ' runs=' + $runs
-        + ' ok=' + $ok + ' fails=' + $fails + ' timeouts=' + $timeouts
-        + ' missing_tool=' + $missing)
+    Write-PersonaLog ('ran ' + $Emit.Proto + ' tool=' + $Emit.Label +
+        ' targets=' + $invocations.Count + ' runs=' + $runs +
+        ' ok=' + $ok + ' fails=' + $fails + ' timeouts=' + $timeouts +
+        ' missing_tool=' + $missing)
 }}
 
 Write-PersonaLog ('armed pid=' + $PID + ' emits=' + $Emits.Count + ' seed=' + $Seed)
@@ -1480,8 +1480,8 @@ foreach ($e in $Emits) {{
         if ($r.Ok) {{
             Write-PersonaLog ('setup ' + $e.Proto + ' ok -- ' + $e.SetupNote)
         }} else {{
-            Write-PersonaLog ('SETUP FAILED ' + $e.Proto + ' -- ' + $e.SetupNote
-                + ' -- ' + $r.Detail)
+            Write-PersonaLog ('SETUP FAILED ' + $e.Proto + ' -- ' + $e.SetupNote +
+                ' -- ' + $r.Detail)
         }}
     }}
 }}
