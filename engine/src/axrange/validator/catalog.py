@@ -588,7 +588,7 @@ _RULES_LIST: list[Rule] = [
        "Native-switch ports and VLANs exist; a native switch links only to VMs and native switches",
        message_template="{detail}"),
     _R("NSW-060", RuleCategory.NATIVE_SWITCH, ERR, 3,
-       "A link with a VM end carries exactly one network the VM has a leg on (no in-guest tagging in v1)",
+       "A link with a VM end carries one network the VM has a leg on, unless it is a VLAN trunk to a VyOS router on a 'vm-vlan-trunk' platform (D13)",
        message_template="{detail}"),
     _R("NSW-070", RuleCategory.NATIVE_SWITCH, WARN, 3,
        "stp: rstp on a VM or logical switch has no effect (native switches run OVS RSTP since phase 3)",

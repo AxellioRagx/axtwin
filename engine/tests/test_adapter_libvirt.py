@@ -1863,7 +1863,8 @@ def test_native_switch_capability_needs_the_ovs_backend():
     from axrange.platform.factory import capabilities_for
     assert capabilities_for("libvirt", _cfg(network_backend="ovs")) == frozenset({"native-switch"})
     assert capabilities_for("libvirt", _cfg()) == frozenset()
-    assert capabilities_for("proxmox") == frozenset({"native-switch"})
+    # D13 (2026-11-30): Proxmox also trunks VLANs to a VyOS router; libvirt does not yet (Q3).
+    assert capabilities_for("proxmox") == frozenset({"native-switch", "vm-vlan-trunk"})
 
 
 def test_create_switch_runs_ovs_on_the_kvm_host():

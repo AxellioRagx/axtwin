@@ -175,6 +175,38 @@ def _node_nets(node: Node) -> list[tuple[str, str | None]]:
     return []
 
 
+def _lan_nics(node: Node, switch_model: Any) -> tuple[dict[str, int], dict[str, str]]:
+    """Each LAN leg's NIC ordinal (0-based) and interface name (D13, in-guest 802.1Q,
+    `docs/design/canvas-add-panel.md` §8): a leg on its own NIC is `eth<k+1>`, the
+    k-th LAN NIC, as before; the legs a VLAN trunk port carries (`switch_model.
+    trunk_leg`) share ONE NIC, at the position of the trunk's first leg, each a
+    VyOS subinterface `eth<k+1>.<vlan tag>` -- the trunk's `native`, if it has
+    one, untagged on `eth<k+1>` itself (Q1). With no trunk every leg i is NIC i,
+    `eth<i+1>`: every plan without one is unchanged."""
+    nic_of: dict[str, int] = {}
+    iface_of: dict[str, str] = {}
+    trunk_k: dict[tuple[str, str], int] = {}
+    k = 0
+    trunk_leg = getattr(switch_model, "trunk_leg", None) or {}
+    for net_id, _ip in _node_nets(node):
+        if net_id in nic_of:
+            continue
+        tp = trunk_leg.get((node.id, net_id))
+        if tp is None:
+            nic_of[net_id] = k
+            iface_of[net_id] = f"eth{k + 1}"
+            k += 1
+            continue
+        key = (tp.switch, tp.port)
+        if key not in trunk_k:
+            trunk_k[key] = k
+            k += 1
+        nic_of[net_id] = trunk_k[key]
+        base = f"eth{trunk_k[key] + 1}"
+        iface_of[net_id] = base if tp.native == net_id else f"{base}.{switch_model.vlan_tag[net_id]}"
+    return nic_of, iface_of
+
+
 def _is_forwarder(node: Node) -> bool:
     """A non-router node with legs on two or more segments: an L2 bridge VM
     or an L3 `kind: host` router stand-in (docs/WORK_ORDER_corp_twin.md §10
@@ -214,7 +246,7 @@ def _nets_reached_through_forwarders(seed: set[str], nodes: list[Node]) -> set[s
     return reached
 
 
-def _vrrp_groups(ir: Any, node: Any) -> list[dict[str, Any]]:
+def _vrrp_groups(ir: Any, node: Any, iface_of: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """The VRRP groups `node` is a member of (design D5): one per leg whose
     network's `vrrp.members` names it -- `eth` (eth<i+1>, eth0 being the WAN),
     `group` (`axr<vrid>`), `vrid`, `address` (vip/prefix) and `priority`."""
@@ -226,7 +258,7 @@ def _vrrp_groups(ir: Any, node: Any) -> list[dict[str, Any]]:
             continue
         prefix = str(net.cidr).split("/", 1)[1] if net.cidr and "/" in str(net.cidr) else "24"
         out.append({
-            "eth": f"eth{i + 1}",
+            "eth": (iface_of or {}).get(net_id, f"eth{i + 1}"),
             "group": f"axr{v.vrid}",
             "vrid": int(v.vrid),
             "address": f"{v.vip}/{prefix}",
@@ -990,11 +1022,21 @@ def emit_ops(
         # net0.. and appends the WAN last. netN->ethN is deterministic on the
         # VyOS template (hw-id stripped), so eth(i+1) is LAN net i.
         lan_base = 1 if is_vyos else 0
+        # D13: the legs a VLAN trunk carries share one NIC (`_lan_nics`).
+        nic_of, iface_of = _lan_nics(node, switch_model)
+        trunks_emitted: set[tuple[str, str]] = set()
         for i, (net_id, ip) in enumerate(_node_nets(node)):
-            nic_index = i + lan_base
+            nic_index = nic_of.get(net_id, i) + lan_base
             net_scope = {"net": net_id}
             attach_scope = {"host": host_id, "net": net_id}
             sw_port = switch_model.leg_port.get((host_id, net_id))
+            trunk = switch_model.trunk_leg.get((host_id, net_id))
+            if trunk is not None:
+                # One NIC for the whole trunk: emitted at its first leg, carrying
+                # every network as a tag; its other legs plug nothing more.
+                if (trunk.switch, trunk.port) in trunks_emitted:
+                    continue
+                trunks_emitted.add((trunk.switch, trunk.port))
             if sw_port is not None:
                 # A leg on a switch-hosted network: a native-switch port
                 # (OP-HOST-110) in place of the vnet attach.
@@ -1010,9 +1052,13 @@ def emit_ops(
                             "ip": ip,
                             "nic_index": nic_index,
                             "mode": sw_port.mode,
-                            "vlan_tag": switch_model.vlan_tag[net_id],
+                            "vlan_tag": switch_model.vlan_tag[net_id] if trunk is None else (switch_model.vlan_tag[trunk.native] if trunk.native else None),
                             "link_down": sw_port.state == "down",
                             "target_node": target_node,
+                            # D13: a VLAN trunk's tags and the legs it carries (absent on every other port).
+                            **({"trunk_tags": [switch_model.vlan_tag[n] for n in trunk.trunk_nets if n != trunk.native],
+                                "trunk_nets": [{"net_id": n, "ip": dict(_node_nets(node)).get(n)} for n in trunk.trunk_nets]}
+                               if trunk is not None else {}),
                         },
                         inputs_from_outputs={
                             "vmid": (clone_id, "vmid"),
@@ -1243,7 +1289,7 @@ def emit_ops(
                     if net and net.cidr and "/" in str(net.cidr):
                         prefix = str(net.cidr).split("/", 1)[1]
                     lan_ifaces.append(
-                        {"eth": f"eth{i + 1}", "address": f"{ip}/{prefix}"}
+                        {"eth": iface_of.get(net_id, f"eth{i + 1}"), "address": f"{ip}/{prefix}"}
                     )
                 static_routes = [
                     {"to": r.to, "via": r.via}
@@ -1254,7 +1300,7 @@ def emit_ops(
                 # each leg whose network names this router a `vrrp:` member.
                 # The key is emitted ONLY when there is one (LES-224: every
                 # shipped twin's plan_id stays as it was).
-                vrrp_groups = _vrrp_groups(ir, node)
+                vrrp_groups = _vrrp_groups(ir, node, iface_of)
                 if vrrp_groups:
                     cr_inputs["vrrp"] = vrrp_groups
                 cr_inputs.update(
@@ -1318,7 +1364,7 @@ def emit_ops(
             if node.routing is not None:
                 from axrange.planner.fabric import build_fabric_inputs
 
-                fabric_ctx = build_fabric_inputs(node, nodes, networks, ir.fabric)
+                fabric_ctx = build_fabric_inputs(node, nodes, networks, ir.fabric, iface_of=iface_of)
                 cr_op_id = _op_id(plan_id, "configure-router", host_scope)
                 plan.add_op(
                     _make_op(

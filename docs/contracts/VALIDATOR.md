@@ -440,7 +440,7 @@ Added 2026-11-12 (`docs/design/native-switches.md` §9, Authority: user). "Nativ
 | `NSW-030` | error | A network is SDN-hosted or switch-hosted, never both: no leg on a network a native switch carries attaches outside a native switch (an `isolated` partner is its own network) |
 | `NSW-040` | error | A host or router leg that gets an automatic access port has exactly one deepest native carrier; a tie is refused with both switch names and "add an explicit link" |
 | `NSW-050` | error | Every port a link, a span source or a port state names exists on its native switch; every `vlans[]` / `native` on a native-switch port is a network its link carries; a native switch links only to VMs and native switches |
-| `NSW-060` | error | A link with a VM end carries exactly one network the VM has a leg on (access, or trunk with only `native`): no in-guest VLAN tagging in v1 |
+| `NSW-060` | error | A link with a VM end carries exactly one network the VM has a leg on (access, or a trunk with one network), unless it is a trunk to a VyOS router on a platform declaring `vm-vlan-trunk` (Proxmox): in-guest 802.1Q, one NIC whose legs are vif subinterfaces (D13, 2026-11-30). Such a trunk's networks are each a leg of the router; a second link carrying one of them is NSW-050 |
 | `NSW-070` | warning | `stp: rstp` on a VM or logical switch has no effect (on a native switch it is OVS RSTP, phase 3, 2026-11-12) |
 | `NSW-080` | warning | An addressed leg on a native switch: the address is not deployed (a native switch has no SVI in v1) |
 | `NSW-090` | error | A loop of native switches over `up` links (parallel links count) runs `stp: rstp` on every switch in it; a `down` or `blocked` link breaks the loop (2026-11-12, with RSTP) |

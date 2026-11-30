@@ -951,14 +951,25 @@ exit 0
         nic_index = int(inp.get("nic_index", 0))
         bridge = inp.get("bridge_name")
         tag = inp.get("vlan_tag")
-        if not bridge or tag is None:
+        trunk_tags = [int(t) for t in (inp.get("trunk_tags") or [])]
+        if not bridge or (tag is None and not trunk_tags):
             raise AdapterError(
                 "attach-vm-to-switch-port: bridge_name / vlan_tag missing",
                 error_class="adapter-input",
             )
         host_id = op.scope.get("host") or ""
         mac = mac_for_nic(ctx.plan_id, host_id, nic_index)
-        nic_spec = f"virtio={mac},bridge={bridge},tag={int(tag)},firewall=0"
+        if trunk_tags:
+            # D13 (in-guest 802.1Q): a VLAN trunk to a VyOS router -- the NIC
+            # carries every tag (`trunks=`, ';'-separated in a PVE net string);
+            # a native, when the link names one, rides untagged (`tag=`, which
+            # qemu-server pairs with vlan_mode=native-untagged on OVS).
+            nic_spec = f"virtio={mac},bridge={bridge},trunks={';'.join(str(t) for t in trunk_tags)}"
+            if tag is not None:
+                nic_spec += f",tag={int(tag)}"
+            nic_spec += ",firewall=0"
+        else:
+            nic_spec = f"virtio={mac},bridge={bridge},tag={int(tag)},firewall=0"
         if inp.get("link_down"):
             nic_spec += ",link_down=1"
         self.client.request(
@@ -1364,12 +1375,14 @@ exit 0
         wan_ip = discover_guest_ip_by_mac(self.cfg, mac, bridge=wan_bridge)
 
         # 3. Build the flat `set` script and apply via vbash script-template.
+        from axrange.adapter_proxmox.fabric_render import render_lan_address
+
         sets: list[str] = []
         for lif in lan_ifaces:
             eth = lif.get("eth")
             addr = lif.get("address")
             if eth and addr:
-                sets.append(f"set interfaces ethernet {eth} address '{addr}'")
+                sets.append(render_lan_address(eth, addr))
         sets.append(f"set nat source rule 100 outbound-interface name '{wan_eth}'")
         sets.append("set nat source rule 100 translation address 'masquerade'")
         for ns in nameservers:

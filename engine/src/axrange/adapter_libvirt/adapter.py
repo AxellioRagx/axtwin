@@ -799,7 +799,9 @@ class LibvirtAdapter:
         sets: list[str] = []
         for lif in inp.get("lan_ifaces") or []:
             if lif.get("eth") and lif.get("address"):
-                sets.append(f"set interfaces ethernet {lif['eth']} address '{lif['address']}'")
+                from axrange.adapter_proxmox.fabric_render import render_lan_address
+
+                sets.append(render_lan_address(lif["eth"], lif["address"]))
         sets.append(f"set nat source rule 100 outbound-interface name '{wan_eth}'")
         sets.append("set nat source rule 100 translation address 'masquerade'")
         for ns in inp.get("nameservers") or []:

@@ -362,6 +362,18 @@ def _render_irb(fabric: dict[str, Any]) -> list[str]:
     return out
 
 
+def render_lan_address(eth: str, address: str) -> str:
+    """A LAN leg's address (`configure-router` `lan_ifaces[]`): `eth<k>` on the
+    ethernet itself; a VLAN trunk's leg (D13, in-guest 802.1Q) is named
+    `eth<k>.<vid>` -- VyOS's own name for the vif, which OSPF, IS-IS, BFD, VRRP
+    and a bridge member take as is -- and its address goes on the `vif`.
+    Shared by the Proxmox and libvirt VyOS paths."""
+    base, dot, vid = eth.partition(".")
+    if dot and vid.isdigit():
+        return f"set interfaces ethernet {base} vif {int(vid)} address '{address}'"
+    return f"set interfaces ethernet {eth} address '{address}'"
+
+
 def render_vrrp(groups: list[dict[str, Any]] | None) -> list[str]:
     """First-hop redundancy (design D5, 2026-11-21): one VyOS
     `high-availability vrrp group` per `configure-router` `vrrp` entry

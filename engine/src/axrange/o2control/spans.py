@@ -167,8 +167,12 @@ def resolve_sessions(
             raise SpanError(
                 f"interface {host}:{net} is on native switch {hit[0]!r} port {hit[1]!r}, "
                 "but the twin's inventory has no OVS port for it (is the twin fully deployed?)")
+        # D13 Q5: a leg on a VLAN trunk to a router shares its NIC with the trunk's
+        # other legs; its mirror is narrowed to that leg's VLAN (`select_vlan`).
+        far_kind = (port.far or {}).get("kind")
+        narrow: tuple[str, ...] = (net,) if port.mode == "trunk" and len(port.vlans) > 1 and far_kind in ("host", "router") else ()
         for sid, direction in sids.items():
-            _add(sessions, sw, sid, (), port.ovs_port, port.port, direction, (host, net),
+            _add(sessions, sw, sid, narrow, port.ovs_port, port.port, direction, (host, net),
                  vm_of.get(host))
 
     for i, b in span_bindings:

@@ -289,7 +289,8 @@ PLATFORMS: frozenset[str] = frozenset(_BUILDERS)
 
 #: What each platform declares it can deploy beyond the base op set
 #: (`docs/contracts/ADAPTER.md` §3; `docs/design/native-switches.md` §2.1):
-#: `native-switch` makes an imageless `kind: switch` an adapter-owned switch.
+#: `native-switch` makes an imageless `kind: switch` an adapter-owned switch;
+#: `vm-vlan-trunk` lets a native switch trunk several VLANs to a VyOS router (D13).
 #: libvirt declares none until it implements the switch ops (D10).
 def _libvirt_caps(cfg: Any) -> frozenset[str]:
     # Native switches need OVS on the host (D10): a Linux-bridge libvirt host
@@ -298,7 +299,8 @@ def _libvirt_caps(cfg: Any) -> frozenset[str]:
 
 
 _CAPABILITIES: dict[str, Callable[[Any], frozenset[str]]] = {
-    "proxmox": lambda cfg: frozenset({"native-switch"}),
+    # `vm-vlan-trunk` (D13, 2026-11-30): a VLAN trunk to a VyOS router, its legs vif subinterfaces.
+    "proxmox": lambda cfg: frozenset({"native-switch", "vm-vlan-trunk"}),
     "libvirt": _libvirt_caps,
 }
 assert set(_CAPABILITIES) == set(_BUILDERS)
