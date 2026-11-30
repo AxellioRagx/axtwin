@@ -510,6 +510,16 @@ Storage and API:
      `show interfaces` for `eth1.V`. Then the round-6 live run (step 2: one
      Connect drag, one link). The capture-flow gate is re-run: tapped traffic
      still reaches the sensor.
+  **Built and live-verified 2026-11-30** (engine `switchmodel.py` /
+  `pass1_emit.py` `_lan_nics` / `fabric_render.py` `render_lan_address`; canvas
+  `subtree.ts` `gatewayOnSwitch`). dev45, twin `trunk-scratch` (VyOS gw, native
+  access-sw, one trunk carrying office + voice): Proxmox wrote gw's
+  `net1: …,trunks=10;20`, OVS `tap…i1 trunks=[10, 20]`; VyOS `eth1.10`
+  10.73.10.1/24 and `eth1.20` 10.73.20.1/24 up; gw pinged both hosts, and
+  ws-office reached ws-voice routed (ttl 63); the segment tap on voice mirrored
+  gw's trunk port with `select_vlan: [20]` and the routed echoes left the tap's
+  gretap toward XPress-SW-A tagged VLAN 20 (TX +22). Destroyed, dev45 clean. The
+  native-untagged path (`tag=` with `trunks=`) is unit-tested, not exercised live.
 
 ## 9. Phases
 

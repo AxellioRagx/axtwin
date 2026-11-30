@@ -1587,3 +1587,14 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       (`subtree.ts` `vlanTrunkRouter`): another router keeps one link per segment, and a note says
       so; switch its image to VyOS (`vyos@2026.06`) and drag again for the one trunk. Live it had
       written `eth2..eth6 ↔ P1..P5`, one VLAN each.
+- [x] **Live (eyes), 2026-11-30**, headless on :8080 against a fresh Save as of `new-corp-v3`
+      (`corp-hq-r6`), no YAML: (1) Switch on `seg-10-80-16-0-20` named `telstar-switch` at the drop
+      (the popover showed `sw-seg-10-80-16-0-20`, took the typed name), renamed to `telstar-renamed`
+      and back: Check valid each time, nothing of the temporary name left. (2) Four address-less legs
+      on `telstar-switch`; `gw` set to `vyos@2026.06`; one Connect drag `gw` → `telstar-switch`: ONE
+      trunk `gw#eth1 ↔ telstar-switch#P1` carrying the five segments, native empty, Check valid.
+      (3) `hwlab2960s` on a new segment (card click, nothing selected), wired under `telstar-switch`
+      (`P11 ↔ P1`), set `down`: drawn dashed (`data-standby`), Check valid. (4) An empty
+      `Add a segment` removed, and a segment a `gw` → pane drag made (`gw`'s 15th leg) removed:
+      te.yaml parses equal before and after; the only byte change is `gw`'s `nets:` rewritten in
+      flow style by the add-and-remove round trip.
