@@ -419,12 +419,14 @@ describe("parkedDevices (R3-2)", () => {
     const m = readDoc({ id: "p", teFile: "te.yaml", files: { "te.yaml": L3_PAIR_TE } });
     expect(parkedDevices(m.te)).toEqual(["orphan"]);
     // By the link alone (the host has no leg on the pair's segment): attached while the link is
-    // up; a down link joins nothing, so the pair parks.
+    // up; behind a down link the pair is standby -- not parked, drawn dashed (round 6 item 5).
     const linkOnly = L3_PAIR_TE.replace("        - { segment: vlan953, ip: 10.180.34.2 }\n", "");
     expect(parkedDevices(readDoc({ id: "p", teFile: "te.yaml", files: { "te.yaml": linkOnly } }).te)).toEqual(["orphan"]);
     const down = linkOnly.replace("      b: { device: 9k01, port: eth1 }\n      mode: access\n      vlans: [vlan953]", "      b: { device: 9k01, port: eth1 }\n      mode: access\n      vlans: [vlan953]\n      state: down");
     expect(down).not.toBe(linkOnly);
-    expect(parkedDevices(readDoc({ id: "p", teFile: "te.yaml", files: { "te.yaml": down } }).te)).toEqual(["sw-l", "sw-r", "orphan"]);
+    expect(parkedDevices(readDoc({ id: "p", teFile: "te.yaml", files: { "te.yaml": down } }).te)).toEqual(["orphan"]);
+    const { standbyDevices } = await import("../src/features/edit-canvas/edit/subtree");
+    expect(standbyDevices(readDoc({ id: "p", teFile: "te.yaml", files: { "te.yaml": down } }).te)).toEqual(["sw-l", "sw-r"]);
   });
 
   it("validate: a link end naming a group member (web01) is a node; the group name itself is CV-041; past the count is CV-040", async () => {

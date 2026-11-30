@@ -10,6 +10,12 @@ import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
 import { REHOME_MIN_DRAG, freeSpotNear, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
 import { addMissingLegs, attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
+import { localFindings } from "../src/features/edit-canvas/edit/check";
+import { parkedDevices, standbyDevices } from "../src/features/edit-canvas/edit/subtree";
+import { healthHints } from "../src/features/edit-canvas/add/catalog";
+import { documentGraph } from "../src/features/edit-canvas/edit/document";
+import { placeTree } from "../src/features/edit-canvas/canvas/tree";
+import { buildGraph } from "../src/features/edit-canvas/model/graph";
 import { readTap } from "../src/features/edit-canvas/edit/tap";
 import { readTfc } from "../src/features/edit-canvas/edit/tfc";
 import { validateTe } from "../src/features/edit-canvas/edit/validate";
@@ -293,6 +299,66 @@ describe("item 4: a card click with nothing selected lands in free space near th
 
   it("a clear centre is used as it is", () => {
     expect(freeSpotNear([{ x: 500, y: 500, w: 10, h: 10 }], { x: 3.4, y: 7.6 }, 120, 60)).toEqual({ x: 3, y: 8 });
+  });
+});
+
+describe("item 5: a switch reached only through a down or blocked link is standby, not parked", () => {
+  const te = (state: string, extra = "") => `twin_config:
+  id: it
+  segments:
+    - { name: core, cidr: 10.80.16.0/24 }
+    - { name: hw-lan, cidr: 10.80.99.0/24 }
+  nodes:
+    - { name: hq-mx, kind: router, image: vyos@v1, net: core }
+    - { name: telstar-switch, kind: switch, role: l2-switch, stp: rstp, net: core }
+    - { name: hwlab2960s, kind: switch, role: l2-switch, stp: rstp, net: hw-lan }
+    - { name: lone, kind: switch, role: l2-switch }
+  links:
+    - a: { device: hq-mx, port: eth1 }
+      b: { device: telstar-switch, port: P1 }
+      mode: trunk
+      native: core
+      vlans: [core]
+    - a: { device: telstar-switch, port: P11 }
+      b: { device: hwlab2960s, port: P1 }
+      mode: trunk
+      vlans: [hw-lan]
+      state: ${state}
+${extra}`;
+  const model = (state: string, extra = "") => readDoc({ id: "it", teFile: "te.yaml", files: { "te.yaml": te(state, extra) } });
+
+  it("the link set to down: no CV-PARK for hwlab2960s (only the unlinked switch stays parked), a hint names it", () => {
+    const m = model("down");
+    expect(parkedDevices(m.te)).toEqual(["lone"]);
+    expect(standbyDevices(m.te)).toEqual(["hwlab2960s"]);
+    const park = localFindings(m, parkedDevices(m.te), null).filter((f) => f.rule_id === "CV-PARK");
+    expect(park.map((f) => f.message.split(" ")[0])).toEqual(["lone"]);
+    expect(healthHints(m.te, [])).toContain("1 switch behind a down or blocked link (deploys nothing)");
+  });
+
+  it("blocked counts the same; up is an ordinary attached switch", () => {
+    expect(standbyDevices(model("blocked").te)).toEqual(["hwlab2960s"]);
+    expect(standbyDevices(model("up").te)).toEqual([]);
+    expect(parkedDevices(model("up").te)).toEqual(["lone"]);
+  });
+
+  it("a switch with an up uplink and a second, STP-blocked one is simply attached", () => {
+    const m = model("up", `    - a: { device: hq-mx, port: eth2 }
+      b: { device: hwlab2960s, port: P2 }
+      mode: trunk
+      vlans: [hw-lan]
+      state: blocked
+`);
+    expect(standbyDevices(m.te)).toEqual([]);
+    expect(parkedDevices(m.te)).toEqual(["lone"]);
+  });
+
+  it("the standby switch is drawn dashed (its node says standby), not with the parked badge", () => {
+    const m = model("down");
+    const g = documentGraph(m, "it");
+    const placed = placeTree(buildGraph(g.exportData, g.cast), {}, { extraLegs: g.extraLegs, uplinks: g.uplinks, tree: g.tree, parked: parkedDevices(m.te), standby: standbyDevices(m.te) });
+    const hw = placed.nodes.find((n) => n.data.kind === "device" && n.data.name === "hwlab2960s")!;
+    expect(hw.data).toMatchObject({ standby: true, parked: false });
   });
 });
 

@@ -577,3 +577,6 @@ g.cv-conduit.open .react-flow__edge-text { fill: var(--warn, #b7791f); }
 /* The deployed twin's traffic lines, live (trafficgen, canvas task item 6). */
 .cv-traffic-pop { position: absolute; right: 16px; top: 64px; z-index: 30; max-width: min(720px, calc(100vw - 32px)); max-height: 70vh; overflow: auto; }
 .cv-traffic-close { position: absolute; right: 6px; top: 6px; }
+
+/* Round 6 item 5: a switch reached only through a down or blocked link -- dashed, deploys nothing. */
+.cv-device.cv-standby .cv-icon-box { border-style: dashed; opacity: 0.6; }

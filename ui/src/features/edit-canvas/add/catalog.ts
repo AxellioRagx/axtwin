@@ -9,7 +9,7 @@
 import type { ImageProfile, Persona, Template } from "../../../api/types";
 import { inInternetPool, inTransitPool } from "../edit/allocate";
 import { danglingLinks } from "../edit/document";
-import { carriedBy, parkedDevices } from "../edit/subtree";
+import { carriedBy, parkedDevices, standbyDevices } from "../edit/subtree";
 import { legGaps, type TeModel } from "../edit/te";
 import { L3_SWITCH_ROLE } from "../model/roles";
 
@@ -354,6 +354,9 @@ export function healthHints(te: TeModel, personas: readonly Persona[]): string[]
   // CV-049: a router's link carries a segment the router has no leg on (the hint's fix adds the legs).
   const gaps = legGaps(te).filter((g) => g.kind === "router").length;
   if (gaps) out.push(`${gaps} router leg${gaps === 1 ? "" : "s"} missing under a link`);
+  // Round 6 item 5: a switch behind a down or blocked link deploys nothing (a hint, never a Check).
+  const standby = standbyDevices(te).length;
+  if (standby) out.push(`${standby} switch${standby === 1 ? "" : "es"} behind a down or blocked link (deploys nothing)`);
   return out;
 }
 

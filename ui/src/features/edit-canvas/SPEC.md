@@ -1515,3 +1515,12 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       Only a selection or a drag-drop sets a target. Live, the click took whatever was under the
       centre ("Switch on `c3850-lan`", refused; then the switch just added). Six Switch clicks make
       six switches on six new segments, side by side (`canvas.addpanel.test.tsx`, `canvas.round6.test.tsx`).
+- [x] 5 — **A switch reached only through a `down` or `blocked` link is standby, not parked.** No
+      CV-PARK and no parked hold on the page. It is drawn dashed (`cv-standby`, a title saying
+      nothing deploys for it) and the design-health line counts it ("N switches behind a down or
+      blocked link (deploys nothing)"), a hint, never a Check (`edit/subtree.ts` `standbyDevices`;
+      `parkedDevices` now parks only what no link of any state reaches). The engine already
+      passed it: `corp-hq-combined` with `telstar-switch#P11 ↔ hwlab2960s#P1` set to `down`
+      validates 0 errors through `POST /api/validate`; CV-PARK alone had failed Check. A switch
+      with an up uplink and a second, blocked one is simply attached. No validator contract change
+      (CV-PARK is canvas-side; NET-140 asks only whether any link names the switch).

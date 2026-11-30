@@ -576,13 +576,33 @@ export function attachDevices(doc: WorkingDoc, model: DocModel, from: string, to
  * no working-copy sync, every exit blocked with the reason.
  */
 export function parkedDevices(te: TeModel): string[] {
+  const reached = reachedNodes(te, false);
+  if (!reached) return [];
+  // A switch reached only through a down or blocked link is standby, not parked (round 6 item 5).
+  const standby = reachedNodes(te, true)!;
+  return te.nodes.filter((n) => n.kind === "switch" && !reached.has(n.name) && !standby.has(n.name)).map((n) => n.name);
+}
+
+/** The switches reached only through a `down` or `blocked` link (round 6 item 5): IT's access switch
+ *  that is down, a second uplink STP-blocked. Not parked -- no CV-PARK, no hold on the page -- but
+ *  drawn dashed, and nothing deploys for them (a down or blocked link deploys nothing, §2.5); the
+ *  design-health line names them. */
+export function standbyDevices(te: TeModel): string[] {
+  const reached = reachedNodes(te, false);
+  if (!reached) return [];
+  const all = reachedNodes(te, true)!;
+  return te.nodes.filter((n) => n.kind === "switch" && !reached.has(n.name) && all.has(n.name)).map((n) => n.name);
+}
+
+/** The node names a router reaches (`parkedDevices`' walk); `anyState` lets down and blocked links
+ *  join too. Null for a twin with no router (nothing to reach from). */
+function reachedNodes(te: TeModel, anyState: boolean): Set<string> | null {
   const routers = te.nodes.filter((n) => n.kind === "router");
-  if (!routers.length) return [];
-  const switches = te.nodes.filter((n) => n.kind === "switch");
+  if (!routers.length) return null;
   const reached = new Set(routers.map((r) => r.name));
   const routed = new Set(routers.flatMap((r) => r.nets.map((l) => l.segment)));
   // A down or blocked link deploys nothing (topology-layers §2.5): it carries no segment and joins nothing here either.
-  const up = te.links.filter((l) => l.state === "up").map((l) => ({ a: nodeOfEnd(te, l.a.device)?.node.name ?? l.a.device, b: nodeOfEnd(te, l.b.device)?.node.name ?? l.b.device, segs: [...(l.native ? [l.native] : []), ...l.vlans] }));
+  const up = te.links.filter((l) => anyState || l.state === "up").map((l) => ({ a: nodeOfEnd(te, l.a.device)?.node.name ?? l.a.device, b: nodeOfEnd(te, l.b.device)?.node.name ?? l.b.device, segs: [...(l.native ? [l.native] : []), ...l.vlans] }));
   const segsOf = (n: TeNode): string[] => [...n.nets.map((l) => l.segment), ...(n.kind === "switch" ? up.filter((l) => l.a === n.name || l.b === n.name).flatMap((l) => l.segs) : [])];
   const candidates = te.nodes.filter((n) => n.kind !== "router");
   for (let changed = true; changed; ) {
@@ -596,5 +616,5 @@ export function parkedDevices(te: TeModel): string[] {
       changed = true;
     }
   }
-  return switches.filter((s) => !reached.has(s.name)).map((s) => s.name);
+  return reached;
 }

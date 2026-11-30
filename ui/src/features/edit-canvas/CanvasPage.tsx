@@ -102,7 +102,7 @@ import { SaveTemplateDialog } from "./add/SaveTemplateDialog";
 import { refOfItem } from "./add/AddPanel";
 import { SaveAsDialog } from "./SaveAsDialog";
 import { moveMember } from "./edit/members";
-import { attachDevices, copyPositions, duplicateSubtree, parkedDevices, type DuplicateResult } from "./edit/subtree";
+import { attachDevices, copyPositions, duplicateSubtree, parkedDevices, standbyDevices, type DuplicateResult } from "./edit/subtree";
 import { Checks, SidePanel, checksBadge, knownSensors, pruneSelection, type FabricResult, type ProvenanceAction, type ProvenanceSubject, type Selection } from "./SidePanel";
 
 interface Loaded {
@@ -603,6 +603,9 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
   // "not attached" badge and reported by Check (`edit/check.ts`); it no longer holds any edit.
   const parked = useMemo(() => (editor.model ? parkedDevices(editor.model.te) : []), [editor.model]);
   const parkedKey = parked.join(",");
+  // Round 6 item 5: switches reached only through a down or blocked link, drawn dashed (not parked).
+  const standby = useMemo(() => (editor.model ? standbyDevices(editor.model.te) : []), [editor.model]);
+  const standbyKey = standby.join(",");
   // An untitled design with no segment is not yet a document the engine accepts: a Check finding.
   const emptyReason = untitled && editor.model && editor.model.te.segments.length === 0 ? NO_SEGMENT_REASON : null;
 
@@ -836,7 +839,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
     const taps = design && model?.tap ? model.tap.bindings.map((b) => ({ index: b.index, scope: b.scope, targets: b.targets, segment: b.segment, sensors: b.sensors, source: b.source })) : [];
     const free = design && layoutMode === "free";
     const known = design ? { ...settled.current, ...pins } : pins;
-    const placed = placeTree(built.graph, known, { expanded, extraLegs: built.extraLegs, uplinks: built.uplinks, tree: built.tree, fan: free ? FREE_FAN : fan, taps, defaultSource, parked: design ? parked : undefined });
+    const placed = placeTree(built.graph, known, { expanded, extraLegs: built.extraLegs, uplinks: built.uplinks, tree: built.tree, fan: free ? FREE_FAN : fan, taps, defaultSource, parked: design ? parked : undefined, standby: design ? standby : undefined });
     // Linked routers with no position yet are spread (a zig-zag row), not left in dagre's column.
     const p = free ? freeLayout(placed, new Set(Object.keys(known))) : placed;
     if (design && !p.overBudget) {
@@ -857,7 +860,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
       }
     }
     return p;
-  }, [built, pins, expanded, fan, model?.tap, defaultSource, parkedKey, layoutMode]);
+  }, [built, pins, expanded, fan, model?.tap, defaultSource, parkedKey, standbyKey, layoutMode]);
 
   const onToggleSite = useCallback((siteKey: string) => setExpanded((xs) => (xs.includes(siteKey) ? withoutFold(xs, siteKey) : [...xs, siteKey])), []);
   const onViewport = useCallback(
