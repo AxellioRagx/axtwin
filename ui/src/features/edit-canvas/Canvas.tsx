@@ -336,6 +336,39 @@ export function selectionSavable(sel: Selection): boolean {
   return (sel.kind === "node" && sel.names.length > 0) || (sel.kind === "segment" && sel.names.length > 0) || sel.kind === "subtree";
 }
 
+type Box = { x: number; y: number; w: number; h: number };
+
+/** Where a card clicked with nothing selected lands (round 6 item 4): the centre of a `w` x `h` box
+ *  at `at` when that box is clear of every box in `boxes` (with `gap` around it), else the nearest
+ *  clear spot on rings of grid steps around it. Never a hit-test: a click with no selection always
+ *  places on the pane. */
+export function freeSpotNear(boxes: readonly Box[], at: { x: number; y: number }, w: number, h: number, gap = 24): { x: number; y: number } {
+  const clear = (c: { x: number; y: number }) => boxes.every((b) => c.x + w / 2 + gap <= b.x || c.x - w / 2 - gap >= b.x + b.w || c.y + h / 2 + gap <= b.y || c.y - h / 2 - gap >= b.y + b.h);
+  if (clear(at)) return { x: Math.round(at.x), y: Math.round(at.y) };
+  const sx = w + gap;
+  const sy = h + gap;
+  for (let r = 1; r <= 40; r++) {
+    const ring: Array<{ x: number; y: number }> = [];
+    for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) if (Math.max(Math.abs(i), Math.abs(j)) === r) ring.push({ x: at.x + i * sx, y: at.y + j * sy });
+    ring.sort((a, b) => Math.hypot(a.x - at.x, a.y - at.y) - Math.hypot(b.x - at.x, b.y - at.y));
+    const hit = ring.find(clear);
+    if (hit) return { x: Math.round(hit.x), y: Math.round(hit.y) };
+  }
+  return { x: Math.round(at.x), y: Math.round(at.y) };
+}
+
+/** The boxes a free spot must clear: every leaf node on the canvas (a site fold that holds others is not one), in flow coordinates. */
+function leafBoxes(nodes: readonly CanvasNode[]): Box[] {
+  const parents = new Set(nodes.map((n) => n.parentId).filter(Boolean));
+  return nodes.flatMap((n) => {
+    if (parents.has(n.id) || n.hidden) return [];
+    const at = absolutePosition(nodes as CanvasNode[], n.id) ?? n.position;
+    const w = n.measured?.width ?? n.width ?? 0;
+    const h = n.measured?.height ?? n.height ?? 0;
+    return w && h ? [{ x: at.x, y: at.y, w, h }] : [];
+  });
+}
+
 /** How far (screen px) a router's drop line must be dragged before its release re-homes the leg. */
 export const REHOME_MIN_DRAG = 8;
 
@@ -1257,7 +1290,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     },
     [edit, editing, rf],
   );
-  /** A card's click (§3): onto the selected segment, else at the centre of the view. */
+  /** A card's click (§3): onto the selected segment or device, else on the pane near the centre of the view (never a hit-test). */
   const addHere = useCallback(
     (item: PaletteItem) => {
       if (!edit || !editing) return;
@@ -1279,9 +1312,12 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
         else edit.onPlace(item, null, item.count ?? 1, centre, on, screen);
         return;
       }
-      dropItem(item, centre, screen);
+      // Nothing selected (round 6 item 4): never a hit-test of whatever is under the view's centre (a
+      // segment there had made it "Switch on c3850-lan", refused; a router, a leg under it). The pane,
+      // at a clear spot near the centre, so six clicks make six switches side by side.
+      edit.onPlace(item, null, item.count ?? 1, freeSpotNear(leafBoxes(rf.getNodes() as CanvasNode[]), centre, DEVICE_W, DEVICE_H), undefined, screen);
     },
-    [edit, editing, rf, dropItem],
+    [edit, editing, rf],
   );
   const addContext = useMemo(() => ({ addHere }), [addHere]);
   // The double-click quick-add (§3): the Add panel's search, at the pointer on the empty canvas.

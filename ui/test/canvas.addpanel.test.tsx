@@ -200,6 +200,24 @@ describe("the Add panel (phase 1, §10)", () => {
     expect(screen.queryByTestId("drop-popover")).toBeNull();
   });
 
+  it("round 6 item 4: six Switch clicks with nothing selected make six switches, each on a new segment, none on an existing one", async () => {
+    const { api, state } = bare();
+    renderAt(api, "/twins/bare/canvas");
+    await screen.findAllByTestId("canvas-router");
+    for (let i = 0; i < 6; i++) {
+      fireEvent.keyDown(window.document, { key: "Escape" });
+      fireEvent.click(card("switch"));
+      expect(screen.getByTestId("drop-popover").textContent).toContain("on a new segment");
+      chooseAndAdd();
+    }
+    const te = readTe((await files(state)())["te.yaml"]!);
+    const sws = te.nodes.filter((n) => n.kind === "switch");
+    expect(sws).toHaveLength(6);
+    expect(sws.every((n) => n.nets.length === 1 && n.nets[0]!.segment !== "lan")).toBe(true);
+    expect(new Set(sws.map((n) => n.nets[0]!.segment)).size).toBe(6);
+    expect(te.links).toEqual([]);
+  });
+
   it("a card dragged onto the empty pane opens the popover there; a host gets a segment of its own", async () => {
     const { api } = bare();
     renderAt(api, "/twins/bare/canvas");

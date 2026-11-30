@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DropPopover } from "../src/features/edit-canvas/add/DropPopover";
 
 import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
-import { REHOME_MIN_DRAG, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
+import { REHOME_MIN_DRAG, freeSpotNear, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
 import { addMissingLegs, attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
 import { readTap } from "../src/features/edit-canvas/edit/tap";
@@ -271,6 +271,28 @@ describe("item 3: a Switch dropped on a segment takes the typed name", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
     expect(onCommit.mock.calls[0]![0].spec).toMatchObject({ prefix: "telstar-switch", target: { segment: "users" } });
     unmount();
+  });
+});
+
+describe("item 4: a card click with nothing selected lands in free space near the view centre", () => {
+  it("six clicks at the same centre give six spots, none overlapping each other or what is there", () => {
+    const W = 120, H = 60;
+    const boxes = [{ x: -60, y: -30, w: 120, h: 60 }, { x: 100, y: -200, w: 400, h: 80 }];
+    const spots: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const c = freeSpotNear(boxes, { x: 0, y: 0 }, W, H);
+      spots.push(c);
+      boxes.push({ x: c.x - W / 2, y: c.y - H / 2, w: W, h: H });
+    }
+    const overlap = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) expect(overlap(boxes[i]!, boxes[j]!)).toBe(false);
+    expect(new Set(spots.map((p) => `${p.x},${p.y}`)).size).toBe(6);
+    // Near the centre: within three rings.
+    for (const p of spots) expect(Math.hypot(p.x, p.y)).toBeLessThan(3 * (W + 24) * 1.5);
+  });
+
+  it("a clear centre is used as it is", () => {
+    expect(freeSpotNear([{ x: 500, y: 500, w: 10, h: 10 }], { x: 3.4, y: 7.6 }, 120, 60)).toEqual({ x: 3, y: 8 });
   });
 });
 
