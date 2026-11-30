@@ -223,3 +223,18 @@ def test_the_inventory_lists_both_trunked_legs_on_the_one_nic(tmp_path):
     assert legs == [("users", 1, "telstar", "P1"), ("voice", 1, "telstar", "P1")]
     p1 = next(p for p in inv.switches[0].ports if p.port == "P1")
     assert p1.mode == "trunk" and p1.vlans == ["users", "voice"] and p1.ovs_port
+
+
+def test_access_facts_list_every_trunked_leg_address(tmp_path):
+    """Live on dev45 (2026-11-30) the access record listed gw's office address only."""
+    from axrange.planner.access import te_info_from_ops
+
+    plan = _plan(_cfg())
+    rows = []
+    for op in plan.ops.values():
+        if op.op_name in ("attach-vm-to-switch-port", "attach-vm-to-vnet") and op.scope.get("host") == "hq-mx":
+            rows.append(type("R", (), {"op_name": op.op_name, "scope_json": __import__("json").dumps(op.scope),
+                                       "inputs_resolved_json": __import__("json").dumps(op.inputs_resolved),
+                                       "outputs_json": "{}", "status": "completed"})())
+    info = te_info_from_ops(rows, scenario_id="unit-trunk", plan_id=plan.plan_id)
+    assert set(next(h for h in info.hosts if h.host_id == "hq-mx").ips) == {"users", "voice"}
