@@ -1505,3 +1505,7 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       **CV-049** (error, D12 decided (a)): an `up` link carrying a segment its router or host end has no
       leg on (the engine's NSW-050 checks it on native switches only); the health line counts the
       router gaps and **Add the missing legs** fixes them in one edit.
+- [x] 3 — **A Switch dropped on a segment takes the typed name.** The popover's Name prefix shows
+      `sw-<segment>` as its default ("Switch on `<segment>`"); whatever is typed is the name, the
+      trunk and access links naming it (`switches.ts` `insertSwitch(..., base)`, `-2` when taken).
+      It had always written `sw-<segment>`. `canvas.round6.test.tsx`.

@@ -2,7 +2,9 @@
  * Canvas round 6 (2026-11-30): the bugs found rebuilding the corp twin by hand. One block per item;
  * each reproduces the live failure first, then holds the fix.
  */
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { DropPopover } from "../src/features/edit-canvas/add/DropPopover";
 
 import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
 import { REHOME_MIN_DRAG, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
@@ -244,6 +246,31 @@ describe("D12 / CV-049: a link carrying a segment its router end has no leg on",
     const fixed = step(gap, (x) => addMissingLegs(x, readDoc(x)));
     expect(readDoc(fixed).te.nodes.find((n) => n.name === "n9k-tor")!.nets).toEqual([{ segment: "seg-34", ip: null }, { segment: "c3850-lan", ip: null }]);
     expect(errors(fixed)).toEqual([]);
+  });
+});
+
+describe("item 3: a Switch dropped on a segment takes the typed name", () => {
+  it("prefix core-sw: the node is core-sw and its trunk and host links name it", () => {
+    const d = doc();
+    const r = applyDeviceDrop(d, readDoc(d), { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "core-sw", target: { segment: "users" }, image: null, switchType: "managed" });
+    expect(r.names).toEqual(["core-sw"]);
+    const te = readDoc({ ...d, files: r.files }).te;
+    expect(te.nodes.find((n) => n.name === "core-sw")?.kind).toBe("switch");
+    expect(r.files["te.yaml"]).toMatch(/name: core-sw\n(\s+\w+: .*\n)*?\s+stp: rstp/);
+    expect(te.links.filter((l) => [l.a.device, l.b.device].includes("core-sw"))).toHaveLength(4);
+    expect(te.nodes.some((n) => n.name === "sw-users")).toBe(false);
+  });
+
+  it("the popover's Name prefix shows sw-<segment> and commits what is typed", () => {
+    const onCommit = vi.fn();
+    const props = { item: { kind: "device" as const, id: "switch", label: "Switch", card: "switch" as const }, target: { segment: "users" }, te: readDoc(doc()).te, personas: [], profiles: [], sensors: [], at: { x: 0, y: 0 }, onCommit, onCancel: () => {} };
+    const { unmount } = render(<DropPopover {...props} />);
+    const field = screen.getByLabelText("Name prefix") as HTMLInputElement;
+    expect(field.value).toBe("sw-users");
+    fireEvent.change(field, { target: { value: "telstar-switch" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    expect(onCommit.mock.calls[0]![0].spec).toMatchObject({ prefix: "telstar-switch", target: { segment: "users" } });
+    unmount();
   });
 });
 

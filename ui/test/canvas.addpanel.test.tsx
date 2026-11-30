@@ -321,8 +321,8 @@ describe("the Add panel's pure pieces", () => {
     expect(sw.segments.map((s) => `${s.name}:${s.cidr}`)).toEqual(["lan:10.9.0.0/24", "sw-lan:10.9.1.0/24"]);
     expect(sw.nodes.find((n) => n.name === "sw")).toMatchObject({ kind: "switch", image: "", nets: [{ segment: "sw-lan", ip: null }] });
     expect(applyDeviceDrop(doc, m, { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "sw", target: { pane: true }, image: null, switchType: "managed" }).files["te.yaml"]).toContain("stp: rstp");
-    // A plain switch on a segment: the segment's implied switch made real.
-    const ins = readTe(applyDeviceDrop(doc, m, { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "sw", target: { segment: "lan" }, image: null, switchType: "plain" }).files["te.yaml"]!);
+    // A plain switch on a segment: the segment's implied switch made real, under the popover's default name (round 6 item 3).
+    const ins = readTe(applyDeviceDrop(doc, m, { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "sw-lan", target: { segment: "lan" }, image: null, switchType: "plain" }).files["te.yaml"]!);
     expect(ins.links.map((l) => `${l.a.device}>${l.b.device}:${l.mode}`)).toEqual(["gw>sw-lan:trunk"]);
     // An edge firewall: the internet segment and its sink made, the firewall uplinked to it.
     const fw = readTe(applyDeviceDrop(doc, m, { card: "router", os: null, role: null, persona: null, count: 1, prefix: "edge", target: { pane: true }, image: "debian-12-cloud@v1", routerType: "firewall", placement: "edge" }).files["te.yaml"]!);

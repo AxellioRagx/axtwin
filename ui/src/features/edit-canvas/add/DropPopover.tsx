@@ -51,11 +51,13 @@ function targetText(card: CardId | null, target: DropTarget): string {
   return routerLike ? "on its own, no leg yet" : "on a new segment";
 }
 
-function roleDefaultPrefix(card: CardId, role: string | null, routerType: string, placement: string, tier: string | null = null): string {
+function roleDefaultPrefix(card: CardId, role: string | null, routerType: string, placement: string, tier: string | null = null, target: DropTarget | null = null): string {
   if (card === "router") return placement === "edge" ? "edge" : routerType === "firewall" ? "fw" : "router";
   // The tier hint only seeds the prefix (A3): nothing else is written.
   if (card === "l3switch") return tier === "core" ? "core" : tier === "aggregation" ? "agg" : "l3sw";
-  if (card === "switch") return "sw";
+  // A switch on a segment is named for it by default (`sw-<segment>`, as Insert switch names it);
+  // the field holds that default and whatever is typed there is the name (round 6 item 3).
+  if (card === "switch") return target && "segment" in target ? `sw-${target.segment}` : "sw";
   return role ?? DEVICE_CARDS.find((c) => c.id === card)!.prefix;
 }
 
@@ -122,7 +124,7 @@ export function DropPopover({ item, target, te, personas, profiles, sensors, at,
   const profile = card ? profileFor(card, os) : null;
   const resolved = imageFor(profiles, profile);
   const image = imageOverride.trim() || resolved;
-  const effPrefix = (prefix ?? (card ? roleDefaultPrefix(card, role, routerType, placement, tier) : "")).trim() || (def?.prefix ?? "node");
+  const effPrefix = (prefix ?? (card ? roleDefaultPrefix(card, role, routerType, placement, tier, landing) : "")).trim() || (def?.prefix ?? "node");
   // What the role and every peer already chosen still need (a workstation added for a file server
   // needs a domain controller in turn); a role this drop or its peers hold is met.
   const held = [...(role ? [role] : []), ...peers.map((p) => p.role)];
