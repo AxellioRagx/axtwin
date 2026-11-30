@@ -580,3 +580,6 @@ g.cv-conduit.open .react-flow__edge-text { fill: var(--warn, #b7791f); }
 
 /* Round 6 item 5: a switch reached only through a down or blocked link -- dashed, deploys nothing. */
 .cv-device.cv-standby .cv-icon-box { border-style: dashed; opacity: 0.6; }
+
+/* Round 6 item 8: a Check row whose object is gone from the files on screen. */
+.cv-findings .cv-finding-gone { opacity: 0.45; }

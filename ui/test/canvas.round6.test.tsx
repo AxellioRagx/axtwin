@@ -10,7 +10,8 @@ import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
 import { REHOME_MIN_DRAG, freeSpotNear, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
 import { addMissingLegs, attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
-import { localFindings } from "../src/features/edit-canvas/edit/check";
+import { localFindings, resolveFinding, type CheckRecord } from "../src/features/edit-canvas/edit/check";
+import { Checks } from "../src/features/edit-canvas/SidePanel";
 import { parkedDevices, standbyDevices } from "../src/features/edit-canvas/edit/subtree";
 import { healthHints } from "../src/features/edit-canvas/add/catalog";
 import { documentGraph } from "../src/features/edit-canvas/edit/document";
@@ -388,6 +389,53 @@ describe("item 7: a switch attaches to a small transit, address-less", () => {
   it("a host is still numbered from .10 (unchanged), so a /29 has no room for it", () => {
     const d = { ...d0, files: { "te.yaml": te + "    - { name: h, image: debian@v1, net: lan }\n" } };
     expect(() => attach(d, readDoc(d), "h", "transit-1")).toThrow(/room for 0 more hosts from \.10/);
+  });
+});
+
+describe("item 8: Check rows resolve by identity, not by the index they were found at", () => {
+  const links = ["P1", "P2", "P3", "P4", "P5"].map((p, i) => `    - a: { device: tor, port: ${p} }
+      b: { device: h${i + 1}, port: eth0 }
+      mode: access
+      vlans: [lan]
+`).join("");
+  const te = `twin_config:
+  id: rows
+  segments:
+    - { name: lan, cidr: 10.1.1.0/24 }
+  nodes:
+    - { name: gw, kind: router, image: vyos@v1, net: lan }
+    - { name: tor, kind: switch, role: l2-switch, net: lan }
+${[1, 2, 3, 4, 5].map((i) => `    - { name: h${i}, image: debian@v1, net: lan }`).join("\n")}
+  links:
+${links}`;
+  const before: WorkingDoc = { id: "rows", teFile: "te.yaml", files: { "te.yaml": te } };
+  const findings = [0, 1, 2, 3, 4].map((i) => ({ rule_id: "X-1", severity: "warning" as const, message: `link ${i}`, location: `twin_config.links[${i}]` }));
+  // Row 1's object goes: link 0 (tor#P1 <> h1#eth0) is removed; every later link moves up one index.
+  const after = step(before, (x) => ({ ...x.files, "te.yaml": x.files["te.yaml"]!.replace(links.split("    - a:")[1]!.replace(/^/, "    - a:"), "") }));
+
+  it("row 3 still selects tor#P3 <> h3 (now index 1), and row 1 is gone", () => {
+    const judged = readDoc(before);
+    const now = readDoc(after);
+    expect(now.te.links).toHaveLength(4);
+    const r3 = resolveFinding(findings[2]!, now, judged);
+    expect(r3).toEqual({ target: { kind: "link", index: 1 }, gone: false });
+    expect(now.te.links[1]).toMatchObject({ a: { device: "tor", port: "P3" }, b: { device: "h3" } });
+    expect(resolveFinding(findings[0]!, now, judged)).toEqual({ target: null, gone: true });
+    // Unchanged files: the index is the identity.
+    expect(resolveFinding(findings[2]!, judged, null).target).toEqual({ kind: "link", index: 2 });
+  });
+
+  it("the Checks tab greys the gone row and gives it no button; the others still click", () => {
+    const check: CheckRecord = { files: before.files, result: { disposition: "PASS-WITH-WARNINGS", exit_code: 0, passes_run: [], errors: 0, warnings: 5, findings }, error: null };
+    const onFinding = vi.fn();
+    const { unmount } = render(<Checks model={readDoc(after)} judged={readDoc(before)} check={check} files={after.files} checking={false} onCheck={() => {}} onFinding={onFinding} changes={null} />);
+    const rows = screen.getAllByTestId("finding");
+    expect(rows[0]!.dataset["gone"]).toBe("true");
+    expect(rows[0]!.querySelector("button")).toBeNull();
+    expect(rows[2]!.dataset["target"]).toBe("link:1");
+    fireEvent.click(rows[2]!.querySelector("button")!);
+    expect(onFinding).toHaveBeenCalledWith(findings[2]);
+    unmount();
   });
 });
 

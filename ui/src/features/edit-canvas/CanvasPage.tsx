@@ -50,7 +50,7 @@ import type { CastRoster, DeployConfig, DeploySummary, DraftCheck, DraftDetail, 
 import { DestroyDialog, destroyWord, standingTiers, useDestroy } from "../../areas/shell/destroy";
 import { DeployFlow } from "../../areas/shell/DeployFlow";
 import { NO_SEGMENT_REASON, UNTITLED_ID, blankDesignFiles } from "../../areas/canvas/newDesign";
-import { conduitOf, checkBadge, checkPasses, checkStatus, findingPins, findingTarget, localFindings, mergeFindings, refusalAsCheck, targetKey, type CheckRecord } from "./edit/check";
+import { conduitOf, checkBadge, checkedModel, checkPasses, checkStatus, findingPins, resolveFinding, localFindings, mergeFindings, refusalAsCheck, targetKey, type CheckRecord } from "./edit/check";
 import { OpenDesignDialog } from "../../areas/canvas/OpenDesignDialog";
 import { useLeaveGuard, type LeaveVia } from "../../areas/shell/leaveGuard";
 import { remapFiles } from "../../model/preflight";
@@ -1538,12 +1538,14 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
 
   // The last Check's findings pinned on the elements they name, while they describe the model on
   // screen (a check of other files still pins: the badge says "changed since check").
-  const pins_ = useMemo(() => (model && check?.result ? findingPins(check.result.findings, model) : new Map()), [model, check]);
+  // Round 6 item 8: a Check of other files resolves its rows on the model it judged, then by identity.
+  const judged = useMemo(() => (check && editor.doc && editor.files && !sameFiles(check.files, editor.files) ? checkedModel(check, editor.doc.teFile) : null), [check, editor.doc, editor.files]);
+  const pins_ = useMemo(() => (model && check?.result ? findingPins(check.result.findings, model, judged) : new Map()), [model, check, judged]);
   // A finding clicked in the Checks tab: select the element it names and zoom to it.
   const onFinding = useCallback(
     (f: ValidationFinding) => {
       if (!model) return;
-      const t = findingTarget(f, model);
+      const t = resolveFinding(f, model, judged).target;
       if (!t) return;
       if (t.kind === "conduit") {
         const c = conduitOf(model, t);
@@ -1551,7 +1553,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
       } else setSelection(t.kind === "node" ? { kind: "node", names: [t.name] } : t.kind === "segment" ? { kind: "segment", names: [t.name] } : t.kind === "link" ? { kind: "link", index: t.index } : { kind: "tap", index: t.index });
       setFocus((cur) => ({ key: targetKey(t), n: (cur?.n ?? 0) + 1 }));
     },
-    [model],
+    [model, judged],
   );
 
   const editProps = useMemo<CanvasEditProps | undefined>(() => {
@@ -2287,6 +2289,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
                         checking={checking}
                         onCheck={() => void runCheck()}
                         onFinding={onFinding}
+                        judged={judged}
                         changes={deployed ? (config?.changes ?? []) : null}
                         onDiscard={deployed && baselineFiles && !locked ? onDiscardChange : undefined}
                         provenance={{ filter: provFilter, onFilter: setProvFilter, fallback: defaultSource }}

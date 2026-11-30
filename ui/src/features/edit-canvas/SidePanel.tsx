@@ -14,7 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { PendingChange, Persona, ValidationFinding } from "../../api/types";
 import { errorText } from "../../areas/shell/parts";
 import type { Annotation } from "./edit/annotations";
-import { checkBadge, checkStatus, findingTarget, targetKey, type CheckRecord } from "./edit/check";
+import { checkBadge, checkStatus, resolveFinding, targetKey, type CheckRecord } from "./edit/check";
 import {
   conduitImplemented,
   removeConduit,
@@ -265,10 +265,10 @@ function UncarriedNote(p: { names: string[]; onSelect?: SidePanelProps["onSelect
  *  on a deployed twin the pending changes. `onDiscard(path)` puts one file back to the
  *  baseline's text (a pending change is one file's delta), when the page has the baseline and
  *  the canvas is not locked. */
-export function Checks(p: Pick<SidePanelProps, "model" | "changes"> & { check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined; onDiscard?: ((path: string) => void) | undefined; provenance?: { filter: string | null; onFilter(source: string | null): void; fallback?: "discovered" | "authored" } | undefined; taps?: TapSensorProps | undefined }) {
+export function Checks(p: Pick<SidePanelProps, "model" | "changes"> & { judged?: DocModel | null | undefined; check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined; onDiscard?: ((path: string) => void) | undefined; provenance?: { filter: string | null; onFilter(source: string | null): void; fallback?: "discovered" | "authored" } | undefined; taps?: TapSensorProps | undefined }) {
   return (
     <div className="cv-side cv-checks" data-testid="checks">
-      <Validation model={p.model} check={p.check} files={p.files} checking={p.checking} onCheck={p.onCheck} onFinding={p.onFinding} />
+      <Validation model={p.model} judged={p.judged ?? null} check={p.check} files={p.files} checking={p.checking} onCheck={p.onCheck} onFinding={p.onFinding} />
       {p.taps ? <TapsNeedSensor model={p.model} {...p.taps} /> : null}
       {p.changes ? <Changes changes={p.changes} onDiscard={p.onDiscard} /> : null}
       {p.provenance ? <ProvenanceSummary model={p.model} filter={p.provenance.filter} onFilter={p.provenance.onFilter} fallback={p.provenance.fallback ?? "authored"} /> : null}
@@ -402,7 +402,7 @@ function Text({ value, onCommit, disabled, ariaLabel, placeholder, mono, list }:
 
 /** The last Check: its state word, the Check button (Ctrl+Enter), and every finding with its rule
  *  and place; a finding that names an element is a button that selects and zooms to it. */
-function Validation({ model, check, files, checking, onCheck, onFinding }: { model: DocModel; check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined }) {
+function Validation({ model, judged, check, files, checking, onCheck, onFinding }: { model: DocModel; judged: DocModel | null; check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined }) {
   const status = checkStatus(check, files);
   const word = checking ? "checking…" : checkBadge(check, files);
   const findings = check?.result?.findings ?? [];
@@ -427,7 +427,7 @@ function Validation({ model, check, files, checking, onCheck, onFinding }: { mod
       ) : null}
       <ul className="cv-findings" data-testid="findings">
         {findings.map((f, i) => {
-          const target = findingTarget(f, model);
+          const { target, gone } = resolveFinding(f, model, judged);
           const body = (
             <>
               <span className="mono">{f.rule_id}</span> <span className={`badge${f.severity === "error" ? " bad" : ""}`}>{f.severity}</span> {f.message}
@@ -435,7 +435,7 @@ function Validation({ model, check, files, checking, onCheck, onFinding }: { mod
             </>
           );
           return (
-            <li key={i} data-testid="finding" data-rule={f.rule_id} data-severity={f.severity} data-target={target ? targetKey(target) : undefined}>
+            <li key={i} data-testid="finding" data-rule={f.rule_id} data-severity={f.severity} data-target={target ? targetKey(target) : undefined} data-gone={gone ? "true" : undefined} className={gone ? "cv-finding-gone" : undefined} title={gone ? "what this finding named is gone from the files on screen" : undefined}>
               {target && onFinding ? (
                 <button type="button" className="cv-link-row cv-finding-row" onClick={() => onFinding(f)} title="select it on the canvas and zoom to it">
                   {body}

@@ -1531,3 +1531,10 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       management address and moves to another segment takes the next free address of that CIDR from
       `.1`, not `.10`. Hosts are numbered from `.10` as before. Live, a switch could not take a leg
       on `transit-1` (10.254.0.0/29: "room for 0 more hosts from .10 upward").
+- [x] 8 — **Check rows resolve by identity.** After an edit the Checks tab still lists the last Check's
+      findings ("changed since check"), now resolved on the model that Check judged and followed
+      into the files on screen (`check.ts` `resolveFinding`): a link by its two ends (the k-th of
+      equal ones), a tap by its selector, a node, segment or conduit by name. A row whose object is
+      gone is greyed with no button (`data-gone`); the canvas pins resolve the same way. Before, a
+      row selected `twin_config.links[N]`, so after removing link 9 the row "link 8" could select
+      another link.
