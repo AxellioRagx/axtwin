@@ -1525,3 +1525,9 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       validates 0 errors through `POST /api/validate`; CV-PARK alone had failed Check. A switch
       with an up uplink and a second, blocked one is simply attached. No validator contract change
       (CV-PARK is canvas-side; NET-140 asks only whether any link names the switch).
+- [x] 7 — **A switch leg is address-less by default.** "Add a leg on…" (`document.ts` `attach`) and a
+      switch placed on a segment give it no `ip`; the address field stays, optional ("none
+      (optional management address)", NSW-080 says it is not deployed). A switch that has a
+      management address and moves to another segment takes the next free address of that CIDR from
+      `.1`, not `.10`. Hosts are numbered from `.10` as before. Live, a switch could not take a leg
+      on `transit-1` (10.254.0.0/29: "room for 0 more hosts from .10 upward").

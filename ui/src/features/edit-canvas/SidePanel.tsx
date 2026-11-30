@@ -952,7 +952,7 @@ function TeNodePanel(p: SidePanelProps & { name: string }) {
         {n.nets.map((l) => (
           <li key={l.segment} data-testid="attachment" data-segment={l.segment}>
             <span className="mono">{l.segment}</span>{" "}
-            <Text ariaLabel={`Address on ${l.segment}`} value={l.ip ?? ""} placeholder="allocated at deploy" disabled={ro} mono onCommit={(v) => p.apply(`address of ${n.name} on ${l.segment}`, (d, m) => setAttachmentAddress(d, m, n.name, l.segment, v.trim() || null))} />
+            <Text ariaLabel={`Address on ${l.segment}`} value={l.ip ?? ""} placeholder={isSwitch ? "none (optional management address)" : "allocated at deploy"} disabled={ro} mono onCommit={(v) => p.apply(`address of ${n.name} on ${l.segment}`, (d, m) => setAttachmentAddress(d, m, n.name, l.segment, v.trim() || null))} />
             <button type="button" disabled={ro} onClick={() => p.apply(`detach ${n.name} from ${l.segment}`, (d, m) => detach(d, m, n.name, l.segment))}>
               Detach
             </button>

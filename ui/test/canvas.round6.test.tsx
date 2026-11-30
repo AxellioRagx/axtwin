@@ -364,3 +364,30 @@ ${extra}`;
   });
 });
 
+describe("item 7: a switch attaches to a small transit, address-less", () => {
+  const te = `twin_config:
+  id: tr
+  segments:
+    - { name: transit-1, cidr: 10.254.0.0/29 }
+    - { name: p2p, cidr: 10.254.0.8/30 }
+    - { name: lan, cidr: 10.80.1.0/24 }
+  nodes:
+    - { name: r1, kind: router, image: vyos@v1, nets: [{ segment: transit-1, ip: 10.254.0.1 }, { segment: p2p, ip: 10.254.0.9 }] }
+    - { name: r2, kind: router, image: vyos@v1, nets: [{ segment: transit-1, ip: 10.254.0.2 }, { segment: p2p, ip: 10.254.0.10 }] }
+    - { name: sw, kind: switch, role: l2-switch, net: lan }
+`;
+  const d0: WorkingDoc = { id: "tr", teFile: "te.yaml", files: { "te.yaml": te } };
+
+  it("a /29 and a /30 that each hold two routers: both attaches succeed with no ip", () => {
+    let d = step(d0, (x) => attach(x, readDoc(x), "sw", "transit-1"));
+    d = step(d, (x) => attach(x, readDoc(x), "sw", "p2p"));
+    expect(readDoc(d).te.nodes.find((n) => n.name === "sw")!.nets).toEqual([{ segment: "lan", ip: null }, { segment: "transit-1", ip: null }, { segment: "p2p", ip: null }]);
+    expect(errors(d)).toEqual([]);
+  });
+
+  it("a host is still numbered from .10 (unchanged), so a /29 has no room for it", () => {
+    const d = { ...d0, files: { "te.yaml": te + "    - { name: h, image: debian@v1, net: lan }\n" } };
+    expect(() => attach(d, readDoc(d), "h", "transit-1")).toThrow(/room for 0 more hosts from \.10/);
+  });
+});
+

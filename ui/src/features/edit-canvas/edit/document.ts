@@ -221,7 +221,7 @@ export function placeNodes(doc: WorkingDoc, model: DocModel, req: PlaceRequest):
     if (!model.te.segments.some((s) => s.name === req.segment)) throw new Error(`no segment named '${req.segment}'`);
     const fanOut = req.fanOut !== undefined && req.fanOut !== 1;
     // A router placed on a segment gets that leg unpinned, as `attach` does.
-    if (!fanOut && req.kind !== "router") {
+    if (!fanOut && req.kind !== "router" && req.kind !== "switch") {
       const a = allocateHostAddresses(model.te.segments.find((s) => s.name === req.segment)!.cidr, names.length, takenAddresses(model.te, req.segment));
       if (!a.ok) throw new Error(a.error);
       addresses = a.addresses;
@@ -275,7 +275,9 @@ export function attach(doc: WorkingDoc, model: DocModel, node: string, segment: 
   // segment's gateway address (network+1), which is what the segment's hosts
   // route through. Pinning the next free host address here would park the
   // router at .10 with nothing at the gateway.
-  if (n.kind !== "router" && n.countValue === 1 && typeof n.count === "number") {
+  // A switch's leg is address-less (round 6 item 7): a switch port carries no address unless one is typed
+  // in (a management address, NSW-080); it had been given one from .10 and refused on a /29 transit.
+  if (n.kind !== "router" && n.kind !== "switch" && n.countValue === 1 && typeof n.count === "number") {
     const a = allocateHostAddresses(seg.cidr, 1, takenAddresses(model.te, segment));
     if (!a.ok) throw new Error(a.error);
     ip = a.addresses[0]!;
@@ -294,7 +296,8 @@ export function moveTo(doc: WorkingDoc, model: DocModel, node: string, segment: 
   if (!seg) throw new Error(`no segment named '${segment}'`);
   let ip: string | null = null;
   if (n.nets[0]!.ip && n.countValue === 1) {
-    const a = allocateHostAddresses(seg.cidr, 1, takenAddresses(model.te, segment));
+    // A switch keeps a management address it was given, at the next free one in the CIDR (not from .10).
+    const a = allocateHostAddresses(seg.cidr, 1, takenAddresses(model.te, segment), n.kind === "switch" ? 1 : undefined);
     if (!a.ok) throw new Error(a.error);
     ip = a.addresses[0]!;
   }
