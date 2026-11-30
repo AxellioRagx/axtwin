@@ -10,7 +10,7 @@ import type { ImageProfile, Persona, Template } from "../../../api/types";
 import { inInternetPool, inTransitPool } from "../edit/allocate";
 import { danglingLinks } from "../edit/document";
 import { carriedBy, parkedDevices } from "../edit/subtree";
-import type { TeModel } from "../edit/te";
+import { legGaps, type TeModel } from "../edit/te";
 import { L3_SWITCH_ROLE } from "../model/roles";
 
 export type CardId = "router" | "l3switch" | "switch" | "server" | "workstation" | "ot";
@@ -351,6 +351,9 @@ export function healthHints(te: TeModel, personas: readonly Persona[]): string[]
   // B1: a link naming a node or a segment the twin no longer has (the hint's fix removes them).
   const dangling = danglingLinks(te).length;
   if (dangling) out.push(`${dangling} dangling link${dangling === 1 ? "" : "s"}`);
+  // CV-049: a router's link carries a segment the router has no leg on (the hint's fix adds the legs).
+  const gaps = legGaps(te).filter((g) => g.kind === "router").length;
+  if (gaps) out.push(`${gaps} router leg${gaps === 1 ? "" : "s"} missing under a link`);
   return out;
 }
 

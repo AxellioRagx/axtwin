@@ -362,7 +362,7 @@ Storage and API:
   originated into OSPF: every VyOS router egresses through its own eth0 WAN
   with masquerade (`configure-router`), and the internet sink's segment is
   advertised by `ospf_area` on core's internet leg.
-- **D12 [SIGN-OFF] (round 6 item 2, 2026-11-30): a link carrying a segment its
+- **D12 (decided: (a), built; round 6 item 2, 2026-11-30): a link carrying a segment its
   router end has no leg on.** Live, `corp-hq-combined` saved and Checked valid with
   `n9k-tor#eth1 ↔ c3850#P2` (`native: c3850-lan`) after `n9k-tor`'s `c3850-lan`
   leg had gone. The engine has the rule but scopes it to native switches:
@@ -380,8 +380,11 @@ Storage and API:
   switch the link deploys nothing, so (b) would refuse twins that deploy fine
   today. **Recommendation: (a).** The rule diff is one new id in `validate.ts`.
   Checks list it like CV-044, with a one-click fix ("give <router> a leg on
-  <seg>", or remove the segment from the link). **Not built**: awaiting the
-  call. The two causes behind the live loss are fixed without it: a click on a
+  <seg>", or remove the segment from the link). **Decided 2026-11-30 by the
+  user: (a); built the same day**: `te.ts` `legGaps`, `validate.ts` CV-049
+  (error, `up` links only), the health line's "N router legs missing under a
+  link" with **Add the missing legs** (`document.ts` `addMissingLegs`, router
+  gaps only, one edit); no catalog twin trips it. The two causes behind the live loss are fixed without it: a click on a
   router's drop line no longer re-homes the leg (`Canvas.tsx`
   `rehomeOnRelease`), and a drop under a router names the leg it gives the router.
 

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
 import { REHOME_MIN_DRAG, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
-import { attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
+import { addMissingLegs, attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
 import { readTap } from "../src/features/edit-canvas/edit/tap";
 import { readTfc } from "../src/features/edit-canvas/edit/tfc";
@@ -209,3 +209,41 @@ describe("item 2: Remove segment touches only that segment's attachments", () =>
     expect(routerLegsAdded(before, readDoc({ ...d, files: pane.files }).te)).toEqual([]);
   });
 });
+
+describe("D12 / CV-049: a link carrying a segment its router end has no leg on", () => {
+  const te = `twin_config:
+  id: gap
+  segments:
+    - { name: seg-34, cidr: 10.80.34.0/24 }
+    - { name: c3850-lan, cidr: 10.80.97.0/24 }
+  nodes:
+    - { name: n9k-tor, kind: router, image: vyos@v1, net: seg-34 }
+    - { name: c3850, kind: switch, role: l2-switch, net: c3850-lan }
+  links:
+    - a: { device: n9k-tor, port: eth1 }
+      b: { device: c3850, port: P2 }
+      mode: trunk
+      native: c3850-lan
+      vlans: [c3850-lan]
+`;
+  const gap: WorkingDoc = { id: "gap", teFile: "te.yaml", files: { "te.yaml": te } };
+
+  it("is an error naming the router, the segment and the fix", () => {
+    const f = errors(gap).filter((x) => x.rule_id === "CV-049");
+    expect(f).toHaveLength(1);
+    expect(f[0]!.message).toBe("link 0: 'n9k-tor' carries 'c3850-lan' but has no leg on it (give n9k-tor a leg on c3850-lan, or take c3850-lan off the link)");
+    expect(f[0]!.location).toBe("twin_config.links[0]");
+  });
+
+  it("a down or blocked link deploys nothing and is not flagged", () => {
+    const down = { ...gap, files: { "te.yaml": te.replace("      vlans: [c3850-lan]\n", "      vlans: [c3850-lan]\n      state: down\n") } };
+    expect(errors(down).filter((x) => x.rule_id === "CV-049")).toEqual([]);
+  });
+
+  it("the one-click fix gives the router the leg, one edit, and Check is clean", () => {
+    const fixed = step(gap, (x) => addMissingLegs(x, readDoc(x)));
+    expect(readDoc(fixed).te.nodes.find((n) => n.name === "n9k-tor")!.nets).toEqual([{ segment: "seg-34", ip: null }, { segment: "c3850-lan", ip: null }]);
+    expect(errors(fixed)).toEqual([]);
+  });
+});
+

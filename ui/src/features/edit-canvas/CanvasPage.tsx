@@ -74,7 +74,8 @@ import { insertSwitch } from "./edit/switches";
 import type { PlaceChoices, PlaceVia } from "./Canvas";
 import { type EnableOspfResult } from "./edit/ospf";
 import { applyIntent, ospfImageGaps, OSPF_PROFILE, wirePlan, wirePlanText, wireRouters, type WireShape } from "./edit/connect";
-import { addConduit, addSegment, danglingLinks, removeDanglingLinks, attach, detach, documentGraph, legacyLayout, moveTo, readDoc, rehome, removeNode, routerLegsAdded, removeSegment, renamedFiles, retargetTap, saveAsFiles, setTwinCluster, type DocModel, type WorkingDoc, moveTap } from "./edit/document";
+import { addConduit, addMissingLegs, addSegment, danglingLinks, removeDanglingLinks, attach, detach, documentGraph, legacyLayout, moveTo, readDoc, rehome, removeNode, routerLegsAdded, removeSegment, renamedFiles, retargetTap, saveAsFiles, setTwinCluster, type DocModel, type WorkingDoc, moveTap } from "./edit/document";
+import { legGaps } from "./edit/te";
 import { applyFabricPlan } from "./edit/fabric";
 import { observedSegments } from "./canvas/evidence";
 import type { PaletteItem } from "./edit/EditContext";
@@ -2192,7 +2193,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
             {...(editProps ? { edit: editProps } : {})}
             {...(editProps && data && model
               ? {
-                  palette: <AddPanel personas={personas} templateList={templates} health={healthHints(model.te, personas)} fixes={danglingLinks(model.te).length ? [{ label: `Remove ${danglingLinks(model.te).length === 1 ? "it" : "them"}`, run: () => void edit("remove dangling links", (d, m) => removeDanglingLinks(d, m)) }] : []} disabled={Boolean(locked)} note={paletteNote} images={{ target: profileLoad.data?.target ?? null, platform: profileLoad.data?.platform ?? null, cluster: model.manifest?.cluster ?? null, targets: (targetsLoad.data ?? []).map((t) => t.name ?? t.node), ...(model.manifest ? { onTarget: (c: string | null) => void edit(c ? `target ${c}` : "default target", (d) => setTwinCluster(d, c)) } : {}) }} templates={<TemplatesSection templates={templates} mine={readMyTemplates()} disabled={Boolean(locked)} />} />,
+                  palette: <AddPanel personas={personas} templateList={templates} health={healthHints(model.te, personas)} fixes={[...(danglingLinks(model.te).length ? [{ label: `Remove ${danglingLinks(model.te).length === 1 ? "it" : "them"}`, run: () => void edit("remove dangling links", (d, m) => removeDanglingLinks(d, m)) }] : []), ...(legGaps(model.te).some((g) => g.kind === "router") ? [{ label: "Add the missing legs", run: () => void edit("add the router legs the links carry", (d, m) => addMissingLegs(d, m)) }] : [])]} disabled={Boolean(locked)} note={paletteNote} images={{ target: profileLoad.data?.target ?? null, platform: profileLoad.data?.platform ?? null, cluster: model.manifest?.cluster ?? null, targets: (targetsLoad.data ?? []).map((t) => t.name ?? t.node), ...(model.manifest ? { onTarget: (c: string | null) => void edit(c ? `target ${c}` : "default target", (d) => setTwinCluster(d, c)) } : {}) }} templates={<TemplatesSection templates={templates} mine={readMyTemplates()} disabled={Boolean(locked)} />} />,
                   quickAdd: (pick: (item: PaletteItem) => void, close: () => void) => <QuickAdd personas={personas} templates={templates} onPick={pick} onClose={close} />,
                   ...(pendingTemplate
                     ? {

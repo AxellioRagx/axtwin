@@ -31,6 +31,7 @@ import {
   setMemberRole as teSetMemberRole,
   type NewLink,
   linksNaming,
+  legGaps,
   nodeOfEnd,
   removeNodeAndLinks,
   unlinkSegment,
@@ -792,4 +793,18 @@ export function routerLegsAdded(before: Pick<TeModel, "nodes">, after: Pick<TeMo
     for (const l of n.nets) if (!was.nets.some((x) => x.segment === l.segment)) out.push({ router: n.name, segment: l.segment });
   }
   return out;
+}
+
+/** CV-049's one-click fix: each router a link carries a segment through gets a leg on it (unpinned,
+ *  as `attach` gives a router), as ONE edit. A host's gap is left to the user. */
+export function addMissingLegs(doc: WorkingDoc, model: DocModel): Files {
+  const gaps = legGaps(model.te).filter((g) => g.kind === "router");
+  if (!gaps.length) throw new Error("no router is missing a leg on a segment its links carry");
+  let cur: WorkingDoc = doc;
+  for (const g of gaps) {
+    const m = readDoc(cur);
+    if (m.te.nodes.find((n) => n.name === g.node)?.nets.some((l) => l.segment === g.segment)) continue;
+    cur = { ...cur, files: attach(cur, m, g.node, g.segment) };
+  }
+  return cur.files;
 }

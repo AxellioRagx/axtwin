@@ -1065,3 +1065,21 @@ export function setConduitEnd(text: string, index: number, key: "from" | "to", s
   }
   return t.out();
 }
+
+/** The `up` links that carry a segment one of their VM ends (a router or a host) has no leg on
+ *  (CV-049, round 6 D12): the engine's NSW-050 leg clause, which it applies to native switches only,
+ *  for every switch resolution. A segment the twin lacks is CV-044's; a down or blocked link deploys nothing. */
+export function legGaps(te: Pick<TeModel, "nodes" | "links" | "segments">): Array<{ link: number; device: string; node: string; kind: TeNode["kind"]; segment: string }> {
+  const segs = new Set(te.segments.map((s) => s.name));
+  const out: Array<{ link: number; device: string; node: string; kind: TeNode["kind"]; segment: string }> = [];
+  for (const l of te.links) {
+    if (l.state !== "up") continue;
+    const carried = [...new Set([...(l.native ? [l.native] : []), ...l.vlans])].filter((s) => segs.has(s));
+    for (const end of [l.a, l.b]) {
+      const n = nodeOfEnd(te, end.device)?.node;
+      if (!n || n.kind === "switch") continue;
+      for (const s of carried) if (!n.nets.some((x) => x.segment === s)) out.push({ link: l.index, device: end.device, node: n.name, kind: n.kind, segment: s });
+    }
+  }
+  return out;
+}

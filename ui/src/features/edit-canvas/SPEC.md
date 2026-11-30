@@ -1502,4 +1502,6 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       under a router gives that router a leg on the new segment (§7.1), intended: the undo label
       says so ("under n9k-tor (a new segment with n9k-tor's leg on it)") and a note names the leg
       (`document.ts` `routerLegsAdded`). A link carrying a segment its router end has no leg on is
-      not yet a finding: `docs/design/canvas-add-panel.md` §8 D12, [SIGN-OFF].
+      **CV-049** (error, D12 decided (a)): an `up` link carrying a segment its router or host end has no
+      leg on (the engine's NSW-050 checks it on native switches only); the health line counts the
+      router gaps and **Add the missing legs** fixes them in one edit.
