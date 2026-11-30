@@ -459,6 +459,57 @@ Storage and API:
   derived-port naming threaded through NSW-050 / NET-120 / SPAN, plus a
   decision on redundant uplinks. (b) is the faithful model but reopens S3
   across the planner and both adapters. Nothing is built for D13.
+  **Decided 2026-11-30 by the user: (b), in-guest 802.1Q.** Build plan (not
+  started). Sub-decisions are marked **[Q]**, each with a recommendation.
+  1. *Model.* An `up` trunk link between a router and a native switch is ONE
+     NIC on the router. Each segment the link carries that the router has a
+     leg on (declared, or implied by `_legs_for`) becomes a VLAN subinterface
+     on that NIC, tagged with the switch model's `vlan_tag[net]`. A leg on a
+     segment no trunk carries keeps its own NIC, as today. A single-network
+     link (every link written so far) stays exactly as it is. No te.yaml or IR
+     schema change: `links[]` already carries `vlans` / `native`.
+     **[Q1] Native:** a link `native` rides untagged on the base interface;
+     the canvas writes none, so every leg is tagged. *Recommend: as stated.*
+  2. *Planner* (`pass1_emit.py`, `planner/fabric.py`): the NIC list becomes
+     legs-not-in-a-trunk + one per trunk link. Each leg's interface name is
+     `eth<n>` or `eth<n>.<vid>`, and that name flows into `configure-router`'s
+     `lan_ifaces`, the OSPF interface list and VRRP (they already take a
+     name). The switch side's `attach-vm-to-switch-port` gets `mode: trunk` +
+     `trunks: [vids]` (the Proxmox NIC string's `trunks=`, the libvirt OVS
+     port's trunk list; native-switches §2.4 already names this shape).
+  3. *Adapters.* VyOS: an `ethN.V` name renders `set interfaces ethernet ethN
+     vif V address …`, and OSPF / VRRP take `ethN.V`, which VyOS accepts.
+     **[Q2] Debian routers** (QGA-configured, `ip link add … type vlan`):
+     *recommend: VyOS only in this slice.* NSW-060 stays for a Debian
+     router or a host end, with the reason "VLAN trunk to a VM: VyOS routers
+     only". **[Q3] libvirt:** *recommend: Proxmox first.* libvirt keeps NSW-060
+     until its OVS port path is done (same planner output, its own render).
+  4. *Validator.* NSW-060 becomes "a VM-end trunk carrying more than one
+     network is a VyOS router on a native switch (Proxmox); each network
+     it carries is one of its legs". NSW-050's "one NIC, one switch port" is
+     re-keyed to (vm, network). A logical switch (no `native-switch`) cannot
+     trunk to a VM: refused, as now. `VALIDATOR.md` §5.13, OP_CATALOG
+     (`configure-router` `lan_ifaces[].eth` may be `ethN.V`;
+     `attach-vm-to-switch-port` trunk inputs) and native-switches §12 S3
+     are updated with it.
+     **[Q4] A second link between the same pair carrying the same segments**
+     would give the router two interfaces in one subnet. *Recommend: refused
+     (NSW-050), and the canvas refuses the second drag with that reason.* A
+     bonded (LACP) uplink is a later slice.
+     **[Q5] A tap port selector on a trunked leg:** the mirror would be the
+     whole NIC. *Recommend: mirror the NIC with `select_vlan` = that leg's tag
+     (OVS supports it), so the selector keeps its meaning.*
+  5. *Canvas* (item 6): Connect router → switch writes ONE trunk, `vlans:` =
+     every segment the switch carries, `native` empty, plus the legs A5 gives
+     now. A second drag is refused per [Q4]. `gatewayOnSwitch` replaces an old
+     per-segment set of links with the one trunk (one edit), so re-dragging
+     converts a twin like corp-hq-combined.
+  6. *Proof.* Engine unit tests for the planner (NIC list, names, trunk
+     ports) and the VyOS render; a live deploy on dev45 of a router + native
+     switch + two VLANs over one trunk, pinging hosts on both and checking
+     `show interfaces` for `eth1.V`. Then the round-6 live run (step 2: one
+     Connect drag, one link). The capture-flow gate is re-run: tapped traffic
+     still reaches the sensor.
 
 ## 9. Phases
 
