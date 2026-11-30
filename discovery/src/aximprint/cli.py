@@ -717,6 +717,11 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
     # relative to the scenario dir (`pass1_emit._read_script`). Written beside the config so the
     # whole cast stays one relocatable folder.
     sdir = dest / "scripts"
+    # `_quiet_idle_nodes` ran first; a node about to get a serve script must not keep a second
+    # script action (the planner takes ONE per app, `pass1_emit`), so its quiet body is folded in.
+    quiet = {id(n) for n in nodes
+             if any(isinstance(a, dict) and "quiet-os" in str(a.get("script", ""))
+                    for a in (n.get("install") or []))}
     for idx, node in enumerate(nodes):
         declared = [parse_port(f"{e['port']}/{e['proto']}") for e in (node.get("listen") or [])]
         declared = [d for d in declared if d]
@@ -732,9 +737,11 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
                         for a in (node.get("install") or []))
             sdir.mkdir(parents=True, exist_ok=True)
             rel = f"scripts/serve-{node['name']}.ps1"
-            (dest / rel).write_text(render_windows_serve_script(node["name"], declared, dc=is_dc))
+            body = render_windows_serve_script(node["name"], declared, dc=is_dc)
+            (dest / rel).write_text(_fold_quiet(body, windows=True) if id(node) in quiet else body)
             install = [a for a in (node.get("install") or [])
-                       if not (isinstance(a, dict) and "serve-" in str(a.get("script", "")))]
+                       if not (isinstance(a, dict) and ("serve-" in str(a.get("script", ""))
+                                                        or "quiet-os" in str(a.get("script", ""))))]
             node["install"] = install + [{"script": rel}]
             out["provenance"]["fields"][f"twin_config.nodes[{idx}].install.serve"] = {
                 "evidence_class": "compiler",
@@ -753,17 +760,19 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
                                   segment_cidr=segment_cidr.get(node.get("net")))
         sdir.mkdir(parents=True, exist_ok=True)
         rel = f"scripts/serve-{node['name']}.sh"
-        (dest / rel).write_text(render_serve_script(
+        body = render_serve_script(
             plan, zone_names=zone_names,
             segment_cidr=segment_cidr.get(node.get("net")),
-            origin=f"node group {node['name']!r}"))
+            origin=f"node group {node['name']!r}")
+        (dest / rel).write_text(_fold_quiet(body, windows=False) if id(node) in quiet else body)
         install = list(node.get("install") or [])
         # Idempotent: a re-cast must not stack duplicate actions, and the old `responder-*.sh`
         # spelling is filtered too so a folder carrying both never installs both.
         install = [a for a in install
                    if not (isinstance(a, dict)
                            and ("responder-" in str(a.get("script", ""))
-                                or "serve-" in str(a.get("script", ""))))]
+                                or "serve-" in str(a.get("script", ""))
+                                or "quiet-os" in str(a.get("script", ""))))]
         have_pkgs = {str(a.get("pkg")) for a in install if isinstance(a, dict) and a.get("pkg")}
         for action in install_actions(plan, rel):
             if action.get("pkg") in have_pkgs:
@@ -961,6 +970,22 @@ def _install_client_tools(nodes: list, assignments: list, personas: dict) -> Non
             missing = [{"pkg": p} for p in pkgs if p not in have]
             if missing:
                 node["install"] = missing + list(node.get("install") or [])
+
+
+def _fold_quiet(serve: str, *, windows: bool) -> str:
+    """`serve` with the quiet-os commands spliced in right after its error-mode line, in the
+    serve script's own line endings."""
+    from aximprint.synth.services import render_quiet_linux, render_quiet_windows
+
+    nl = "\r\n" if "\r\n" in serve else "\n"
+    mode = "$ErrorActionPreference" if windows else "set -eu"
+    quiet = [ln for ln in (render_quiet_windows() if windows else render_quiet_linux()).splitlines()
+             if ln.strip() and not ln.startswith("#") and not ln.startswith(mode)]
+    lines = serve.split(nl)
+    at = next(i for i, ln in enumerate(lines) if ln.startswith(mode)) + 1
+    block = ["# --- quiet-os: OS chatter the source host never showed "
+             "(`services.render_quiet_*`)", *quiet, ""]
+    return nl.join(lines[:at] + block + lines[at:])
 
 
 def _quiet_idle_nodes(nodes: list, assignments: list, dest, caveats: list) -> None:

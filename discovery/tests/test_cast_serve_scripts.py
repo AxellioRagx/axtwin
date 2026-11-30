@@ -236,3 +236,27 @@ def test_idle_nodes_are_quieted_but_never_a_persona_host_or_an_ntp_server(tmp_pa
     assert "systemd-timesyncd" in (tmp_path / "scripts/quiet-os.sh").read_text()
     assert "mask chrony" not in (tmp_path / "scripts/quiet-os.sh").read_text()
     assert "SSDPSRV" in (tmp_path / "scripts/quiet-os.ps1").read_text()
+
+
+def test_a_quieted_node_that_also_serves_keeps_one_script_action(tmp_path):
+    """new-corp-v3 redeploy, 2026-11-30: `dns-resolver-10-16-core` carried quiet-os.sh AND its
+    serve script, and the planner refused the deploy ("the config slice supports one script:
+    per app"). The quiet commands are folded into the serve script instead."""
+    nodes = [{"name": "dns", "role": "dns-resolver", "image": "ubuntu-server-22@v5", "net": "s1",
+              "listen": [{"port": 53, "proto": "udp"}]},
+             {"name": "ws", "role": "corp-workstation", "image": "win11-finance@v4", "net": "s1",
+              "listen": [{"port": 3389, "proto": "tcp"}]},
+             {"name": "idle", "role": "unroled-endpoint", "image": "ubuntu-server-22@v5"}]
+    cli._quiet_idle_nodes(nodes, [], tmp_path, [])
+    out = _out(nodes)
+    cli._write_serve_scripts(out, _EMPTY_PIT, tmp_path, {})
+    for name, node in _nodes(out).items():
+        scripts = [a["script"] for a in node.get("install") or [] if "script" in a]
+        assert len(scripts) == 1, (name, scripts)
+    assert _nodes(out)["idle"]["install"] == [{"script": "scripts/quiet-os.sh"}]
+    sh = (tmp_path / "scripts/serve-dns.sh").read_text()
+    assert "mask systemd-timesyncd" in sh and sh.index("set -eu") < sh.index("timesyncd")
+    assert sh.count("set -eu") == 1
+    ps = (tmp_path / "scripts/serve-ws.ps1").read_text()
+    assert "SSDPSRV" in ps and ps.count("$ErrorActionPreference") == 1
+    assert "\n" not in ps.replace("\r\n", "") or "\r\n" not in ps   # one line-ending style
