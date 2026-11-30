@@ -387,6 +387,76 @@ Storage and API:
   gaps only, one edit); no catalog twin trips it. The two causes behind the live loss are fixed without it: a click on a
   router's drop line no longer re-homes the leg (`Canvas.tsx`
   `rehomeOnRelease`), and a drop under a router names the leg it gives the router.
+  **Correction (2026-11-30, found writing D13):** the "nothing looked"
+  reasoning above is wrong. Proxmox always declares `native-switch`
+  (`platform/factory.py`), so `c3850` resolved native, not logical. NSW-050 had
+  nothing to find because the twin-config expansion **gives a host or router a
+  leg on every segment its `up` links carry that it did not declare**
+  (`twinconfig/expand.py` `_legs_for`, "link_segments"). Expanding the 05:17
+  save gives `n9k-tor` `c3850-lan` at `10.78.97.2`. It would have deployed with
+  the leg present, unpinned and on a later NIC. So the te.yaml lost a
+  *declared* leg, not a deployed one. CV-049 as an error now refuses a shape
+  the engine accepts by design. **Open for the user:** keep CV-049 an error
+  (a declared leg is required, and the implied leg becomes an accident), make
+  it a **warning** ("the link gives n9k-tor a leg on c3850-lan at deploy;
+  declare it" with the same fix), or drop it. Recommendation: warning.
+- **D13 [SIGN-OFF] (round 6 item 6, 2026-11-30): one Connect drag, one
+  authored link, however many segments it carries.** Live: dragging Connect
+  from `hq-mx` to `telstar-switch` (5 shared segments) wrote five links,
+  `eth2..eth6 ↔ P1..P5`, each with one VLAN and that VLAN as native
+  (`subtree.ts` `gatewayOnSwitch`, A5). IT's diagram has one uplink.
+  *Why it is five today:* a router's NICs are its legs, one per `nets[]` entry
+  (`pass1_emit.py`: VyOS `eth(i+1)`). A link does not add a NIC. It says which
+  switch port a leg's NIC plugs into (`switchmodel.py` `leg_port[(vm, net)]`
+  → `attach-vm-to-switch-port`, one OVS port per NIC, `tag=` that network's
+  VLAN). So a link with a VM end must name exactly one of the VM's networks:
+  **NSW-060** ("v1 does no in-guest VLAN tagging", native-switches §12 S3).
+  A single `vlans: [5 segments]` link to `hq-mx` is refused on Proxmox today.
+  Options:
+  - **(a) Author one link; the engine splits it per VLAN at render.** A
+    router- or host-end link carrying N segments resolves to N ports on the
+    switch, one per carried segment the VM has a leg on (declared or implied
+    by `_legs_for`). Each port plugs that leg's NIC as an access port with its
+    VLAN tag. The ports' names derive from the authored one (`P1` →
+    `P1.<segment>`, or `P1`, `P1:2`, ...). The guest still sees N NICs, so
+    nothing changes for `configure-router` or either adapter: they already
+    take one port per NIC.
+    *Contract diff:* NSW-060 narrows to "a VM-end link carries only networks
+    the VM has (or is given) a leg on". The multi-network case becomes legal
+    and is split in `switchmodel.py`'s explicit-ports pass.
+    `VALIDATOR.md` §5.13, native-switches §2.4 / §12 S3 and topology-layers
+    §2.3 say a VM-end trunk is a bundle of access ports. NET-120 (port reuse)
+    and NSW-050 (port exists) learn the derived names. A SPAN source or port
+    state naming `P1` covers every derived port. The tap plan's port selector
+    already names a (device, segment), so it is unaffected.
+    *Canvas:* Connect writes one trunk, `vlans:` = every shared segment,
+    `native` empty. The legs come with it, as A5 gives them now. A second drag
+    between the pair adds a second link with the same VLANs (a redundant uplink;
+    the split then gives the VM two ports per segment on one NIC, which
+    NSW-050's "one NIC, one switch port" refuses). So the second drag needs
+    either (a2) a second NIC per leg, which is new planner scope, or a
+    refusal until then. *Recommendation within (a): refuse the second drag,
+    with the reason.*
+  - **(b) In-guest 802.1Q.** One NIC per physical link, a trunk, with VyOS
+    `vif` subinterfaces carrying the legs. This is the faithful model (one cable,
+    tagged), and a second link is a second NIC. It is the biggest change: the
+    planner's leg-to-NIC mapping, `configure-router` vif rendering on both VyOS
+    paths, Debian routers (no VyOS), the libvirt adapter, the address on a vif,
+    and NSW-060 retired. It is S3 as native-switches deferred it.
+  - **(c) Canvas only, no contract change.** The te.yaml keeps one link per
+    segment. The canvas draws a router↔switch pair's parallel single-segment
+    links as ONE edge labelled with its VLANs, and the Link panel edits them
+    as a group (state, delete). A second drag is refused ("already
+    linked") or adds nothing. The authored file stays five links; the view
+    and every gesture show one.
+  **Recommendation: (c) now, (a) if the file itself must read as one link.**
+  (c) fixes what was hit on the canvas (five edges, five panels, five
+  clicks) with no validator, expansion or adapter change, and the corp
+  twin's te.yaml stays deployable exactly as it is. (a) is the right
+  engine change if the authored file must say "one uplink". Its cost is the
+  derived-port naming threaded through NSW-050 / NET-120 / SPAN, plus a
+  decision on redundant uplinks. (b) is the faithful model but reopens S3
+  across the planner and both adapters. Nothing is built for D13.
 
 ## 9. Phases
 
