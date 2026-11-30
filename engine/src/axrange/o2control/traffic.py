@@ -1070,6 +1070,36 @@ def check_persona_os_static(
     return errors, notes
 
 
+def _gated_out(te: Any) -> tuple[set[str], set[str]]:
+    """`(node names, roles)` the DEPLOY GATE left out of `te`'s twin -- re-derived from the
+    twin-config the deploy was expanded from (`twinconfig.gate.deploy_gate_report`). A cast's
+    traffic profile is written against the whole twin-config, but the gate drops nodes below its
+    occupancy floor at deploy time, so an assignment naming one is not a typo: it names a host
+    this deploy deliberately does not have (measured 2026-11-25: new-corp's 7 gated groups made
+    `tfc deploy` refuse the whole profile). Roles are those carried ONLY by gated nodes.
+    Empty on any failure to re-derive -- a scenario deploy has no gate, and then every miss is
+    the ordinary error it always was."""
+    try:
+        from axrange.twinconfig.gate import deploy_gate_report
+        from axrange.twinconfig.registry import load_twin_config_raw
+
+        config_id = getattr(te, "scenario_id", None)
+        if not config_id:
+            return set(), set()
+        report = deploy_gate_report(config_id)
+        gated = {g.name for g in report.gated_nodes}
+        if not gated:
+            return set(), set()
+        raw, _ = load_twin_config_raw(config_id)
+        nodes = (raw.get("twin_config") or raw).get("nodes") or []
+        role_of = {n.get("name"): n.get("role") for n in nodes if isinstance(n, dict)}
+        kept_roles = {r for name, r in role_of.items() if name not in gated and r}
+        gated_roles = {role_of[n] for n in gated if role_of.get(n)} - kept_roles
+        return gated, gated_roles
+    except Exception:  # noqa: BLE001 -- best-effort context for a warning, never a new failure
+        return set(), set()
+
+
 def resolve_traffic_bindings(
     spec: TrafficProfileSpec, store: Any, *, manifests: Any = None,
 ) -> TrafficPlanResolution:
@@ -1146,6 +1176,7 @@ def resolve_traffic_bindings(
     resolved: list[ResolvedAssignment] = []
     results: list[AssignmentResult] = []
     warnings: list[str] = list(role_warnings)
+    gated_nodes, gated_roles = _gated_out(te)
     # E0 (`docs/WORK_ORDER_protocol_engines.md` §5): a host may carry MANY
     # persona instances -- `browser` for the web, `command` for Kerberos/SMB,
     # `scripted` for the leftovers, all at once. That is the whole point of
@@ -1200,6 +1231,11 @@ def resolve_traffic_bindings(
 
         if a.node is not None:
             host = host_by_id.get(a.node)
+            if host is None and a.node in gated_nodes:
+                warnings.append(
+                    f"assignment {assignment_label(a)!r} skipped: node {a.node!r} was left out "
+                    f"of {spec.target!r} by the deploy gate (below its occupancy floor)")
+                continue
             if host is None:
                 raise TrafficPlanError(
                     f"assignment {assignment_label(a)!r}: node {a.node!r} is "
@@ -1209,6 +1245,11 @@ def resolve_traffic_bindings(
             hosts = [host]
         else:
             hosts = hosts_by_role.get(a.role) or []
+            if not hosts and a.role in gated_roles:
+                warnings.append(
+                    f"assignment {assignment_label(a)!r} skipped: every node of role "
+                    f"{a.role!r} was left out of {spec.target!r} by the deploy gate")
+                continue
             if not hosts:
                 raise TrafficPlanError(
                     f"assignment {assignment_label(a)!r}: role {a.role!r} "

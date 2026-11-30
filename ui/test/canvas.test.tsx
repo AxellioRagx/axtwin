@@ -336,10 +336,11 @@ describe("the design canvas (C2, read-only)", () => {
     expect(folds().filter((t) => t.includes("5 segments")).length).toBe(12);
     expect(folds().some((t) => /\+\d+ more/.test(t))).toBe(false);
     expect(screen.queryByTestId("canvas-fallback")).toBeNull();
-    // A site pill opens to the fan's four segments and its own "+1 more"; that opens the fifth.
+    // A site pill opens to the fan's four segments and its own "Show 1 more" (inside the site's
+    // frame); that opens the fifth.
     fireEvent.click(screen.getAllByTestId("canvas-overflow").find((o) => (o.textContent ?? "").startsWith("10.1 ·"))!);
     await waitFor(() => expect(screen.getAllByTestId("canvas-segment").length).toBe(4));
-    fireEvent.click(screen.getAllByTestId("canvas-overflow").find((o) => (o.textContent ?? "").includes("+1 more"))!);
+    fireEvent.click(screen.getAllByTestId("canvas-overflow").find((o) => (o.textContent ?? "").includes("Show 1 more"))!);
     await waitFor(() => expect(screen.getAllByTestId("canvas-segment").length).toBe(5));
   });
 

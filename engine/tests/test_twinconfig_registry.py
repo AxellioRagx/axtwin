@@ -48,6 +48,10 @@ _EXPECTED_IDS = {
     # The three-tier DC built on the canvas; its tfc/trafficgen.yaml is the
     # trafficgen deploy gate (engine/src/axrange/trafficgen/SPEC.md, 2026-11-24).
     "three-tier-dc-manual",
+    # Ground truth for the discovery round trip (catalog/twins/pace-test, 2026-11-19).
+    "pace-test",
+    # Tiered-router ground truth (catalog/twins/tier-test, 2026-11-20).
+    "tier-test",
 }
 
 

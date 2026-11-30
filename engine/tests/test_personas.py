@@ -1296,6 +1296,18 @@ def _emits_of(rendered_src):
     raise AssertionError("rendered client has no EMITS literal")
 
 
+_RAW_PROTOS = ("tcp", "udp")   # raw filler rows (no well-known port)
+
+
+def _emit_for(proto, peer_role="sink"):
+    """An Emit for any supported proto; a raw tcp/udp row has no default port,
+    so it must author one."""
+    return Emit(
+        proto=proto, peer_role=peer_role,
+        ports=(9999,) if proto in _RAW_PROTOS else (),
+    )
+
+
 def _replaced_template(cmd_mod, proto, **changes):
     import dataclasses
 
@@ -1380,10 +1392,10 @@ def test_every_supported_proto_has_a_renderable_template():
     # 2026-09-21 (E5): the original five plus the seven real clients.
     assert supported_protos() == (
         "dns", "http", "https", "icmp", "kerberos", "ldap", "ntp",
-        "rdp", "rpc", "smb", "snmp", "ssh",
+        "rdp", "rpc", "smb", "snmp", "ssh", "tcp", "udp",
     )
     for proto in supported_protos():
-        p = _cmd_persona(Emit(proto=proto, peer_role="sink"))
+        p = _cmd_persona(_emit_for(proto))
         src = render_command_client(
             p, instance_id=f"h1-{proto}", peers={"sink": _CMD_PEER}, seed=1,
         )
@@ -1450,7 +1462,7 @@ def test_every_shipped_template_addresses_its_peer_by_baked_ip_by_default():
         tpl = _COMMAND_TEMPLATES[proto]
         if tpl.addresses_by_name:
             continue
-        p = _cmd_persona(Emit(proto=proto, peer_role="sink"))
+        p = _cmd_persona(_emit_for(proto))
         src = render_command_client(
             p, instance_id=f"h1-{proto}", peers={"sink": _CMD_PEER}, seed=1,
         )
@@ -2015,7 +2027,7 @@ def test_no_shipped_persona_uses_the_command_drive_on_either_os():
 
 # Recomputed deliberately ONLY when the scripted render is intentionally
 # changed (see the test below).
-_SCRIPTED_RENDER_SHA256 = "926f4dfeaccf47dce678aed1327306a97ae3ebc848caa474578d78145ede063c"
+_SCRIPTED_RENDER_SHA256 = "0ade84ad235c70226b46fb44540b90dc648c53aae7555cd74c92b34d90f24e0a"
 
 
 def test_scripted_render_is_byte_identical_after_the_command_driver_landed():
@@ -3187,7 +3199,7 @@ class _FakeWinGA(_FakeGA):
 
 def _all_protos_persona():
     return _win_persona(*[Emit(proto=p, peer_role="domain-controller")
-                          for p in win_protos()])
+                          for p in win_protos() if p not in _RAW_PROTOS])
 
 
 # --- no contract moved ------------------------------------------------------
@@ -3221,6 +3233,28 @@ def test_windows_render_is_byte_stable_given_seed():
     a = render_command_client_windows(p, instance_id="ws01-win", peers=_WIN_PEERS, seed=7)
     b = render_command_client_windows(p, instance_id="ws01-win", peers=_WIN_PEERS, seed=7)
     assert a == b
+
+
+def test_windows_client_never_starts_a_line_with_an_operator():
+    """dev45 2026-11-30, new-corp-v3: every Windows command persona's task stayed `Ready` --
+    the client continued expressions onto lines starting with `+`, which PowerShell 7 accepts
+    and the guests' Windows PowerShell 5.1 rejects as a parse error. The operator ends the line."""
+    import re
+
+    src = render_command_client_windows(_all_protos_persona(), instance_id="ws01-win",
+                                        peers=_WIN_PEERS, seed=7)
+    bad = [ln for ln in src.splitlines() if re.match(r"^\s*(\+|\||-and\b|-or\b)\s", ln)]
+    assert bad == []
+
+
+def test_windows_exe_steps_read_the_process_handle_before_waiting():
+    """dev45 2026-11-30: without `$proc.Handle` read right after `Start-Process -PassThru
+    -NoNewWindow`, PowerShell 5.1 reports ExitCode = $null after WaitForExit(ms) -- every exe
+    step (klist, nltest, net use, gpupdate) scored as failed and its invocation stopped."""
+    src = render_command_client_windows(_all_protos_persona(), instance_id="ws01-win",
+                                        peers=_WIN_PEERS, seed=7)
+    start = src.index("$proc = Start-Process @sp")
+    assert start < src.index("$null = $proc.Handle", start) < src.index("$proc.WaitForExit(", start)
 
 
 def test_windows_render_differs_across_seed_and_instance():
@@ -3258,9 +3292,10 @@ def test_windows_render_is_ascii_only_because_ps51_reads_bomless_as_ansi():
 # --- the template table: what each row actually runs -------------------------
 
 
-def test_windows_supported_protos_are_the_eight_built_in_rows():
+def test_windows_supported_protos_are_the_built_in_rows_plus_raw_tcp_udp():
     assert win_protos() == (
         "dns", "http", "https", "kerberos", "ldap", "ntp", "rpc", "smb",
+        "tcp", "udp",
     )
 
 
@@ -3434,6 +3469,8 @@ def test_every_row_declares_an_anti_cache_lever():
     wire is a row nobody checked."""
     for proto, tpl in cw._WINDOWS_TEMPLATES.items():
         assert tpl.forces_wire.strip(), proto
+        if tpl.iterates_peers:
+            continue    # raw socket rows: .NET classes, port authored per emit
         assert tpl.commands, proto
         assert tpl.dials or tpl.dials_dynamic_high_ports, proto
 
@@ -3564,6 +3601,78 @@ def test_the_windows_table_is_a_SUBSET_of_the_linux_one_so_no_proto_is_windows_o
     """
     assert set(win_protos()) <= set(supported_protos())
     assert "rpc" in supported_protos() and "rpc" in win_protos()
+
+
+# --- raw tcp/udp rows (the documented IP-addressed exception) ---------------
+
+
+def _win_raw_render(*emits, **kw):
+    return render_command_client_windows(
+        _win_persona(*emits), instance_id="ws01", seed=1, **kw,
+    )
+
+
+def test_windows_raw_rows_iterate_peer_ips_as_socket_steps():
+    src = _win_raw_render(
+        Emit(proto="tcp", ports=(4444,), peer_role="sink", peer_scope="all"),
+        Emit(proto="udp", ports=(5353,), peer_role="sink"),
+        peers={"sink": "10.10.0.5"},
+        peer_sets={"sink": ["10.10.0.5", "10.10.0.6"]},
+    )
+    assert "Kind='socket'" in src
+    assert "Proto='tcp'; Address='10.10.0.5'; Port=4444" in src
+    assert "Proto='tcp'; Address='10.10.0.6'; Port=4444" in src
+    assert "Proto='udp'; Address='10.10.0.5'; Port=5353" in src
+    assert "Tag='axrange-persona win-member tcp '" in src
+    # two peers x default `messages` per peer
+    assert "Runs=4" in src
+    # data only: the socket runner never evaluates a string, and no staged
+    # SMB payload is created for a raw row
+    assert "Invoke-Expression" not in src
+    assert "PayloadPath=''" in src and "PayloadBytes=0" in src
+    assert all(ord(c) < 128 for c in src)
+    # the step Kind is executed by the in-guest runner
+    assert "Invoke-AxrSocket" in src and "TcpClient" in src and "UdpClient" in src
+
+
+def test_windows_raw_rows_need_a_port_and_the_right_transport():
+    with pytest.raises(PersonaDriverError, match="explicit port"):
+        _win_raw_render(Emit(proto="tcp", peer_role="sink"), peers={"sink": "10.10.0.5"})
+    with pytest.raises(PersonaDriverError, match="transport"):
+        _win_raw_render(
+            Emit(proto="udp", ports=(9,), transport="tcp", peer_role="sink"),
+            peers={"sink": "10.10.0.5"},
+        )
+
+
+def test_windows_raw_row_unresolved_peer_renders_no_invocations():
+    src = _win_raw_render(Emit(proto="tcp", ports=(9,), peer_role="sink"), peers={})
+    assert "Invocations=@()" in src
+
+
+def test_windows_raw_row_byte_budget_is_clamped_and_announced():
+    src = _win_raw_render(
+        Emit(proto="tcp", ports=(9,), peer_role="sink", bytes_per_msg=200 * 1024 * 1024),
+        peers={"sink": "10.10.0.5"},
+    )
+    assert f"Bytes={64 * 1024 * 1024}" in src
+    assert "clamped to" in src
+
+
+def test_windows_socket_step_must_dial_a_declared_peer_endpoint():
+    tpl = cw._WINDOWS_TEMPLATES["tcp"]
+    p = _win_persona(Emit(proto="tcp", ports=(9,), peer_role="sink"))
+    step = cw._socket("tcp", "10.10.0.5", 9, 10, "t ")
+    cw._check_windows_targets(p, "ws01", "tcp", tpl, [step], (), ("10.10.0.5",))
+    with pytest.raises(PersonaDriverError, match="appears in none"):
+        cw._check_windows_targets(p, "ws01", "tcp", tpl, [step], (), ("10.10.0.6",))
+    with pytest.raises(PersonaDriverError, match="declared peer-IP endpoint"):
+        cw._check_windows_targets(p, "ws01", "tcp", tpl, [step], (), ())
+    named = cw._socket("tcp", "dc01.corp.example", 9, 10, "t ")
+    with pytest.raises(PersonaDriverError, match="declared peer-IP endpoint"):
+        cw._check_windows_targets(
+            p, "ws01", "tcp", tpl, [named], (), ("dc01.corp.example",)
+        )
 
 
 def test_a_linux_only_proto_is_refused_on_windows():

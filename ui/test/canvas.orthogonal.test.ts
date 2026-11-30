@@ -26,9 +26,10 @@ function placed(id: string, te: string, options: TreeOptions = {}) {
   return placeTree(graph, {}, { extraLegs: g.extraLegs, uplinks: g.uplinks, tree: g.tree, ...options });
 }
 
-/** Every crossing of a structural edge through a box that is neither of its ends nor an end's parent. */
+/** Every crossing of a structural edge through a box that is neither of its ends nor an end's parent.
+ *  An open site's group frame is a backdrop its members' edges run inside, not a box. */
 function crossings(p: ReturnType<typeof placed>): string[] {
-  const boxes = absoluteBoxes(p.nodes);
+  const boxes = absoluteBoxes(p.nodes.filter((n) => n.type !== "foldframe"));
   const parent = new Map(p.nodes.filter((n) => n.parentId).map((n) => [n.id, n.parentId!]));
   const out: string[] = [];
   for (const e of p.edges) {

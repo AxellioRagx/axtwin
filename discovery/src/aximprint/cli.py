@@ -241,7 +241,8 @@ def _resolve_vantage(plugin, source: str, declared: str | None) -> str | None:
 def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: float | None,
              window_seconds: int, subbuckets: int, specs: list[tuple[str, str]],
              open_kwargs: dict | None = None,
-             vantage: str | None = None, network: str | None = None) -> list[dict]:
+             vantage: str | None = None, network: str | None = None,
+             scope: tuple = (), site=None) -> list[dict]:
     """The one driver both verbs call: ingest -> window -> fan out to every sink.
 
     Every parameter after `source` is keyword-only (`S1`): `window_seconds`
@@ -290,6 +291,14 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
                # by inference — it just means two captures cannot be asserted to be of one
                # network, which `materialize`/`drift` then say out loud rather than assume.
                "network": network}
+    # Operator-declared address scope (`ingest/scope.py`): recorded in provenance only when set,
+    # so a run without it stamps exactly what it always did.
+    scope_filter = None
+    if scope:
+        from aximprint.ingest.scope import ScopeFilter
+        scope_filter = ScopeFilter(scope)
+        run_meta["scope"] = [str(n) for n in scope]
+        print(f"scope: {', '.join(run_meta['scope'])}")
     if run_meta["vantage"]:
         print(f"vantage: {run_meta['vantage']}"
               + (f", network: {network}" if network else ""))
@@ -305,9 +314,20 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
     # .WindowManager.__init__`'s own docstring to state, which in turn points at
     # `ingest/zeek/plugin.py::events` as the one canonical explanation (code
     # review nice-to-have: stop re-deriving this argument at every call site).
+    # DIMENSIONS FIRST (`aximprint/site.py`): with a site skeleton, windowing assigns hosts to
+    # its declared subnets (the /24 only outside them) and counts a declared subnet as inside.
+    seg_kw = {}
+    if site is not None:
+        from aximprint.windowing.segments import segment_of as _seg24
+        seg_kw = {"segmenter": site.segmenter(_seg24), "declared_local": site.declared_local}
+        run_meta["site"] = {"source": site.source, "subnets": [x.cidr for x in site.subnets],
+                            "routers": [r.id for r in site.routers]}
+        print(f"site: {len(site.subnets)} declared subnet(s) "
+              f"{[x.cidr for x in site.subnets]}, {len(site.routers)} router(s)", flush=True)
     wm = WindowManager(window_seconds=window_seconds, subbuckets=subbuckets,
                        unparsed_log_types_provider=lambda: plugin.unparsed_stems,
-                       unrecognized_log_types_provider=lambda: plugin.unrecognized_stems)
+                       unrecognized_log_types_provider=lambda: plugin.unrecognized_stems,
+                       **seg_kw)
     opened = _open_sinks(specs, run_meta, open_kwargs)
     windows = 0
 
@@ -341,7 +361,10 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
               flush=True)
 
     try:
-        for win in wm.process(plugin.events(source, ts_from, ts_to)):
+        events = plugin.events(source, ts_from, ts_to)
+        if scope_filter is not None:
+            events = scope_filter(events)
+        for win in wm.process(events):
             handle(win)
         for win in wm.finalize():
             handle(win)
@@ -380,6 +403,9 @@ def _pipeline(plugin_name: str, source: str, *, ts_from: float | None, ts_to: fl
             sink.abort()
         raise
 
+    if scope_filter is not None:
+        print(f"scope kept {dict(scope_filter.kept)}, dropped {dict(scope_filter.dropped)}",
+              flush=True)
     return _close_all(opened)
 
 
@@ -405,6 +431,12 @@ def _print_sink_summary(summary: dict) -> None:
               f"coverage={cov}, oov_rows={v['oov_rows']}{note}")
 
 
+def _scope_arg(args) -> tuple:
+    from aximprint.ingest.scope import parse_scope
+
+    return parse_scope(getattr(args, "scope", None) or ())
+
+
 def cmd_ingest(args) -> int:
     """ingest -> window -> fan out to every configured sink (default: the belief store).
 
@@ -418,11 +450,31 @@ def cmd_ingest(args) -> int:
     if args.evidence_log:
         specs.append(("evidence", args.evidence_log))
     specs += _parse_sink_specs(args.sink)
+    site = dims = src = None
+    if getattr(args, "dimensions", False):
+        # Read BEFORE any flow: the skeleton shapes the windowing itself.
+        if args.plugin != "axquery":
+            print("aximprint ingest: --dimensions reads axquery's dimension tables; "
+                  f"plugin {args.plugin!r} has none", file=sys.stderr)
+            return 2
+        from aximprint.ingest.axquery.dimensions import read_dimensions, save_raw
+        from aximprint.ingest.axquery.sources import AxQuerySource
+        from aximprint.site import site_from_axquery
+
+        src = AxQuerySource(args.source)
+        dims = read_dimensions(src)
+        site = site_from_axquery(dims, source=f"axquery-site:{src.base}")
+        save_raw(dims, Path(f"{args.store}.axquery-dimensions.json"))
+        Path(f"{args.store}.site.json").write_text(site.to_json())
     summaries = _pipeline(args.plugin, args.source, ts_from=ts_from, ts_to=ts_to,
                          window_seconds=args.window, subbuckets=args.subbuckets,
-                         specs=specs, vantage=args.vantage, network=args.network)
+                         specs=specs, vantage=args.vantage, network=args.network,
+                         scope=_scope_arg(args), site=site)
     for summary in summaries:
         _print_sink_summary(summary)
+    if site is not None:
+        out = _import_dimensions(args.store, dims, src.base, site=site)
+        print(json.dumps({"dimensions": out}, indent=2, default=str))
     return 0
 
 
@@ -623,8 +675,8 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
     """
     from aximprint.synth.responder import is_windows_image, listener_ports
     from aximprint.synth.services import (install_actions, parse_port, plan_node_services,
-                                          render_serve_script, sink_real_services,
-                                          zone_names_from_pit)
+                                          render_serve_script, render_windows_serve_script,
+                                          sink_real_services, zone_names_from_pit)
 
     tc = out["twin_config"]["twin_config"]
     nodes = tc.get("nodes", []) or []
@@ -665,6 +717,11 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
     # relative to the scenario dir (`pass1_emit._read_script`). Written beside the config so the
     # whole cast stays one relocatable folder.
     sdir = dest / "scripts"
+    # `_quiet_idle_nodes` ran first; a node about to get a serve script must not keep a second
+    # script action (the planner takes ONE per app, `pass1_emit`), so its quiet body is folded in.
+    quiet = {id(n) for n in nodes
+             if any(isinstance(a, dict) and "quiet-os" in str(a.get("script", ""))
+                    for a in (n.get("install") or []))}
     for idx, node in enumerate(nodes):
         declared = [parse_port(f"{e['port']}/{e['proto']}") for e in (node.get("listen") or [])]
         declared = [d for d in declared if d]
@@ -672,22 +729,29 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
             continue
         if is_windows_image(node.get("image", "")):
             # A POSIX script delivered to a Windows guest runs as PowerShell and dies on the
-            # first heredoc (measured on dev45). Windows is NOT unserved, though, and the
-            # distinction matters: a `domain-controller` carries `install: [{role: adds}]`, and
-            # AD DS brings DNS, the KDC, LDAP, SMB, the GC and W32Time as a consequence of the
-            # promotion. What is genuinely unserved is a Windows host with no promoting role.
-            promotes = any(isinstance(a, dict) and a.get("role")
-                           for a in (node.get("install") or []))
-            out["caveats"].append(
-                f"node {node['name']!r} (role {node.get('role')!r}) is a WINDOWS image, so it "
-                f"gets no `serve-*.sh`: the recipes are POSIX shell delivered through "
-                f"`run-script`, which a Windows guest runs as PowerShell. "
-                + ("Its ports are served by the AD promotion it does carry "
-                   "(`install: [{role: adds}]` -> DNS/KDC/LDAP/SMB/GC/W32Time)."
-                   if promotes else
-                   f"Its declared ports {[f'{p}/{t}' for p, t in declared]} are therefore "
-                   f"UNSERVED, and a client dialling them still draws ICMP port-unreachable. "
-                   f"A PowerShell recipe is scoped follow-on work, not a silent gap."))
+            # first heredoc (measured on dev45), so a Windows node gets its own PowerShell
+            # recipe (`services.render_windows_serve_script`): RDP, firewall groups for the
+            # ports Windows answers natively, an echo on the rest, and on the DC (whose AD DS
+            # ports the `role: adds` promotion serves) the SYSVOL probe file.
+            is_dc = any(isinstance(a, dict) and a.get("role") == "adds"
+                        for a in (node.get("install") or []))
+            sdir.mkdir(parents=True, exist_ok=True)
+            rel = f"scripts/serve-{node['name']}.ps1"
+            body = render_windows_serve_script(node["name"], declared, dc=is_dc)
+            (dest / rel).write_text(_fold_quiet(body, windows=True) if id(node) in quiet else body)
+            install = [a for a in (node.get("install") or [])
+                       if not (isinstance(a, dict) and ("serve-" in str(a.get("script", ""))
+                                                        or "quiet-os" in str(a.get("script", ""))))]
+            node["install"] = install + [{"script": rel}]
+            out["provenance"]["fields"][f"twin_config.nodes[{idx}].install.serve"] = {
+                "evidence_class": "compiler",
+                "signal": "synth/services.py render_windows_serve_script",
+                "reason": "a Windows node's declared listen set is served by its own services "
+                          "(RDP, SMB, DCOM) once its firewall admits the dial; ports no Windows "
+                          "service answers get an echo responder -- a compiler choice, not an "
+                          "observation.",
+                "ports": [f"{p}/{t}" for p, t in declared],
+            }
             continue
         # A `ServiceRenderError` from here is a BUG in the recipe table, not an operator error,
         # so it PROPAGATES rather than being demoted to a caveat -- a guard that reports instead
@@ -696,17 +760,19 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
                                   segment_cidr=segment_cidr.get(node.get("net")))
         sdir.mkdir(parents=True, exist_ok=True)
         rel = f"scripts/serve-{node['name']}.sh"
-        (dest / rel).write_text(render_serve_script(
+        body = render_serve_script(
             plan, zone_names=zone_names,
             segment_cidr=segment_cidr.get(node.get("net")),
-            origin=f"node group {node['name']!r}"))
+            origin=f"node group {node['name']!r}")
+        (dest / rel).write_text(_fold_quiet(body, windows=False) if id(node) in quiet else body)
         install = list(node.get("install") or [])
         # Idempotent: a re-cast must not stack duplicate actions, and the old `responder-*.sh`
         # spelling is filtered too so a folder carrying both never installs both.
         install = [a for a in install
                    if not (isinstance(a, dict)
                            and ("responder-" in str(a.get("script", ""))
-                                or "serve-" in str(a.get("script", ""))))]
+                                or "serve-" in str(a.get("script", ""))
+                                or "quiet-os" in str(a.get("script", ""))))]
         have_pkgs = {str(a.get("pkg")) for a in install if isinstance(a, dict) and a.get("pkg")}
         for action in install_actions(plan, rel):
             if action.get("pkg") in have_pkgs:
@@ -752,6 +818,211 @@ def _write_serve_scripts(out: dict, pit: dict, dest, personas: dict) -> None:
             f"rather than added: the declared listen set is the observed census (§2), and "
             f"widening it from the dial set is exactly the fabricated-listener defect the "
             f"server half exists to remove.")
+
+
+def _qualify_split_roles(out: dict, pit: dict) -> dict:
+    """Rename every role that sits on more than one segment to `<role>-<segment suffix>`, in the
+    twin config's nodes and `role:` assignments, and return a COPY of `pit` whose local entities
+    carry the same qualified roles (the original PIT is the IR and is never rewritten)."""
+    import copy
+
+    from aximprint.synth.compiler import _node_suffix
+    from aximprint.windowing.segments import segment_name
+
+    tc = out["twin_config"]["twin_config"]
+    seg_cidr = {sg["name"]: sg["cidr"] for sg in tc.get("segments", [])}
+    name_to_obs = {}
+    for e in pit.get("ir_entity") or []:
+        if e.get("segment"):
+            name_to_obs[segment_name(e["segment"])] = e["segment"]
+    segs_of: dict = {}
+    for n in tc.get("nodes", []):
+        if n.get("kind") == "router" or not n.get("role") or not n.get("net"):
+            continue
+        segs_of.setdefault(n["role"], set()).add(n["net"])
+    split = {r for r, ss in segs_of.items() if len(ss) > 1}
+    if not split:
+        return pit
+
+    def qual(role: str, seg_name: str) -> str:
+        obs = name_to_obs.get(seg_name) or seg_cidr.get(seg_name, seg_name)
+        return f"{role}-{_node_suffix(obs)}"
+
+    for n in tc.get("nodes", []):
+        if n.get("role") in split and n.get("net"):
+            n["role"] = qual(n["role"], n["net"])
+    prof = out["traffic_profile"]["traffic-profile"]
+    new_assignments = []
+    for a in prof.get("assignments", []):
+        if a.get("role") in split:
+            for seg in sorted(segs_of[a["role"]]):
+                new_assignments.append(dict(a, role=qual(a["role"], seg)))
+        else:
+            new_assignments.append(a)
+    prof["assignments"] = new_assignments
+    out["caveats"].append(
+        f"role(s) {sorted(split)} sit on more than one segment and are qualified per segment "
+        f"(`<role>-<segment>`), so personas address and are assigned to each group separately.")
+    from aximprint.synth.personas import BANDS_KEY, activity_bands
+
+    view = copy.deepcopy(pit)
+    # Bands are decided on the BASE role, as the compiler decided them when it named the nodes;
+    # recomputed over the qualified roles they would disagree with the node names.
+    view[BANDS_KEY] = activity_bands(pit)
+    for e in view.get("ir_entity") or []:
+        if e.get("role") in split and e.get("locality") == "local" and e.get("segment"):
+            e["role"] = qual(e["role"], segment_name(e["segment"]))
+    return view
+
+
+def _drop_indexed(out: dict, list_path: str, items: list, drop: set) -> list:
+    """`items` without the indices in `drop`, re-keying `out["provenance"]["fields"]` so every
+    surviving `<list_path>[i]...` key follows its item to the new index and the dropped items'
+    keys go with them. The provenance sidecar is keyed by list position; removing an item
+    without this would silently attach every later item's provenance to its neighbour."""
+    import re
+
+    keep = [i for i in range(len(items)) if i not in drop]
+    remap = {old: new for new, old in enumerate(keep)}
+    fields = (out.get("provenance") or {}).get("fields")
+    if isinstance(fields, dict):
+        pat = re.compile(rf"^{re.escape(list_path)}\[(\d+)\](.*)$")
+        rekeyed = {}
+        for key, val in fields.items():
+            m = pat.match(key)
+            if not m:
+                rekeyed[key] = val
+            elif int(m.group(1)) in remap:
+                rekeyed[f"{list_path}[{remap[int(m.group(1))]}]{m.group(2)}"] = val
+        out["provenance"]["fields"] = rekeyed
+    return [items[i] for i in keep]
+
+
+def _prune_unused_sink(out: dict, personas: dict, used: set) -> None:
+    """Drop internet-sink node groups no ASSIGNED persona dials, and the sink segment (with the
+    router's leg on it) when none is left.
+
+    The compiler emits the whole sink family (`SINK_BUCKETS`, 15 hosts) before any persona
+    exists, so it cannot know which sub-roles will be dialled. Measured on `pace-test`
+    (2026-11-19): the only assigned persona dialling out reached `internet-sink-1`/`-2`, while
+    `-4`/`-8` were named only by `cast-dns-resolver`, which a resolver never gets assigned (D5a)
+    -- twelve VMs that could generate and receive nothing. A sink group an operator later wants
+    is one re-cast away; a twin that deploys idle VMs misdescribes the network it was cast from.
+    """
+    from aximprint.synth.compiler import SINK_SEGMENT_NAME
+    from aximprint.synth.personas import SINK_ROLE
+
+    tc = out["twin_config"]["twin_config"]
+    dialled = {e.get("peer_role") for pid in used if pid in personas
+               for e in personas[pid]["persona"].get("emits", [])}
+    # A sink group that RUNS an assigned persona (the internet's clients) is used too.
+    hosting = {a.get("node") for a in (out.get("traffic_profile") or {})
+               .get("traffic-profile", {}).get("assignments", []) if a.get("node")}
+    dialled |= {n.get("role") for n in tc.get("nodes", []) if n.get("name") in hosting}
+    nodes = tc.get("nodes", [])
+    drop = {i for i, n in enumerate(nodes)
+            if str(n.get("role", "")).startswith(SINK_ROLE + "-") and n["role"] not in dialled}
+    if not drop:
+        return
+    gone = sorted(nodes[i]["role"] for i in drop)
+    tc["nodes"] = nodes = _drop_indexed(out, "twin_config.nodes", nodes, drop)
+    sink_left = any(str(n.get("role", "")).startswith(SINK_ROLE + "-") for n in nodes)
+    if not sink_left:
+        segs = tc.get("segments", [])
+        tc["segments"] = _drop_indexed(
+            out, "twin_config.segments", segs,
+            {i for i, sg in enumerate(segs) if sg.get("name") == SINK_SEGMENT_NAME})
+        conds = tc.get("conduits", [])
+        tc["conduits"] = _drop_indexed(
+            out, "twin_config.conduits", conds,
+            {i for i, c in enumerate(conds) if SINK_SEGMENT_NAME in (c.get("from"), c.get("to"))})
+        for n in nodes:
+            if n.get("nets"):
+                n["nets"] = [leg for leg in n["nets"] if leg.get("segment") != SINK_SEGMENT_NAME]
+    out["caveats"].append(
+        f"internet-sink group(s) {gone} were dropped: no assigned persona dials them"
+        + ("" if sink_left else f", so the {SINK_SEGMENT_NAME!r} segment and the router's leg on "
+           f"it went too") + ". Re-cast to restore them if a persona is assigned later.")
+
+
+def _install_client_tools(nodes: list, assignments: list, personas: dict) -> None:
+    """Give every node a `drive: command` persona lands on the Debian packages its client tools
+    need, as `pkg:` installs ahead of any script (`personas.client_packages`).
+
+    Without them the command driver refuses to start (it probes for each binary) and the host
+    generates nothing. Node-level, so every instance of a group gets them even when only some
+    instances carry the persona: a package nobody runs costs disk, a missing one costs the emit.
+    """
+    from aximprint.synth.personas import client_packages, node_instances
+
+    for a in assignments:
+        pkgs = client_packages(personas.get(a.get("persona"), {}))
+        if not pkgs:
+            continue
+        for node in nodes:
+            if a.get("role"):
+                hit = node.get("role") == a["role"]
+            else:
+                hit = a.get("node") in (node.get("name"), *node_instances(node))
+            if not hit:
+                continue
+            have = {i.get("pkg") for i in node.get("install") or [] if i.get("pkg")}
+            missing = [{"pkg": p} for p in pkgs if p not in have]
+            if missing:
+                node["install"] = missing + list(node.get("install") or [])
+
+
+def _fold_quiet(serve: str, *, windows: bool) -> str:
+    """`serve` with the quiet-os commands spliced in right after its error-mode line, in the
+    serve script's own line endings."""
+    from aximprint.synth.services import render_quiet_linux, render_quiet_windows
+
+    nl = "\r\n" if "\r\n" in serve else "\n"
+    mode = "$ErrorActionPreference" if windows else "set -eu"
+    quiet = [ln for ln in (render_quiet_windows() if windows else render_quiet_linux()).splitlines()
+             if ln.strip() and not ln.startswith("#") and not ln.startswith(mode)]
+    lines = serve.split(nl)
+    at = next(i for i, ln in enumerate(lines) if ln.startswith(mode)) + 1
+    block = ["# --- quiet-os: OS chatter the source host never showed "
+             "(`services.render_quiet_*`)", *quiet, ""]
+    return nl.join(lines[:at] + block + lines[at:])
+
+
+def _quiet_idle_nodes(nodes: list, assignments: list, dest, caveats: list) -> None:
+    """Silence the OS chatter a twin VM makes on its own and its source host did not
+    (`services.render_quiet_linux`/`render_quiet_windows`): every Windows node, and every Linux
+    node no assignment gives a persona. Appended AFTER the node's other installs."""
+    from aximprint.synth.personas import node_instances
+    from aximprint.synth.responder import is_windows_image
+    from aximprint.synth.services import (QUIET_LINUX_SCRIPT, QUIET_WINDOWS_SCRIPT,
+                                          render_quiet_linux, render_quiet_windows)
+
+    roles = {a["role"] for a in assignments if a.get("role")}
+    named = {a["node"] for a in assignments if a.get("node")}
+    wrote: set = set()
+    quieted = 0
+    for node in nodes:
+        role = str(node.get("role") or "")
+        if role.startswith("internet-sink") or not role:
+            continue
+        windows = is_windows_image(node.get("image", ""))
+        has_persona = role in roles or bool(named & {node.get("name"), *node_instances(node)})
+        serves_ntp = any(e.get("port") == 123 for e in node.get("listen") or [])
+        if not windows and (has_persona or serves_ntp):
+            continue
+        rel = QUIET_WINDOWS_SCRIPT if windows else QUIET_LINUX_SCRIPT
+        if rel not in wrote:
+            (dest / "scripts").mkdir(parents=True, exist_ok=True)
+            (dest / rel).write_text(render_quiet_windows() if windows else render_quiet_linux())
+            wrote.add(rel)
+        install = [a for a in (node.get("install") or [])
+                   if not (isinstance(a, dict) and "quiet-os" in str(a.get("script", "")))]
+        node["install"] = install + [{"script": rel}]
+        quieted += 1
+    if quieted:
+        caveats.append(f"{quieted} node group(s) get `quiet-os` (no time sync on persona-less Linux "
+                       f"nodes; no SSDP/UPnP/WS-Discovery on Windows): the source showed none of "
+                       f"that chatter from them.")
 
 
 def _drop_unsynthesized_roles(prof: dict, personas: dict, caveats: list) -> list[str]:
@@ -855,12 +1126,31 @@ def cmd_cast(args) -> int:
     # dialled them.
     from aximprint.synth.personas import (CHATTER_VARIANT_SUFFIX, LOCAL_VARIANT_SUFFIX,
                                           activity_bands, local_population, plan_assignments,
-                                          synthesize_personas)
+                                          synthesize_personas, drop_undrivable_emits)
+
+    # ONE ROLE, SEVERAL SEGMENTS -> one role per segment. A persona addresses its peers by role
+    # alone, and a twin node's role is what a persona is assigned by, so a `web-tier` on three
+    # segments was one undifferentiated target and two user LANs were one 6-host persona
+    # (measured on `tier-test`, 2026-11-20: the internet's clients aimed at the lab web server
+    # instead of the DMZ's). Done HERE, after `compile_twin`, because the compiler's catalog
+    # lookups (image, installs, recipes) need the base role; done to the persona synthesis's
+    # view of the PIT too, so personas, peers and assignments all speak the qualified names.
+    persona_pit = _qualify_split_roles(out, pit)
 
     image_of = {n.get("role"): n.get("image", "")
                 for n in out["twin_config"]["twin_config"].get("nodes", [])
                 if n.get("role")}
-    personas = synthesize_personas(pit, image_of=image_of, chatter=not args.no_chatter)
+    from aximprint.synth.personas import domain_context
+
+    personas = synthesize_personas(persona_pit, image_of=image_of, chatter=not args.no_chatter,
+                                   domain=domain_context(out["twin_config"]))
+    personas, undrivable = drop_undrivable_emits(personas)
+    if undrivable:
+        out["caveats"].append(
+            f"{len(undrivable)} emit(s) dropped from command personas: their real client tool "
+            f"cannot put that transport on the wire (e.g. QUIC, 443/udp, is not curl's), and a "
+            f"substitute protocol would be one the source never spoke -- "
+            f"{'; '.join(undrivable[:8])}{'; ...' if len(undrivable) > 8 else ''}")
     if personas:
         nodes_all = out["twin_config"]["twin_config"].get("nodes", [])
         # Re-point every assignment at its synthesized persona. A role with no dial evidence
@@ -878,7 +1168,7 @@ def cmd_cast(args) -> int:
         # assignment covers every host of a role alike, which is exactly the flattening both
         # exist to undo.
         prof["assignments"] = plan_assignments(
-            nodes_all, personas, local_population(pit, activity_bands(pit)),
+            nodes_all, personas, local_population(persona_pit, activity_bands(persona_pit)),
             prof.get("assignments", []))
         _drop_unsynthesized_roles(prof, personas, out["caveats"])
 
@@ -892,6 +1182,21 @@ def cmd_cast(args) -> int:
         suffixes = (LOCAL_VARIANT_SUFFIX, CHATTER_VARIANT_SUFFIX)
         personas = {pid: doc for pid, doc in personas.items()
                     if pid in used or not pid.endswith(suffixes)}
+
+        # The internet's clients (`personas.internet_client_persona`) run on ONE sink host --
+        # the smallest group, `internet-sink-1`, when the compiler emitted it.
+        from aximprint.synth.personas import INTERNET_CLIENT_PERSONA, SINK_ROLE
+
+        if INTERNET_CLIENT_PERSONA in personas:
+            host = next((n["name"] for n in nodes_all
+                         if n.get("role") == f"{SINK_ROLE}-1"), None)
+            if host:
+                prof["assignments"].append({"node": host, "persona": INTERNET_CLIENT_PERSONA,
+                                            "schedule": "24x7"})
+                used.add(INTERNET_CLIENT_PERSONA)
+        _install_client_tools(nodes_all, prof["assignments"], personas)
+        _quiet_idle_nodes(nodes_all, prof["assignments"], dest, out["caveats"])
+        _prune_unused_sink(out, personas, used)
 
         pdir = dest / "personas"
         pdir.mkdir(parents=True, exist_ok=True)
@@ -1077,6 +1382,59 @@ def cmd_assertions(args) -> int:
     print(json.dumps({"store": args.store, **summary}, indent=2))
     return 0
 
+
+def _import_dimensions(store_path: str, dims: dict, base: str, *, site=None) -> dict:
+    """Write a dimension read into a belief store: the site skeleton (`site_facts`) when given,
+    and the per-address `imported` facts (`ingest/axquery/dimensions.py::project`) -- listens and
+    roles always; segment membership only WITHOUT a skeleton, since windowing already assigned
+    the declared subnets when there is one."""
+    from aximprint.ingest.axquery.dimensions import project
+
+    store = BeliefStore(store_path)
+    try:
+        con = store.con
+        lo, hi = con.execute("SELECT min(window_start), max(window_start) FROM node_features"
+                             ).fetchone()
+        if lo is None:
+            raise SystemExit(f"aximprint: {store_path} holds no windows; ingest flows first")
+        # The last window's END: windows are hourly (`WindowManager`'s default width).
+        span = (float(lo), float(hi) + 3600.0)
+        subjects = {e for (e,) in con.execute(
+            "SELECT DISTINCT entity FROM node_features").fetchall()}
+        listens: dict[str, set[str]] = {}
+        for subj, obj in con.execute("SELECT DISTINCT subject, object FROM assertions "
+                                     "WHERE predicate='listens_on' AND evidence_class <> ?",
+                                     ("imported",)).fetchall():
+            listens.setdefault(subj, set()).add(obj)
+        snapshot, stats = project(dims, as_of=float(lo), span=span,
+                                  source=f"axquery-dimensions:{base}",
+                                  subjects=subjects, observed_listens=listens,
+                                  segments=site is None)
+        summary = store.write_reference_snapshot(snapshot)
+        if site is not None:
+            summary.update(store.write_site_facts(site.source, site.rows()))
+            summary["site"] = {"subnets": [x.cidr for x in site.subnets],
+                               "routers": {r.id: list(r.legs) for r in site.routers},
+                               "declined": site.declined}
+    finally:
+        store.close()
+    return {"read": {k: len(v) for k, v in dims.items()}, "projected": stats, **summary}
+
+
+def cmd_dimensions(args) -> int:
+    """Read axquery's dimension tables (`ingest/axquery/dimensions.py`) into an EXISTING belief
+    store as `imported` facts (flows first, dimensions after -- the `imprint-v2-flows-first`
+    shape). `ingest --dimensions` is the dimensions-first path. Replace-by-source."""
+    from aximprint.ingest.axquery.dimensions import read_dimensions, save_raw
+    from aximprint.ingest.axquery.sources import AxQuerySource
+
+    src = AxQuerySource(args.source)
+    dims = read_dimensions(src)
+    out = _import_dimensions(args.store, dims, src.base)
+    raw = Path(f"{args.store}.axquery-dimensions.json")
+    save_raw(dims, raw)
+    print(json.dumps({"store": args.store, "raw": str(raw), **out}, indent=2, default=str))
+    return 0
 
 def _resolve_reference_subjects(store, snapshot, dataclasses):
     """Map a reference document's IR `entity_key`s onto the belief store's own subject ids.
@@ -1299,6 +1657,16 @@ def main(argv=None) -> int:
                          "and what it was written to. Operator-declared: nothing in traffic "
                          "identifies it. Two captures declaring one network may be compared and "
                          "merged across vantages; without it, only identical sources compare")
+    pi.add_argument("--dimensions", action="store_true",
+                    help="axquery only: read the source's dimension tables (subnets, devices, "
+                         "addresses) FIRST and window the flows inside that site skeleton -- "
+                         "declared DHCP subnets become the segments, their routers and gateways "
+                         "reach the cast (`aximprint/site.py`)")
+    pi.add_argument("--scope", action="append", default=[], metavar="CIDR",
+                    help="repeatable: the address space of the network being discovered, on a "
+                         "shared sensor. A flow is kept when either endpoint is inside; an "
+                         "identity/service fact when its address is. Drops are counted and "
+                         "printed. Default: no filter")
     pi.add_argument("--window", type=int, default=3600, help="window seconds (default 3600)")
     pi.add_argument("--subbuckets", type=int, default=12)
     pi.set_defaults(fn=cmd_ingest)
@@ -1475,6 +1843,14 @@ def main(argv=None) -> int:
     pn_i.add_argument("file", metavar="FILE")
     pn_i.add_argument("--store", default="imprint.duckdb", help="belief store path")
     pn.set_defaults(fn=cmd_assertions)
+
+    pdm = sub.add_parser(
+        "dimensions",
+        help="read an axquery source's dimension tables (subnets, addresses, devices) into a "
+             "belief store as `imported` facts")
+    pdm.add_argument("--source", required=True, help="axquery:<base-url>")
+    pdm.add_argument("--store", default="imprint.duckdb", help="belief store path")
+    pdm.set_defaults(fn=cmd_dimensions)
 
     pg = sub.add_parser("merge", help="combine PITs across vantages, or across time")
     pg.add_argument("--store", default="imprint-ir.duckdb", help="IR store path")

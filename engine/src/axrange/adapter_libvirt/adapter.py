@@ -724,6 +724,19 @@ class LibvirtAdapter:
                 error_class="router-config-failed",
             )
         result: dict[str, Any] = {"configured": True}
+        routes = inp.get("static_routes") or []
+        if routes:  # tiered Debian routing (planner/routes.py), same guest script as Proxmox
+            from axrange.adapter_proxmox.rest import router_routes_script
+
+            rres = ga.exec(guest, ["/bin/bash", "-c", router_routes_script(routes)],
+                           timeout_s=op.timeout_s or 300)
+            rout = (rres.stdout or "") + (rres.stderr or "")
+            if rres.exit_code != 0 or f"AXR_ROUTES_OK n={len(routes)}" not in rout:
+                raise AdapterError(
+                    f"configure-router: {guest} static routes failed (exit {rres.exit_code}): {rout[:300]}",
+                    error_class="router-config-failed",
+                )
+            result["routes"] = len(routes)
         phase = self._apply_egress_policy(guest, inp.get("egress"), ga, op)
         if phase is not None:
             result["egress_phase"] = phase

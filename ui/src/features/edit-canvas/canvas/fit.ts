@@ -1,7 +1,9 @@
 /**
- * The refit after a fold opens or closes (R5-2, 2026-11-08): the view goes to the router plus the
- * row that changed (an open site's row, or the router's rail), padded, and never below 50 % zoom.
- * A row too wide for 50 % is shown from its left edge, and the operator pans the rest.
+ * The refit after a fold opens or closes (R5-2, 2026-11-08; 2026-11-29): when the whole drawing
+ * still fits the view as it stands, the view stays; when it does not, the view animates to fit the
+ * whole drawing, padded -- unless that needs less than 50 % zoom, when it goes to the router plus
+ * the row that changed (an open site's row, or the router's rail) instead, padded, never below
+ * 50 %. A row too wide for 50 % is shown from its left edge, and the operator pans the rest.
  */
 import type { CanvasNode, Placement } from "./placement";
 
@@ -55,4 +57,24 @@ export function foldViewport(b: Box, view: { width: number; height: number }, op
   const x = b.w * zoom <= view.width - 2 * gutterX ? view.width / 2 - (b.x + b.w / 2) * zoom : gutterX - b.x * zoom;
   const y = b.h * zoom <= view.height - 2 * gutterY ? view.height / 2 - (b.y + b.h / 2) * zoom : gutterY - b.y * zoom;
   return { zoom, x, y };
+}
+
+/** The view after fold `key` opened or closed (`foldRefit` above): `null` when the drawing already
+ *  fits the `current` view; else the whole drawing fitted, padded; else (below `minZoom`) the
+ *  carrier and the changed row, or `null` when they are already in view. Pure. */
+export function foldRefitViewport(placement: Pick<Placement, "nodes" | "rows">, key: string, view: { width: number; height: number }, current: Viewport, opts: { padding?: number; minZoom?: number; maxZoom?: number } = {}): Viewport | null {
+  const inView = (b: Box) => {
+    const x = -current.x / current.zoom;
+    const y = -current.y / current.zoom;
+    return b.x >= x - 0.5 && b.y >= y - 0.5 && b.x + b.w <= x + view.width / current.zoom + 0.5 && b.y + b.h <= y + view.height / current.zoom + 0.5;
+  };
+  const all = boundsOf(placement.nodes, placement.nodes.map((n) => n.id));
+  if (!all || inView(all)) return null;
+  const pad = opts.padding ?? FOLD_FIT_PADDING;
+  const minZoom = opts.minZoom ?? FOLD_FIT_MIN_ZOOM;
+  const fit = Math.min(view.width / Math.max(1, all.w * (1 + 2 * pad)), view.height / Math.max(1, all.h * (1 + 2 * pad)));
+  if (fit >= minZoom) return foldViewport(all, view, opts);
+  const ids = foldFitTargets(placement, key);
+  const focus = ids ? boundsOf(placement.nodes, ids) : null;
+  return focus && !inView(focus) ? foldViewport(focus, view, opts) : null;
 }

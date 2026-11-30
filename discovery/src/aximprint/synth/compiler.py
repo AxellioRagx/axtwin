@@ -78,6 +78,7 @@ import hashlib
 import ipaddress
 import itertools
 import json
+from collections import Counter
 import statistics
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -102,6 +103,7 @@ from aximprint.operator_assertions import (
 )
 from aximprint.synth.personas import SINK_BUCKETS, sink_sub_role
 from aximprint.synth.services import LAB_REALM, listen_specs, parse_port
+from aximprint.windowing.segments import segment_of
 
 #: The sidecar's own version, and the ONLY schema string this package declares.
 #:
@@ -911,6 +913,77 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
         return seg if seg and _is_ipv4_network(seg) else None
 
     placed = [e for e in pit["ir_entity"] if e["locality"] == "local" and _segment_of(e)]
+
+    # THE GATEWAY ADDRESS IS THE ROUTER'S LEG, not one more host. axRange gives every router leg
+    # its segment's `network+1` (`TwinConfigSegment.gateway`), so the twin's `gw` takes that
+    # address whatever the cast says; an observed entity AT that address with no role and nothing
+    # it was seen serving is that same router seen from the wire (ARP, ICMP, a resolver query
+    # forwarded to it), and casting it as a node deploys a second VM for one device. Measured on
+    # `pace-test` through XPress-SW-A (2026-11-19): `10.72.2.1` (82 ARP rows, one ICMP) became an
+    # `unroled-endpoint`, so the cast's server LAN carried 4 hosts against the twin's 3; the
+    # trex-test cast had one on each of its three segments. A router that also DIALS (its own
+    # resolver or time source) is inferred `generic-endpoint` -- "consumes services, serves
+    # none" -- which is just as true of a router, so that role folds too. An entity at `.1` with
+    # any other role or a listen set is kept -- that is a server, and the conflict is the
+    # operator's to see -- and so is one an assertion names.
+    def _is_gateway_leg(entity) -> bool:
+        seg = _segment_of(entity)
+        addrs = json.loads(entity.get("addresses") or "[]")
+        # A leg the SITE SKELETON declares (`ir_site`, dimensions first) is the router whatever
+        # it was seen doing -- corp's gateway also answers DNS and DHCP -- so it folds without
+        # the role/listen test below; what it served is reported (`declared_leg_services`).
+        if len(addrs) == 1 and addrs[0] in declared_legs:
+            if json.loads(entity.get("listen_ports") or "[]"):
+                declared_leg_services[addrs[0]] = json.loads(entity["listen_ports"])
+            return True
+        if entity.get("role") not in (None, "generic-endpoint"):
+            return False
+        if json.loads(entity.get("listen_ports") or "[]"):
+            return False
+        if aview is not None and aview.host_fields(entity["entity_key"]):
+            return False
+        addrs = json.loads(entity.get("addresses") or "[]")
+        # A router leg named by its MAC (IR `1.7`): an address whose own frames carry a MAC some
+        # routed flow arrived from. Catches the legs `.1` does not -- a transit link's second
+        # router, a gateway on another host number.
+        if len(addrs) == 1 and addrs[0] in mac_router_legs:
+            return True
+        gw_ip = str(ipaddress.ip_network(seg, strict=False).network_address + 1)
+        return addrs == [gw_ip]
+
+    # The sink's own numbers, from THIS PIT (they were CorpAPCN's -- "85%", "7 of 132 hosts,
+    # max 53" -- printed into every cast's caveat and provenance whatever it was cast from).
+    _loc = {e["entity_key"]: e["locality"] for e in pit["ir_entity"]}
+    _from_local = [ed for ed in pit.get("ir_edge") or [] if _loc.get(ed["src_key"]) == "local"]
+    _ext_edges = [ed for ed in _from_local if _loc.get(ed["dst_key"]) != "local"]
+    ext_share_pct = round(100 * len(_ext_edges) / len(_from_local)) if _from_local else 0
+    ext_fanout = Counter()
+    for _src, _dst in {(ed["src_key"], ed["dst_key"]) for ed in _ext_edges}:
+        ext_fanout[_src] += 1
+    ext_over = [n for n in ext_fanout.values() if n > sum(SINK_BUCKETS)]
+
+    from aximprint.synth.routers import router_leg_addresses
+
+    mac_router_legs = router_leg_addresses(pit.get("ir_route") or [], pit.get("ir_l2") or [])
+    from aximprint.site import Site
+
+    site = Site.from_rows(pit.get("ir_site") or [])
+    declared_legs = {leg for r in site.routers for leg in r.legs}
+    declared_leg_services: dict[str, list] = {}
+    gateway_legs = sorted(e["entity_key"] for e in placed if _is_gateway_leg(e))
+    if gateway_legs:
+        placed = [e for e in placed if e["entity_key"] not in gateway_legs]
+        caveats.append(
+            f"{len(gateway_legs)} observed address(es) at a segment's gateway position "
+            f"({', '.join(k.partition(':')[2] for k in gateway_legs)}) carry no role and serve "
+            f"nothing; each is the router leg the {GATEWAY_NAME!r} node takes (axRange assigns "
+            f"network+1 to a router leg) and is folded into it rather than cast as a host.")
+    if declared_leg_services:
+        caveats.append(
+            f"{len(declared_leg_services)} router leg(s) the site skeleton declares were also seen "
+            f"SERVING, and fold into the router regardless (a router leg is the router): "
+            f"{dict(sorted(declared_leg_services.items()))}. The twin's router does not run those "
+            f"services; a client that used them reaches nothing there.")
     v6_segments = sorted({e["segment"] for e in pit["ir_entity"]
                           if e["locality"] == "local" and e["segment"]
                           and not _is_ipv4_network(e["segment"])})
@@ -1216,8 +1289,19 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             raise ValueError(
                 f"relocate: {len(live_sorted)} segments exceed the 256 a /16 can carry as /24s"
             )
-        for i, sg in enumerate(live_sorted):
-            reloc[sg["cidr"]] = f"{base[0]}.{base[1]}.{i}.0/24"
+        # The PREFIX LENGTH is kept (2026-11-29): a DHCP-declared /20 relocated to a /24 would
+        # change every guest's mask. Each segment takes an aligned block of /24 slots its own
+        # size (a /20 = 16 slots); anything narrower than a /24 still takes one whole slot.
+        cursor = 0
+        for sg in live_sorted:
+            bits = int(sg["cidr"].partition("/")[2] or 24)
+            span = 1 << max(0, 24 - bits)
+            cursor = -(-cursor // span) * span
+            if cursor + span > 256:
+                raise ValueError(f"relocate: segment {sg['cidr']} does not fit in the /16 "
+                                 f"after {cursor} /24 slots")
+            reloc[sg["cidr"]] = f"{base[0]}.{base[1]}.{cursor}.0/{min(bits, 24)}"
+            cursor += span
 
     def _cidr(observed: str) -> str:
         return reloc.get(observed, observed)
@@ -1240,6 +1324,7 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
 
 
     segments, pruned_segments, unmeasured_segments = [], [], []
+    seg_name_of: dict[str, str] = {}      # observed CIDR -> emitted segment name (router tree)
     asserted_segment_names: list[str] = []
     for seg in all_segments:
         if seg["cidr"] not in live_cidrs:
@@ -1275,6 +1360,7 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             if pit_row.get("vantage"):
                 seg_entry["vantage"] = pit_row["vantage"]
         segments.append(seg_entry)
+        seg_name_of[seg["cidr"]] = name_value
         if name_record is not None:
             aview.mark("override", seg["cidr"], "name")
             # `name` has no provenance row on a segment nobody asserted, and gains one only here.
@@ -1708,8 +1794,8 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             prov(f"twin_config.nodes[{idx}]", COMPILER_CLASS,
                  "synth/personas.py SINK_BUCKETS",
                  reason=f"synthetic: part of the internet sink (GAP-C17). {count} host(s) "
-                        f"holding role {role!r}, which exists so personas can aim the 85% of "
-                        f"this source's conversation that leaves the network at something "
+                        f"holding role {role!r}, which exists so personas can aim the "
+                        f"{ext_share_pct}% of this source's conversation that leaves the network at something "
                         f"INSIDE the twin. Sizes are binary (1/2/4/8) so a persona composes "
                         f"any external fan-out in 1..15 from `peer_scope: all` emits.")
         else:
@@ -2084,7 +2170,38 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # only when there is a segment for it to be on — a router with an empty `nets:` is not a
     # degraded twin, it is an invalid document, and emitting one would turn "this filter left
     # nothing" into a schema error at deploy time instead of a caveat here.
-    if segments:
+    # TIERED ROUTERS, when the routed-topology evidence (IR `1.7`: TTL hops and router MACs)
+    # shows more than one router between the twin's segments -- `synth/routers.py` rebuilds the
+    # tree. Otherwise the single synthetic `gw` below, exactly as before (a Zeek source carries
+    # no TTL, and a one-router network needs no tree).
+    tree = None
+    if segments and pit.get("ir_route"):
+        from aximprint.ir.locality import onlink_addresses
+        from aximprint.synth.routers import build_router_tree
+
+        # Segments the vantage saw ON-LINK (own MACs): a flow between two of them was captured
+        # on both, which changes how its TTLs read (`routers._observations`).
+        widen = _widener(list(seg_name_of))
+        onlink_segs = {widen(c) for c in
+                       (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
+        # A NAT box the site skeleton names (`Site.nat`: one address, traffic arriving hops
+        # deep) is the END of what the vantage can see -- the routers behind it are hidden and
+        # the twin cannot stand them up, so its flows read as 0 hops from it.
+        nat = {m.lower() for m in site.nat}
+        routes = [{**r, "src_segment": widen(r.get("src_segment")),
+                   "dst_segment": widen(r.get("dst_segment")),
+                   "src_hops": 0 if (r.get("src_mac") or "").lower() in nat else r.get("src_hops"),
+                   "dst_hops": 0 if (r.get("dst_mac") or "").lower() in nat else r.get("dst_hops")}
+                  for r in pit["ir_route"]]
+        tree = build_router_tree(routes,
+                                 [c for c in seg_name_of if c != SINK_CIDR], onlink=onlink_segs)
+    if segments and tree is not None:
+        _emit_router_tree(tree, pit, nodes, segments, seg_name_of, conduits_ref=None,
+                          prov=prov, caveats=caveats, cidr_of=_cidr, pit_row=pit_row,
+                          relocated=bool(reloc))
+        _anchor_declared_routers(site, nodes, segments, seg_name_of, prov=prov,
+                                 caveats=caveats)
+    elif segments:
         gw_idx = len(nodes)
         # EVERY segment, INCLUDING the internet sink's — and that contradicts
         # `docs/JOURNAL_corpapcn_fidelity.md` GAP-C17, which specified "a segment the gw does
@@ -2129,14 +2246,24 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
             f"the {len(sink_groups)} {sorted(sink_groups)} node group(s) on segment "
             f"{SINK_SEGMENT_NAME!r} ({SINK_CIDR}, {sum(SINK_BUCKETS)} hosts) are SYNTHETIC and "
             f"observe nothing (GAP-C17). They stand in for every destination outside the twin — "
-            f"85% of this source's edges — so personas have somewhere to put outbound traffic "
-            f"other than each other. Reached by ROLE only: axRange personas cannot name an "
-            f"address, so no synthetic traffic can leave for a real network. Fan-out is "
-            f"expressible up to {sum(SINK_BUCKETS)} distinct external peers per host; 7 of the "
-            f"132 source hosts with external conversations exceed that (the 16..53 tail, max 53) "
-            f"and are clamped, so the busiest hosts' external fan-out is UNDER-represented. Its "
+            f"{ext_share_pct}% of this source's edges — so personas have somewhere to put "
+            f"outbound traffic other than each other. Reached by ROLE only: axRange personas "
+            f"cannot name an address, so no synthetic traffic can leave for a real network. "
+            f"Fan-out is expressible up to {sum(SINK_BUCKETS)} distinct external peers per host; "
+            + (f"{len(ext_over)} of the {len(ext_fanout)} source hosts with external "
+               f"conversations exceed that (max {max(ext_over)}) and are clamped, so the busiest "
+               f"hosts' external fan-out is UNDER-represented. " if ext_over else
+               f"none of the {len(ext_fanout)} source hosts with external conversations exceeds "
+               f"it (max {max(ext_fanout.values(), default=0)}). ")
+            + f"Its "
             f"own segment is NOT tapped — see the tap-plan caveat below for why that loses "
             f"nothing.")
+
+    _split_wide_routers(nodes, segments, pit, cidr_of=_cidr, prov=prov, caveats=caveats,
+                        widen=_widener(list(seg_name_of)))
+    _declared_gateways(site, segments, seg_name_of, cidr_of=_cidr, prov=prov,
+                       caveats=caveats)
+    _name_shared_segment_gateways(nodes, segments, prov=prov, caveats=caveats)
 
     # -- conduits ---------------------------------------------------------------
     seg_of = {e["entity_key"]: e["segment"] for e in placed}
@@ -2467,7 +2594,30 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
     # (the flows are still captured at their source), and the sink hosts still materialize
     # carrying `segment = SINK_CIDR`, which is what the fingerprint's twin-side locality
     # override resolves against — it keys on the CIDR an entity reports, not on being tapped.
-    tapped = [s for s in segments if s["cidr"] != SINK_CIDR]
+    #
+    # THE EQUIVALENT VANTAGE (2026-11-25). The source capture saw some segments ON-LINK (a host's
+    # own MAC at zero routed hops, `ir_l2`) and every other one only through a router. Tapping
+    # every twin segment captures what the source never could -- a routed flow twice, and the
+    # inside of segments the source saw only from afar -- so the re-capture of a cast drifts from
+    # its source by construction. Bind only the segments the source saw on-link; the twin is then
+    # observed from where the source was observed, and re-discovery sees the same on-link /
+    # off-link split. A PIT with no L2 evidence (a sensor that reports no MACs) keeps the old
+    # every-segment plan: nothing says where its vantage was.
+    from aximprint.ir.locality import onlink_addresses
+    _widen = _widener(list(seg_name_of))
+    onlink_cidrs = {_cidr(_widen(c)) for c in
+                    (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
+    tapped = [s for s in segments if s["cidr"] != SINK_CIDR
+              and (not onlink_cidrs or s["cidr"] in onlink_cidrs)]
+    if onlink_cidrs:
+        offlink = sorted(s["name"] for s in segments
+                         if s["cidr"] != SINK_CIDR and s["cidr"] not in onlink_cidrs)
+        if offlink:
+            caveats.append(
+                f"tap plan binds the equivalent vantage: {len(tapped)} segment(s) the source "
+                f"capture saw ON-LINK. {len(offlink)} segment(s) it saw only through a router "
+                f"are not tapped ({', '.join(offlink[:12])}{', ...' if len(offlink) > 12 else ''}), "
+                f"so a re-capture of this twin observes what the source observed.")
     tap_plan = {"tap-plan": {
         "target": twin_id,
         "bindings": [_cast_tap_binding(s, pit_row) for s in tapped]}}
@@ -2625,6 +2775,381 @@ def compile_twin(pit: dict, *, max_count: Optional[int] = None,
                            "population": population_block,
                            "fields": dict(sorted(provenance.items()))},
             "caveats": caveats}
+
+
+def _emit_router_tree(tree, pit, nodes, segments, seg_name_of, *, conduits_ref, prov, caveats,
+                      cidr_of, pit_row, relocated: bool = False) -> None:
+    """Emit the rebuilt routers (and the transit segments between them) in place of `gw`.
+
+    Naming is by size, not by guess: the router with the most legs is `gw` (the name every
+    downstream reader already expects for "the" router), the rest `gw-2`, `gw-3`, ... in order of
+    legs then tree id. A segment no routed flow placed in the tree hangs off `gw`; the internet
+    sink hangs off the router the near external peers were seen behind (`routers.EXT`), else `gw`.
+    Observed transit links keep the /24 their router legs' addresses fall in; links nobody
+    captured get /29s from `routers.INVENTED_TRANSIT_SPACE`.
+    """
+    from aximprint.synth.routers import (EXT, invented_transit_cidrs, transit_cidr)
+    from aximprint.windowing.segments import segment_name
+
+    routers = tree.routers
+    order = sorted(routers, key=lambda r: (-len(routers[r]), r[0], int(r[1:])))
+    names = {r: (GATEWAY_NAME if i == 0 else f"{GATEWAY_NAME}-{i + 1}")
+             for i, r in enumerate(order)}
+    live = [sg["cidr"] for sg in segments]
+    _obs, transit_macs = _route_transits(pit["ir_route"])
+    leg_name: dict[str, str] = {c: n for c, n in seg_name_of.items()}
+    widen = _widener(list(seg_name_of))
+    invented = [v for v in tree.invented_transits()]
+    new_cidrs = invented_transit_cidrs(len(invented), live + [SINK_CIDR])
+    for vid, cidr in zip(invented, new_cidrs):
+        name = f"transit-{vid[1:]}"
+        segments.append({"name": name, "cidr": cidr, "zone_type": ZONE_TYPE,
+                         "source": "unconfirmed"})
+        prov(f"twin_config.segments[{len(segments) - 1}].cidr", COMPILER_CLASS,
+             "synth/routers.py INVENTED_TRANSIT_SPACE",
+             reason="synthetic: a router-to-router link the hop counts imply and no capture "
+                    "crossed; its address is invented")
+        leg_name[vid] = name
+    for vid in sorted(v for v in tree.kind if v.startswith("X:")):
+        cidr = widen(transit_cidr(vid, transit_macs.get(vid, ()), pit.get("ir_l2") or []))
+        if cidr and cidr in seg_name_of:
+            leg_name[vid] = seg_name_of[cidr]
+            continue
+        # A relocated cast moves every observed segment out of the source's space; a transit's
+        # /24 is not in the relocation map, so it moves to the invented space instead.
+        if relocated or not cidr or any(
+                ipaddress.ip_network(cidr).overlaps(ipaddress.ip_network(c))
+                for c in live + [SINK_CIDR]):
+            cidr = invented_transit_cidrs(1, [sg["cidr"] for sg in segments] + [SINK_CIDR])[0]
+        name = segment_name(cidr)
+        segments.append({"name": name, "cidr": cidr, "zone_type": ZONE_TYPE,
+                         "source": "discovered",
+                         **({"vantage": pit_row["vantage"]} if pit_row.get("vantage") else {})})
+        prov(f"twin_config.segments[{len(segments) - 1}].cidr", "observed",
+             "ir_route transit + ir_l2",
+             reason="a router-to-router link captured mid-path: both sides of its flows arrived "
+                    "routed, and its two router MACs bind to addresses in this /24")
+        leg_name[vid] = name
+    sink_router = next((r for r in order if EXT in routers[r]), order[0])
+    placed = {leg_name[v] for r in order for v in routers[r] if v in leg_name}
+    for i, r in enumerate(order):
+        legs = [leg_name[v] for v in routers[r] if v in leg_name]
+        if i == 0:
+            legs += [sg["name"] for sg in segments
+                     if sg["name"] not in placed and sg["cidr"] != SINK_CIDR]
+        if r == sink_router and any(sg["cidr"] == SINK_CIDR for sg in segments):
+            legs.append(SINK_SEGMENT_NAME)
+        idx = len(nodes)
+        nodes.append({"name": names[r], "role": "gw", "kind": "router",
+                      "image": DEFAULT_NODE["image"],
+                      "nets": [{"segment": n} for n in dict.fromkeys(legs)],
+                      "source": "discovered",
+                      **({"vantage": pit_row["vantage"]} if pit_row.get("vantage") else {})})
+        prov(f"twin_config.nodes[{idx}]", "observed", "ir_route (TTL hops) + router MACs",
+             reason="a router of the tree the TTL hop counts and router-leg MACs force "
+                    "(synth/routers.py)")
+    caveats.append(
+        f"{len(order)} routers rebuilt from TTL hop counts and router-leg MACs "
+        f"({', '.join(names[r] for r in order)}); {len(invented)} transit link(s) between them "
+        f"were never captured and carry invented /29s. "
+        + (f"{len(tree.mismatches)} observed distance(s) the tree does not reproduce: "
+           f"{tree.mismatches[:5]}." if tree.mismatches else
+           "Every observed router distance is reproduced."))
+
+
+#: Legs one cast router may carry. Proxmox gives a guest 32 NICs (`net0`..`net31`); every twin
+#: router also takes a WAN uplink, and one more is kept spare. Measured 2026-11-25: new-corp's hub
+#: `gw` gatewayed 36 segments (the source's sensor sat on a trunk of ~27 VLANs) and its
+#: `configure-cloud-init` was refused with HTTP 400 "Parameter verification failed".
+MAX_ROUTER_LEGS = 30
+
+
+def _declared_gateways(site, segments, seg_name_of, *, cidr_of, prov, caveats) -> None:
+    """Give a segment the gateway its DHCP server declares (`ir_site`, dimensions first).
+
+    The engine binds a segment's `gateway:` to its first router leg, and without one picks
+    network+1 -- which is wrong for corp's 10.20.192.0/20, whose DHCP gateway is 10.20.196.1.
+    Relocation keeps the gateway's OFFSET in its subnet, so the twin's hosts and router agree on
+    the same host number the source used.
+    """
+    named = []
+    for sub in site.subnets:
+        if not sub.gateway or sub.cidr not in seg_name_of:
+            continue
+        name = seg_name_of[sub.cidr]
+        idx = next((i for i, sg in enumerate(segments) if sg["name"] == name), None)
+        if idx is None or segments[idx].get("gateway"):
+            continue
+        obs = ipaddress.ip_network(sub.cidr)
+        new = ipaddress.ip_network(cidr_of(sub.cidr), strict=False)
+        offset = int(ipaddress.ip_address(sub.gateway)) - int(obs.network_address)
+        if offset <= 0 or offset >= new.num_addresses - 1:
+            continue
+        gw = str(new.network_address + offset)
+        segments[idx]["gateway"] = gw
+        prov(f"twin_config.segments[{idx}].gateway", "imported", "ir_site subnet gateway",
+             reason=f"the DHCP server's declared gateway {sub.gateway} for {sub.cidr}"
+                    + (f", relocated to {gw}" if gw != sub.gateway else ""))
+        named.append(f"{name} -> {gw}")
+    if named:
+        caveats.append(f"{len(named)} segment gateway(s) taken from the site skeleton's DHCP "
+                       f"subnets: {', '.join(named)}.")
+
+
+def _anchor_declared_routers(site, nodes, segments, seg_name_of, *, prov, caveats) -> None:
+    """Make each DECLARED router (`ir_site`) one twin router carrying all its declared legs.
+
+    The TTL tree is built from the flows and places every segment; a declared router is the
+    sensor's own device census and outranks it on the segments it names. The tree router sharing
+    most of a declared router's segments becomes that router: it gains any declared leg the tree
+    left elsewhere, and the internet sink when the device has a WAN side. Disagreements are
+    reported, never resolved silently.
+    """
+    if not site.routers:
+        return
+    widen = _widener(list(seg_name_of))
+    from aximprint.site import Subnet
+    from aximprint.windowing.segments import segment_of
+
+    routers = [n for n in nodes if n.get("kind") == "router"]
+    notes = []
+
+    def legs_of(n):
+        return [l.get("segment") for l in n.get("nets") or [] if isinstance(l, dict)]
+    for r in site.routers:
+        if r.behind:
+            # A NESTED router: the TTL tree places its routed subnet at the depth the flows show
+            # (it may be several routers deep); this only names which tree router fronts it.
+            behind = [seg_name_of[b] for b in r.behind if b in seg_name_of]
+            fronts = [n for n in routers if set(behind) & set(legs_of(n))]
+            moved = ""
+            leg_seg = None
+            if r.legs:
+                cidr = site.pins.get(r.legs[0]) or (site.subnet_of(r.legs[0]) or Subnet("")).cidr
+                leg_seg = seg_name_of.get(cidr)
+            if fronts and leg_seg:
+                # RE-HOME the chain on the segment its router's own address is on. Hop counts fix
+                # how DEEP the routed subnet sits, not which segment the chain hangs off; the
+                # device census does. Walk from the fronting router across transit links to the
+                # first router with a host-segment leg and move that leg if it is the wrong one.
+                seen, queue = set(), [fronts[0]]
+                while queue:
+                    n = queue.pop(0)
+                    if n["name"] in seen:
+                        continue
+                    seen.add(n["name"])
+                    host_legs = [g for g in legs_of(n) if not g.startswith("transit")
+                                 and g not in behind and g != SINK_SEGMENT_NAME]
+                    if host_legs:
+                        if leg_seg not in host_legs and len(host_legs) == 1:
+                            n["nets"] = [l for l in n["nets"] if l.get("segment") != host_legs[0]]
+                            n["nets"].append({"segment": leg_seg})
+                            moved = f"; {n['name']!r} moved from {host_legs[0]} to {leg_seg}"
+                        break
+                    queue += [m for m in routers if m["name"] not in seen
+                              and set(g for g in legs_of(n) if g.startswith("transit"))
+                              & set(legs_of(m))]
+            notes.append(f"{r.id} (nested, leg {list(r.legs)}) fronts {behind or list(r.behind)}"
+                         f" -- tree router(s) {[n['name'] for n in fronts] or 'none'}{moved}")
+            continue
+        want = []
+        for leg in r.legs:
+            sub = site.subnet_of(leg)
+            cidr = sub.cidr if sub else widen(segment_of(leg))
+            if cidr in seg_name_of and seg_name_of[cidr] not in want:
+                want.append(seg_name_of[cidr])
+        if not want or not routers:
+            notes.append(f"{r.id}: none of its legs {list(r.legs)} is on a twin segment")
+            continue
+        best = max(routers, key=lambda n: (len(set(legs_of(n)) & set(want)), len(legs_of(n))))
+        added = [w for w in want if w not in legs_of(best)]
+        for w in added:
+            best["nets"].append({"segment": w})
+        if r.wan and not any(l == SINK_SEGMENT_NAME for l in legs_of(best)):
+            for n in routers:
+                if SINK_SEGMENT_NAME in legs_of(n):
+                    n["nets"] = [l for l in n["nets"] if l.get("segment") != SINK_SEGMENT_NAME]
+            if any(sg["name"] == SINK_SEGMENT_NAME for sg in segments):
+                best["nets"].append({"segment": SINK_SEGMENT_NAME})
+                added.append(SINK_SEGMENT_NAME)
+        idx = nodes.index(best)
+        prov(f"twin_config.nodes[{idx}].declared", "imported", "ir_site router",
+             reason=f"site router {r.id} (legs {list(r.legs)}, wan {list(r.wan)})")
+        notes.append(f"{r.id} is {best['name']!r} (declared segments {want}"
+                     + (f"; added {added}" if added else "; the tree already had them") + ")")
+    caveats.append(f"site skeleton routers: {'; '.join(notes)}.")
+
+
+def _widener(observed_cidrs):
+    """`/24 -> the twin segment containing it`, for evidence keyed on an address's /24.
+
+    `segment_of` names an address's /24, and so do `ir_route`'s segment columns (windowing time).
+    A segment wider than a /24 (a DHCP-declared /20, `ingest/axquery/dimensions.py`, 2026-11-29)
+    contains several such /24s; left unmapped, the router tree reads each as an EXTERNAL peer
+    (`routers._observations::leaf`) and the tap plan as an untapped segment. Returns the cidr
+    unchanged when it is a segment itself or no segment contains it.
+    """
+    wide = sorted(((ipaddress.ip_network(c, strict=False), c) for c in observed_cidrs
+                   if "/" in str(c) and ipaddress.ip_network(c, strict=False).prefixlen < 24),
+                  key=lambda nc: -nc[0].prefixlen)
+    known = set(observed_cidrs)
+
+    def widen(cidr):
+        if not cidr or cidr in known or not wide:
+            return cidr
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            return cidr
+        for w, c in wide:
+            if net.version == w.version and net.subnet_of(w):
+                return c
+        return cidr
+    return widen
+
+
+def _split_wide_routers(nodes, segments, pit, *, cidr_of, prov, caveats, widen=lambda c: c) -> None:
+    """Give any router with more than `MAX_ROUTER_LEGS` legs a sibling for the overflow.
+
+    The overflow moves to a new router joined to the wide one by an invented /29 transit, so
+    every moved segment is ONE router hop further from the rest than the source showed -- a
+    platform-imposed deviation, reported in `caveats`. To keep the equivalent tap vantage (and
+    so the re-capture) intact, segments the source saw only through a router move first; an
+    on-link segment moves only if those are not enough. Transit legs and the sink never move:
+    they are what the router tree and the sink placement were built on.
+    """
+    from aximprint.ir.locality import onlink_addresses
+    from aximprint.synth.routers import invented_transit_cidrs
+
+    seg_by_name = {sg["name"]: sg for sg in segments}
+    onlink = {cidr_of(widen(c)) for c in
+              (segment_of(a) for a in onlink_addresses(pit.get("ir_l2") or [])) if c}
+    routers = [n for n in nodes if n.get("kind") == "router"]
+    used = {n["name"] for n in nodes}
+    pending = list(routers)
+    while pending:
+        r = pending.pop(0)
+        legs = [leg["segment"] for leg in r.get("nets") or [] if isinstance(leg, dict)
+                and "segment" in leg]
+        if len(legs) <= MAX_ROUTER_LEGS:
+            continue
+
+        def _movable(name: str) -> bool:
+            sg = seg_by_name.get(name, {})
+            return (name != SINK_SEGMENT_NAME and sg.get("cidr") != SINK_CIDR
+                    and not name.startswith("transit-")
+                    and not any(name in [l.get("segment") for l in o.get("nets") or []
+                                         if isinstance(l, dict)]
+                                for o in routers if o is not r))
+
+        movable = [n for n in legs if _movable(n)]
+        movable.sort(key=lambda n: (seg_by_name.get(n, {}).get("cidr") in onlink, n))
+        # The wide router keeps MAX - 1 of its legs plus the new transit.
+        excess = len(legs) - (MAX_ROUTER_LEGS - 1)
+        moved = movable[:excess]
+        if len(moved) < excess:
+            caveats.append(f"router {r['name']!r} has {len(legs)} legs and only {len(moved)} can "
+                           f"move off it; it exceeds the platform's {MAX_ROUTER_LEGS + 2} NICs.")
+        if not moved:
+            continue
+        cidr = invented_transit_cidrs(1, [sg["cidr"] for sg in segments] + [SINK_CIDR])[0]
+        k = 1
+        while f"transit-split-{k}" in seg_by_name:
+            k += 1
+        tname = f"transit-split-{k}"
+        segments.append({"name": tname, "cidr": cidr, "zone_type": ZONE_TYPE,
+                         "source": "unconfirmed"})
+        seg_by_name[tname] = segments[-1]
+        prov(f"twin_config.segments[{len(segments) - 1}].cidr", COMPILER_CLASS,
+             "synth/compiler.py MAX_ROUTER_LEGS",
+             reason=f"synthetic: links {r['name']!r} to the sibling router carrying the legs "
+                    f"it has no NIC for; its address is invented")
+        i = 2
+        while f"{GATEWAY_NAME}-{i}" in used:
+            i += 1
+        sib_name = f"{GATEWAY_NAME}-{i}"
+        used.add(sib_name)
+        r["nets"] = [leg for leg in r["nets"] if leg["segment"] not in moved] + [{"segment": tname}]
+        sib = {"name": sib_name, "role": "gw", "kind": "router", "image": r["image"],
+               "nets": [{"segment": tname}] + [{"segment": n} for n in moved],
+               "source": "unconfirmed",
+               **({"vantage": r["vantage"]} if r.get("vantage") else {})}
+        nodes.append(sib)
+        routers.append(sib)
+        pending.append(sib)
+        prov(f"twin_config.nodes[{len(nodes) - 1}]", COMPILER_CLASS,
+             "synth/compiler.py MAX_ROUTER_LEGS",
+             reason=f"synthetic: carries {len(moved)} of {r['name']!r}'s legs past the platform's "
+                    f"per-guest NIC limit")
+        caveats.append(
+            f"router {r['name']!r} had {len(legs)} legs, more than a guest's NICs allow "
+            f"({MAX_ROUTER_LEGS} + WAN + spare): {len(moved)} segment(s) moved to sibling router "
+            f"{sib_name!r} behind {tname} ({cidr}) -- {', '.join(moved[:10])}"
+            f"{', ...' if len(moved) > 10 else ''}. Each is ONE router hop further from "
+            f"{r['name']!r}'s other segments than the source showed (a platform limit, not "
+            f"evidence); off-link segments moved first, so the tapped vantage is unchanged.")
+
+
+
+def _name_shared_segment_gateways(nodes, segments, *, prov, caveats) -> None:
+    """Give a HOST segment that two or more routers sit on an explicit `gateway:`.
+
+    The engine's expander reads a segment with >=2 router legs and no `gateway:` as a
+    router-to-router transit link and hands its guests NO default route
+    (`twinconfig/expand.py`, "a transit segment; no gateway auto-assignment"). The rebuilt router
+    tree can hang a stub router off a host segment -- measured 2026-11-26: new-corp's `gw-2` sat
+    on seg-10-80-64-0 beside `gw`, so that segment's resolvers could not reach the package mirror
+    and its workstation could not find the domain controller. The gateway named here is the
+    segment's network+1, which the expander binds to the FIRST router (in node order) with a leg
+    on the segment: the tree emits routers by size, so that is the hub-most one, the router the
+    segment's traffic to the rest of the twin and the sink crosses first. A segment whose
+    network+1 a node pins is left alone and reported.
+    """
+    routers_on: dict[str, list[str]] = {}
+    hosts_on: set[str] = set()
+    pinned: dict[str, set] = {}
+    for n in nodes:
+        legs = n.get("nets") or ([{"segment": n["net"]}] if n.get("net") else [])
+        for leg in legs:
+            if not isinstance(leg, dict) or not leg.get("segment"):
+                continue
+            if n.get("kind") == "router":
+                routers_on.setdefault(leg["segment"], []).append(n["name"])
+            else:
+                hosts_on.add(leg["segment"])
+            if leg.get("ip"):
+                pinned.setdefault(leg["segment"], set()).add(str(leg["ip"]))
+        if n.get("ip") and n.get("net"):
+            pinned.setdefault(n["net"], set()).add(str(n["ip"]))
+    named, refused = [], []
+    for i, sg in enumerate(segments):
+        name = sg["name"]
+        if sg.get("gateway") or name not in hosts_on or len(routers_on.get(name, ())) < 2:
+            continue
+        gw = str(next(ipaddress.ip_network(sg["cidr"], strict=False).hosts()))
+        if gw in pinned.get(name, ()):
+            refused.append(f"{name} ({gw} is a node's pinned address)")
+            continue
+        sg["gateway"] = gw
+        prov(f"twin_config.segments[{i}].gateway", COMPILER_CLASS,
+             "synth/compiler.py _name_shared_segment_gateways",
+             reason=f"synthetic: {len(routers_on[name])} routers sit on this host segment "
+                    f"({', '.join(routers_on[name])}); its guests default to "
+                    f"{routers_on[name][0]!r} at network+1")
+        named.append(f"{name} -> {routers_on[name][0]}")
+    if named:
+        caveats.append(
+            f"{len(named)} host segment(s) carry more than one router; each names "
+            f"its first (hub-most) router as the guests' gateway: {', '.join(named)}.")
+    if refused:
+        caveats.append(
+            f"{len(refused)} host segment(s) carry more than one router but no gateway could be "
+            f"named, so their guests have no default route: {', '.join(refused)}.")
+
+def _route_transits(routes) -> tuple:
+    from aximprint.synth.routers import _observations
+
+    return _observations(routes, set())
 
 
 def to_yaml(doc: dict) -> str:

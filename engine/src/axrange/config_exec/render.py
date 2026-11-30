@@ -645,6 +645,32 @@ def render_playbook(
     # apt-only: `ansible.builtin.package` (the non-apt branch) has no
     # `update_cache` parameter and would error on it.
     if package_manager == "apt" and install_actions:
+        # Quiesce the image's own apt timers FIRST (2026-11-26). A Debian cloud image runs
+        # `apt-daily` at boot; on dev45 one guest's boot-time `apt-get update` hung in its https
+        # fetch for 47+ minutes holding /var/lib/apt/lists/lock. The non-fatal refresh below
+        # then gave up on the lock and the install ran against the TEMPLATE's index: new-corp's
+        # dns-resolver-light-10-21-161 failed three attempts and a resume with "404 Not Found"
+        # for bind9 1:9.18.49-1~deb12u1 (the mirror had moved on to ~deb12u3). An index update
+        # is safe to interrupt; an unattended UPGRADE may be inside dpkg, so it is waited for
+        # (bounded) rather than killed. Disabling the timers also keeps unmodelled apt traffic
+        # out of a twin's capture. Non-fatal like the refresh: a guest without systemd
+        # still installs.
+        tasks.append(
+            {
+                "name": "quiesce apt-daily",
+                "ansible.builtin.shell": (
+                    "systemctl disable --now apt-daily.timer apt-daily-upgrade.timer "
+                    ">/dev/null 2>&1\n"
+                    "systemctl kill --signal=KILL apt-daily.service >/dev/null 2>&1\n"
+                    "systemctl stop apt-daily.service >/dev/null 2>&1\n"
+                    "for i in $(seq 1 60); do "
+                    "systemctl is-active --quiet apt-daily-upgrade.service || break; sleep 5; done\n"
+                    "true\n"
+                ),
+                "failed_when": False,
+                "changed_when": False,
+            }
+        )
         tasks.append(
             {
                 "name": "refresh apt cache",
@@ -672,12 +698,24 @@ def render_playbook(
         name = str(action["pkg"])
         if action.get("version"):
             name = f"{name}={action['version']}"
-        tasks.append(
-            {
-                "name": f"install {name}",
-                module: {"name": name, "state": "present"},
-            }
-        )
+        task: dict[str, Any] = {
+            "name": f"install {name}",
+            module: {"name": name, "state": "present"},
+        }
+        if package_manager == "apt":
+            # new-corp-v3, dev45 2026-11-30: the quiesce above waits 5 min for
+            # apt-daily-upgrade, and an Ubuntu guest's boot-time unattended upgrade outlasted
+            # it -- "Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 910
+            # (unattended-upgr)" failed all three attempts. Retry for up to 15 min more on a
+            # held lock only; any other failure (a bad package name, a 404) still fails at once.
+            # `until` rather than the apt module's `lock_timeout` (ansible >= 2.12 only).
+            task["register"] = "axr_pkg"
+            task["retries"] = 45
+            task["delay"] = 20
+            task["until"] = ("axr_pkg is succeeded or "
+                             "'Could not get lock' not in (axr_pkg.msg | default('')) ~ "
+                             "(axr_pkg.stderr | default(''))")
+        tasks.append(task)
 
     play: dict[str, Any] = {
         "name": "axRange provision-app",
@@ -1105,12 +1143,25 @@ def sh_squote(s: str) -> str:
 
 
 def windows_computer_name(hostname: str) -> str:
-    """Sanitize a node id to a valid Windows ComputerName: alphanumeric/hyphen
-    only, <=15 chars (NetBIOS limit), no leading/trailing hyphen. `member01`
-    stays `member01`; `db-srv.corp` -> `db-srv`. Empty -> '' (caller skips)."""
+    """Sanitize a node id to a valid, UNIQUE Windows ComputerName: first DNS
+    label, alphanumeric/hyphen only, no leading/trailing hyphen, <=15 chars
+    (NetBIOS limit). `member01` stays `member01`; `db-srv.corp` -> `db-srv`.
+    Empty -> '' (caller skips).
+
+    A label longer than 15 chars is NOT plainly truncated: that collapsed
+    `corp-workstation-10-80-48-core` and `corp-workstation-10-80-16-core` to
+    the same `corp-workstatio`, and every such host joined the domain as ONE
+    computer account (only the last join kept a working secure channel; live
+    deploy 2026-11). Instead: `<first 10 chars, trailing '-' stripped>-<4 hex>`
+    where the hex is the head of sha1(<full sanitized label, lowercased>), so
+    distinct long names stay distinct and the result is deterministic. This
+    rule is cross-checked by discovery; change both or neither."""
     label = (hostname or "").split(".")[0]
-    safe = re.sub(r"[^A-Za-z0-9-]", "-", label).strip("-")[:15].strip("-")
-    return safe
+    safe = re.sub(r"[^A-Za-z0-9-]", "-", label).strip("-")
+    if len(safe) <= 15:
+        return safe
+    h = hashlib.sha1(safe.lower().encode()).hexdigest()[:4]
+    return safe[:10].rstrip("-") + "-" + h
 
 
 def render_windows_set_hostname(hostname: str) -> str:

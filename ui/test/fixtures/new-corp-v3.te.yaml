@@ -1,0 +1,1224 @@
+twin_config:
+  id: new-corp-v3
+  description: "[cast pit-b2056644b1-1795971600] Discovered from axquery:https://corp-apcn-reader.swlab.axellio.dom/axquery\
+    \ as of 1795971600.0, over 7 window(s) at vantage swlab/corp-acpn-reader:4 on network corp-apcn. Compiled\
+    \ by aximprint from network IR 1.9. Every `image`, `resources` and the `gw` node are catalog defaults,\
+    \ not observations \u2014 see the provenance sidecar."
+  default_agents: false
+  params:
+    DEPLOY_MIN_OCCUPANCY: 0.8
+  segments:
+  - name: seg-10-1-10-0
+    cidr: 10.78.0.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-110-240-0
+    cidr: 10.78.1.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.5714285714285714
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 4
+      windows_total: 7
+      occupancy: 0.5714285714285714
+  - name: seg-10-16-0-0
+    cidr: 10.78.2.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-20-192-0-20
+    cidr: 10.78.16.0/20
+    zone_type: simple
+    source: discovered
+    confidence: 1.0
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 7
+      windows_total: 7
+      occupancy: 1.0
+    gateway: 10.78.20.1
+  - name: internet-sink
+    cidr: 10.200.254.0/24
+    zone_type: simple
+    source: unconfirmed
+  - name: seg-10-21-161-0
+    cidr: 10.78.32.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-60-143-0
+    cidr: 10.78.33.0/24
+    zone_type: simple
+    source: unconfirmed
+    confidence: 0.14285714285714285
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 1
+      windows_total: 7
+      occupancy: 0.14285714285714285
+  - name: seg-10-64-7-0
+    cidr: 10.78.34.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-80-0-0
+    cidr: 10.78.35.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-80-16-0-20
+    cidr: 10.78.48.0/20
+    zone_type: simple
+    source: discovered
+    confidence: 1.0
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 7
+      windows_total: 7
+      occupancy: 1.0
+    gateway: 10.78.48.1
+  - name: seg-10-80-34-0
+    cidr: 10.78.64.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-80-48-0
+    cidr: 10.78.65.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: seg-10-80-64-0-20
+    cidr: 10.78.80.0/20
+    zone_type: simple
+    source: discovered
+    confidence: 1.0
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 7
+      windows_total: 7
+      occupancy: 1.0
+    gateway: 10.78.80.1
+  - name: seg-192-168-0-0
+    cidr: 10.78.96.0/24
+    zone_type: simple
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+  - name: transit-1
+    cidr: 10.254.0.0/29
+    zone_type: simple
+    source: unconfirmed
+  nodes:
+  - name: generic-endpoint-10-1-10-core
+    image: debian-12-cloud@v1
+    net: seg-10-1-10-0
+    role: generic-endpoint-10-1-10
+    resources: &id001
+      cpu: 1
+      ram: 1Gi
+      disk: 10Gi
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-1-10-core
+    image: debian-12-cloud@v1
+    net: seg-10-1-10-0
+    role: unroled-endpoint-10-1-10
+    resources: &id002
+      cpu: 1
+      ram: 2Gi
+      disk: 20Gi
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-light-10-110-240-regular
+    image: debian-12-cloud@v1
+    net: seg-10-110-240-0
+    role: generic-endpoint-10-110-240
+    resources: *id001
+    observation:
+      windows_seen: 4
+      windows_total: 7
+      occupancy: 0.5714285714285714
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.5714285714285714
+    vantage: swlab/corp-acpn-reader:4
+  - name: dns-resolver-10-16-core
+    image: debian-12-cloud@v1
+    net: seg-10-16-0-0
+    role: dns-resolver-10-16
+    resources: &id005
+      cpu: 1
+      ram: 2Gi
+      disk: 20Gi
+    install:
+    - &id006
+      pkg: bind9
+    - pkg: bind9-utils
+    - script: scripts/serve-dns-resolver-10-16-core.sh
+    listen:
+    - port: 53
+      proto: udp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: bastion-jump-10-20-192-core
+    image: debian-12-cloud@v1
+    net: seg-10-20-192-0-20
+    role: bastion-jump-10-20-192
+    resources: &id008
+      cpu: 1
+      ram: 2Gi
+      disk: 20Gi
+    listen:
+    - port: 22
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.4
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: curl
+    - pkg: dnsutils
+    - script: scripts/serve-bastion-jump-10-20-192-core.sh
+  - name: corp-workstation-10-20-192-core
+    image: win11-finance@v4
+    net: seg-10-20-192-0-20
+    role: corp-workstation-10-20-192
+    resources: &id007
+      cpu: 2
+      ram: 4Gi
+      disk: 40Gi
+    listen:
+    - port: 7680
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: generic-endpoint-10-20-192-core
+    image: debian-12-cloud@v1
+    net: seg-10-20-192-0-20
+    role: generic-endpoint-10-20-192
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-heavy-10-20-192-core
+    image: debian-12-cloud@v1
+    net: seg-10-20-192-0-20
+    role: generic-endpoint-10-20-192
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: curl
+    - pkg: dnsutils
+  - name: generic-endpoint-light-10-20-192-transient
+    image: debian-12-cloud@v1
+    net: seg-10-20-192-0-20
+    role: generic-endpoint-10-20-192
+    resources: *id001
+    observation:
+      windows_seen: 2
+      windows_total: 7
+      occupancy: 0.2857142857142857
+      role_confidence: 0.3
+    source: unconfirmed
+    confidence: 0.2857142857142857
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-20-192-core
+    image: debian-12-cloud@v1
+    net: seg-10-20-192-0-20
+    role: unroled-endpoint-10-20-192
+    resources: *id002
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-20-192-regular
+    image: debian-12-cloud@v1
+    net: seg-10-20-192-0-20
+    role: unroled-endpoint-10-20-192
+    resources: *id002
+    observation:
+      windows_seen: 5
+      windows_total: 7
+      occupancy: 0.7142857142857143
+    source: discovered
+    confidence: 0.7142857142857143
+    vantage: swlab/corp-acpn-reader:4
+  - name: web-tier-10-20-192-core
+    image: ubuntu-server-22@v5
+    net: seg-10-20-192-0-20
+    role: web-tier-10-20-192
+    resources: &id003
+      cpu: 2
+      ram: 4Gi
+      disk: 20Gi
+    install:
+    - &id004
+      pkg: nginx
+    - pkg: openssl
+    - script: scripts/serve-web-tier-10-20-192-core.sh
+    listen:
+    - port: 443
+      proto: tcp
+    - port: 8088
+      proto: tcp
+    - port: 9997
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.6
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: web-tier-light-10-20-192-transient
+    image: ubuntu-server-22@v5
+    net: seg-10-20-192-0-20
+    role: web-tier-10-20-192
+    resources: *id003
+    install:
+    - *id004
+    - pkg: openssl
+    - script: scripts/serve-web-tier-light-10-20-192-transient.sh
+    listen:
+    - port: 443
+      proto: tcp
+    observation:
+      windows_seen: 2
+      windows_total: 7
+      occupancy: 0.2857142857142857
+      role_confidence: 0.6
+    source: unconfirmed
+    confidence: 0.2857142857142857
+    vantage: swlab/corp-acpn-reader:4
+  - name: internet-sink-1
+    image: debian-12-cloud@v1
+    net: internet-sink
+    role: internet-sink-1
+    resources:
+      cpu: 1
+      ram: 1Gi
+      disk: 10Gi
+    source: unconfirmed
+    install:
+    - pkg: curl
+    - pkg: bind9
+    - pkg: bind9-utils
+    - pkg: nginx
+    - pkg: openssl
+    - pkg: chrony
+    - script: scripts/serve-internet-sink-1.sh
+    listen:
+    - port: 22
+      proto: tcp
+    - port: 53
+      proto: udp
+    - port: 80
+      proto: tcp
+    - port: 123
+      proto: udp
+    - port: 443
+      proto: tcp
+  - name: internet-sink-4
+    image: debian-12-cloud@v1
+    net: internet-sink
+    role: internet-sink-4
+    resources:
+      cpu: 1
+      ram: 1Gi
+      disk: 10Gi
+    count: 4
+    source: unconfirmed
+    listen:
+    - port: 53
+      proto: udp
+    - port: 80
+      proto: tcp
+    - port: 123
+      proto: udp
+    - port: 443
+      proto: tcp
+    install:
+    - pkg: bind9
+    - pkg: bind9-utils
+    - pkg: nginx
+    - pkg: openssl
+    - pkg: chrony
+    - script: scripts/serve-internet-sink-4.sh
+  - name: internet-sink-8
+    image: debian-12-cloud@v1
+    net: internet-sink
+    role: internet-sink-8
+    resources:
+      cpu: 1
+      ram: 1Gi
+      disk: 10Gi
+    count: 8
+    source: unconfirmed
+    listen:
+    - port: 53
+      proto: tcp
+    - port: 53
+      proto: udp
+    - port: 80
+      proto: tcp
+    - port: 123
+      proto: udp
+    - port: 443
+      proto: tcp
+    - port: 443
+      proto: udp
+    install:
+    - pkg: bind9
+    - pkg: bind9-utils
+    - pkg: nginx
+    - pkg: openssl
+    - pkg: chrony
+    - script: scripts/serve-internet-sink-8.sh
+  - name: dns-resolver-light-10-21-161-core
+    image: debian-12-cloud@v1
+    net: seg-10-21-161-0
+    role: dns-resolver-10-21-161
+    resources: *id005
+    install:
+    - *id006
+    - pkg: bind9-utils
+    - script: scripts/serve-dns-resolver-light-10-21-161-core.sh
+    listen:
+    - port: 53
+      proto: udp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-60-143-transient
+    image: debian-12-cloud@v1
+    net: seg-10-60-143-0
+    role: unroled-endpoint-10-60-143
+    resources: *id002
+    observation:
+      windows_seen: 1
+      windows_total: 7
+      occupancy: 0.14285714285714285
+    source: unconfirmed
+    confidence: 0.14285714285714285
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-64-7-core
+    image: debian-12-cloud@v1
+    net: seg-10-64-7-0
+    role: unroled-endpoint-10-64-7
+    resources: *id002
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-80-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-0-0
+    role: unroled-endpoint-10-80
+    resources: *id002
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: corp-workstation-10-80-16-core
+    image: win11-finance@v4
+    net: seg-10-80-16-0-20
+    role: corp-workstation-10-80-16
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 137
+      proto: udp
+    - port: 443
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    - port: 7680
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: corp-workstation-heavy-10-80-16-core
+    image: win11-finance@v4
+    net: seg-10-80-16-0-20
+    role: corp-workstation-10-80-16
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 137
+      proto: udp
+    - port: 443
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    observation:
+      windows_seen: 7
+      windows_total: 7
+      occupancy: 1.0
+      role_confidence: 0.75
+    source: discovered
+    confidence: 1.0
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: domain-controller-10-80-16-core
+    image: windows-server-2022@v1
+    net: seg-10-80-16-0-20
+    role: domain-controller
+    resources:
+      cpu: 4
+      ram: 8Gi
+      disk: 60Gi
+    install:
+    - role: adds
+    provides:
+    - domain: corp.axr.lab
+    listen:
+    - port: 53
+      proto: tcp
+    - port: 53
+      proto: udp
+    - port: 67
+      proto: udp
+    - port: 88
+      proto: tcp
+    - port: 88
+      proto: udp
+    - port: 123
+      proto: udp
+    - port: 135
+      proto: tcp
+    - port: 389
+      proto: tcp
+    - port: 389
+      proto: udp
+    - port: 445
+      proto: tcp
+    - port: 3268
+      proto: tcp
+    - port: 49667
+      proto: tcp
+    - port: 49669
+      proto: tcp
+    - port: 49683
+      proto: tcp
+    - port: 49684
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.9
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: file-server-10-80-16-core
+    image: ubuntu-server-22@v5
+    net: seg-10-80-16-0-20
+    role: file-server-10-80-16
+    resources: &id009
+      cpu: 2
+      ram: 4Gi
+      disk: 100Gi
+    install:
+    - &id010
+      pkg: samba
+    - script: scripts/serve-file-server-10-80-16-core.sh
+    listen:
+    - port: 445
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-10-80-16-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-16-0-20
+    role: generic-endpoint-10-80-16
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-heavy-10-80-16-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-16-0-20
+    role: generic-endpoint-10-80-16
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.35
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-80-16-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-16-0-20
+    role: unroled-endpoint-10-80-16
+    resources: *id002
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-80-16-regular
+    image: debian-12-cloud@v1
+    net: seg-10-80-16-0-20
+    role: unroled-endpoint-10-80-16
+    resources: *id002
+    observation:
+      windows_seen: 5
+      windows_total: 7
+      occupancy: 0.7142857142857143
+    source: discovered
+    confidence: 0.7142857142857143
+    vantage: swlab/corp-acpn-reader:4
+  - name: web-tier-light-10-80-16-core
+    image: ubuntu-server-22@v5
+    net: seg-10-80-16-0-20
+    role: web-tier-10-80-16
+    resources: *id003
+    install:
+    - *id004
+    - pkg: openssl
+    - script: scripts/serve-web-tier-light-10-80-16-core.sh
+    listen:
+    - port: 80
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.5
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-heavy-10-80-34-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-34-0
+    role: generic-endpoint-10-80-34
+    resources: *id001
+    listen:
+    - port: 123
+      proto: udp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.35
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: chrony
+    - script: scripts/serve-generic-endpoint-heavy-10-80-34-core.sh
+  - name: generic-endpoint-light-10-80-34-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-34-0
+    role: generic-endpoint-10-80-34
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-light-10-80-34-regular
+    image: debian-12-cloud@v1
+    net: seg-10-80-34-0
+    role: generic-endpoint-10-80-34
+    resources: *id001
+    observation:
+      windows_seen: 4
+      windows_total: 7
+      occupancy: 0.5714285714285714
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.5714285714285714
+    vantage: swlab/corp-acpn-reader:4
+  - name: corp-workstation-10-80-48-core
+    image: win11-finance@v4
+    net: seg-10-80-48-0
+    role: corp-workstation-10-80-48
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 137
+      proto: udp
+    - port: 443
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.75
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: unroled-endpoint-10-80-48-transient
+    image: debian-12-cloud@v1
+    net: seg-10-80-48-0
+    role: unroled-endpoint-10-80-48
+    resources: *id002
+    observation:
+      windows_seen: 2
+      windows_total: 7
+      occupancy: 0.2857142857142857
+    source: unconfirmed
+    confidence: 0.2857142857142857
+    vantage: swlab/corp-acpn-reader:4
+  - name: bastion-jump-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: bastion-jump-10-80-64
+    resources: *id008
+    listen:
+    - port: 22
+      proto: tcp
+    observation:
+      windows_seen: 7
+      windows_total: 7
+      occupancy: 1.0
+      role_confidence: 0.4
+    source: discovered
+    confidence: 1.0
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: dnsutils
+    - script: scripts/serve-bastion-jump-10-80-64-core.sh
+  - name: bastion-jump-light-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: bastion-jump-10-80-64
+    resources: *id008
+    listen:
+    - port: 22
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.4
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: dnsutils
+    - script: scripts/serve-bastion-jump-light-10-80-64-core.sh
+  - name: corp-workstation-10-80-64-core
+    image: win11-finance@v4
+    net: seg-10-80-64-0-20
+    role: corp-workstation-10-80-64
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 443
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.75
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: corp-workstation-heavy-10-80-64-core
+    image: win11-finance@v4
+    net: seg-10-80-64-0-20
+    role: corp-workstation-10-80-64
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 443
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    - port: 3389
+      proto: udp
+    - port: 7680
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.75
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: corp-workstation-light-10-80-64-core
+    image: win11-finance@v4
+    net: seg-10-80-64-0-20
+    role: corp-workstation-10-80-64
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.75
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: dns-resolver-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: dns-resolver-10-80-64
+    resources: *id005
+    install:
+    - *id006
+    - pkg: bind9-utils
+    - script: scripts/serve-dns-resolver-10-80-64-core.sh
+    listen:
+    - port: 53
+      proto: tcp
+    - port: 53
+      proto: udp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: dns-resolver-heavy-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: dns-resolver-10-80-64
+    resources: *id005
+    install:
+    - pkg: dnsutils
+    - *id006
+    - pkg: bind9-utils
+    - pkg: isc-dhcp-server
+    - script: scripts/serve-dns-resolver-heavy-10-80-64-core.sh
+    listen:
+    - port: 53
+      proto: udp
+    - port: 67
+      proto: udp
+    - port: 135
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: file-server-light-10-80-64-core
+    image: ubuntu-server-22@v5
+    net: seg-10-80-64-0-20
+    role: file-server-10-80-64
+    resources: *id009
+    install:
+    - *id010
+    - script: scripts/serve-file-server-light-10-80-64-core.sh
+    listen:
+    - port: 22
+      proto: tcp
+    - port: 445
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.7
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: generic-endpoint-10-80-64
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-heavy-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: generic-endpoint-10-80-64
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.35
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: generic-endpoint-light-10-80-64-transient
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: generic-endpoint-10-80-64
+    resources: *id001
+    observation:
+      windows_seen: 1
+      windows_total: 7
+      occupancy: 0.14285714285714285
+      role_confidence: 0.3
+    source: unconfirmed
+    confidence: 0.14285714285714285
+    vantage: swlab/corp-acpn-reader:4
+  - name: unroled-endpoint-10-80-64-core
+    image: debian-12-cloud@v1
+    net: seg-10-80-64-0-20
+    role: unroled-endpoint-10-80-64
+    resources: *id002
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: web-tier-10-80-64-core
+    image: ubuntu-server-22@v5
+    net: seg-10-80-64-0-20
+    role: web-tier-10-80-64
+    resources: *id003
+    install:
+    - *id004
+    - pkg: openssl
+    - script: scripts/serve-web-tier-10-80-64-core.sh
+    listen:
+    - port: 22
+      proto: tcp
+    - port: 80
+      proto: tcp
+    - port: 443
+      proto: tcp
+    - port: 8006
+      proto: tcp
+    - port: 8080
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.5
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: web-tier-light-10-80-64-core
+    image: ubuntu-server-22@v5
+    net: seg-10-80-64-0-20
+    role: web-tier-10-80-64
+    resources: *id003
+    install:
+    - *id004
+    - pkg: openssl
+    - script: scripts/serve-web-tier-light-10-80-64-core.sh
+    listen:
+    - port: 443
+      proto: tcp
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.6
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: corp-workstation-light-192-168-transient
+    image: win11-finance@v4
+    net: seg-192-168-0-0
+    role: corp-workstation-192-168
+    resources: *id007
+    listen:
+    - port: 135
+      proto: tcp
+    - port: 137
+      proto: udp
+    - port: 443
+      proto: tcp
+    - port: 3389
+      proto: tcp
+    observation:
+      windows_seen: 2
+      windows_total: 7
+      occupancy: 0.2857142857142857
+      role_confidence: 0.75
+    source: unconfirmed
+    confidence: 0.2857142857142857
+    vantage: swlab/corp-acpn-reader:4
+    joins: corp.axr.lab
+  - name: generic-endpoint-192-168-core
+    image: debian-12-cloud@v1
+    net: seg-192-168-0-0
+    role: generic-endpoint-192-168
+    resources: *id001
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+      role_confidence: 0.3
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: dnsutils
+  - name: generic-endpoint-light-192-168-transient
+    image: debian-12-cloud@v1
+    net: seg-192-168-0-0
+    role: generic-endpoint-192-168
+    resources: *id001
+    observation:
+      windows_seen: 1
+      windows_total: 7
+      occupancy: 0.14285714285714285
+      role_confidence: 0.3
+    source: unconfirmed
+    confidence: 0.14285714285714285
+    vantage: swlab/corp-acpn-reader:4
+    install:
+    - pkg: curl
+    - pkg: dnsutils
+  - name: unroled-endpoint-192-168-core
+    image: debian-12-cloud@v1
+    net: seg-192-168-0-0
+    role: unroled-endpoint-192-168
+    resources: *id002
+    observation:
+      windows_seen: 6
+      windows_total: 7
+      occupancy: 0.8571428571428571
+    source: discovered
+    confidence: 0.8571428571428571
+    vantage: swlab/corp-acpn-reader:4
+  - name: gw
+    role: gw
+    kind: router
+    image: debian-12-cloud@v1
+    nets:
+    - segment: seg-10-16-0-0
+    - segment: seg-10-20-192-0-20
+    - segment: seg-10-80-16-0-20
+    - segment: seg-10-80-48-0
+    - segment: seg-10-80-64-0-20
+    - segment: seg-192-168-0-0
+    - segment: transit-1
+    - segment: seg-10-1-10-0
+    - segment: seg-10-110-240-0
+    - segment: seg-10-21-161-0
+    - segment: seg-10-60-143-0
+    - segment: seg-10-64-7-0
+    - segment: seg-10-80-0-0
+    - segment: internet-sink
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - name: gw-2
+    role: gw
+    kind: router
+    image: debian-12-cloud@v1
+    nets:
+    - segment: seg-10-80-34-0
+    - segment: transit-1
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  conduits:
+  - from: seg-10-16-0-0
+    to: seg-10-20-192-0-20
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-20-192-0-20
+    to: seg-10-21-161-0
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-20-192-0-20
+    to: seg-10-80-16-0-20
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-20-192-0-20
+    to: seg-10-80-34-0
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-20-192-0-20
+    to: seg-10-80-64-0-20
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-20-192-0-20
+    to: seg-192-168-0-0
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-64-7-0
+    to: seg-10-80-64-0-20
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-80-16-0-20
+    to: seg-10-80-48-0
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-80-16-0-20
+    to: seg-10-80-64-0-20
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-80-16-0-20
+    to: seg-192-168-0-0
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  - from: seg-10-80-64-0-20
+    to: seg-192-168-0-0
+    source: discovered
+    vantage: swlab/corp-acpn-reader:4
+  identity:
+    domain: corp.axr.lab
+    users:
+    - id: alice
+      groups:
+      - Domain Users
+      ou: Finance
+    - id: bob-admin
+      groups:
+      - Domain Admins
+      ou: IT
+    - id: svc-sql
+      groups:
+      - Domain Users
+      spn: MSSQLSvc/sql01.corp.axr.lab:1433
+      password: Summer2024!
+      ou: Service Accounts
+    - id: jsmith
+      groups:
+      - Domain Users
+      asrep_roastable: true
+      password: Password123
+      ou: Finance

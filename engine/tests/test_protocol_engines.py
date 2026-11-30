@@ -822,3 +822,202 @@ def test_an_app_mix_on_a_real_vm_is_refused_at_resolve_and_apply(tmp_path):
     with pytest.raises(TrafficPlanError, match="TGN-060"):
         _apply(tmp_path, spec, db=db, backend=backend)
     assert not backend.running and not backend.calls
+
+
+# ===========================================================================
+# Raw `tcp` / `udp` rows (2026-11) -- the scripted driver's tagged filler as a
+# real in-guest python3 invocation, so one filler emit no longer forces a whole
+# persona to `drive: scripted`.
+# ===========================================================================
+def test_raw_tcp_udp_rows_are_declared_as_python3_filler_senders():
+    for proto, transport in (("tcp", "tcp"), ("udp", "udp")):
+        tpl = _COMMAND_TEMPLATES[proto]
+        assert (tpl.binary, tpl.package) == ("python3", "python3")
+        assert tpl.uses_port and tpl.spends_bytes
+        assert tpl.explicit_transports == frozenset({transport})
+        assert not tpl.addresses_by_name and not tpl.credential
+    assert required_binaries(_persona(Emit(proto="tcp", ports=(9,), peer_role="sink"))) == (
+        ("python3", "python3"),
+    )
+
+
+def test_raw_row_argv_carries_peer_port_bytes_and_the_scripted_tag():
+    src = _render("tcp", ports=(4444,), bytes_per_msg=900)
+    argv = _argv(src)
+    assert argv[:2] == ["python3", "-c"]
+    assert argv[3:] == [_PEER, "4444", "900", "axrange-persona real-client tcp "]
+    assert "://" not in argv[2]          # nothing for containment check 3 to trip on
+    udp = _argv(_render("udp", ports=(5353,)))
+    assert udp[3:5] == [_PEER, "5353"]
+    assert udp[-1] == "axrange-persona real-client udp "
+
+
+def test_raw_row_requires_an_explicit_port_and_matching_transport():
+    with pytest.raises(PersonaDriverError, match="explicit port"):
+        _render("tcp")
+    with pytest.raises(PersonaDriverError, match="transport"):
+        _render("tcp", ports=(9,), transport="udp")
+
+
+def test_raw_row_byte_budget_is_clamped_and_announced():
+    src = _render("tcp", ports=(9,), bytes_per_msg=200 * 1024 * 1024)
+    emit = _emits_of(src)[0]
+    assert emit["argv"][0][0][5] == str(64 * 1024 * 1024)
+    assert "clamped" in emit["bytes_note"]
+    assert _emits_of(_render("tcp", ports=(9,), bytes_per_msg=700))[0]["bytes_note"] == ""
+
+
+def test_raw_rows_share_a_persona_with_real_clients():
+    p = _persona(
+        Emit(proto="kerberos", peer_role="sink"),
+        Emit(proto="tcp", ports=(7777,), peer_role="sink"),
+    )
+    src = render_command_client(p, instance_id="h1-mix", peers={"sink": _PEER}, seed=1)
+    assert [e["proto"] for e in _emits_of(src)] == ["kerberos", "tcp"]
+
+
+def test_raw_rows_functionally_send_tagged_filler_to_a_local_listener(tmp_path):
+    """Run the rendered argv for real: the listener must receive exactly the
+    budgeted bytes, opening with the scripted driver's tag then its filler."""
+    import socket
+    import subprocess
+    import sys
+    import threading
+
+    got: dict[str, bytes] = {}
+
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.bind(("127.0.0.1", 0))
+    tcp.listen(1)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(10)
+
+    def serve_tcp():
+        conn, _ = tcp.accept()
+        buf = b""
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        got["tcp"] = buf
+        conn.close()
+
+    def serve_udp():
+        data, addr = udp.recvfrom(65535)
+        got["udp"] = data
+        udp.sendto(b"pong", addr)
+
+    threads = [threading.Thread(target=serve_tcp, daemon=True),
+               threading.Thread(target=serve_udp, daemon=True)]
+    for t in threads:
+        t.start()
+    for proto, sock, nbytes in (("tcp", tcp, 100000), ("udp", udp, 300)):
+        p = _persona(Emit(proto=proto, ports=(sock.getsockname()[1],), peer_role="sink"))
+        src = render_command_client(
+            p, instance_id=f"h1-{proto}", peers={"sink": "127.0.0.1"}, seed=1,
+        )
+        argv = list(_argv(src))
+        argv[argv.index("python3")] = sys.executable
+        argv[5] = str(nbytes)
+        res = subprocess.run(argv, timeout=30, capture_output=True)
+        assert res.returncode == 0, res.stderr
+    for t in threads:
+        t.join(timeout=10)
+    tcp.close()
+    udp.close()
+    assert len(got["tcp"]) == 100000
+    assert got["tcp"].startswith(b"axrange-persona real-client tcp axrange-persona-payload ")
+    assert len(got["udp"]) == 300
+    assert got["udp"].startswith(b"axrange-persona real-client udp axrange-persona-payload ")
+
+
+def test_raw_tcp_to_a_closed_port_exits_nonzero():
+    import socket
+    import subprocess
+    import sys
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    p = _persona(Emit(proto="tcp", ports=(port,), peer_role="sink"))
+    argv = list(_argv(render_command_client(
+        p, instance_id="h1-tcp", peers={"sink": "127.0.0.1"}, seed=1,
+    )))
+    argv[0] = sys.executable
+    assert subprocess.run(argv, timeout=30, capture_output=True).returncode != 0
+
+
+# ===========================================================================
+# kerberos reaches the KDC by the peer IP when `knobs.target_name` is unset
+# ===========================================================================
+def test_kerberos_without_target_name_points_krb5_config_at_an_instance_file():
+    from axrange.personas.drivers.base import instance_paths
+
+    env = _emits_of(_render("kerberos"))[0]["env"]
+    assert env["KRB5_CONFIG"] == f"{instance_paths('h1-kerberos')['dir']}/krb5.conf"
+    assert env["KRB5CCNAME"].endswith("/krb5cc")
+
+
+def test_kerberos_with_target_name_is_unchanged_no_krb5_config():
+    src = _render("kerberos", knobs={"target_name": "dc01.corp.example"})
+    emit = _emits_of(src)[0]
+    from axrange.personas.drivers.base import instance_paths
+
+    assert emit["env"] == {
+        "KRB5CCNAME": f"FILE:{instance_paths('h1-kerberos')['dir']}/krb5cc"
+    }
+    assert emit["follow_up"][0][0][0] == ["kvno", "host/dc01.corp.example"]
+    p = _persona(Emit(proto="kerberos", peer_role="sink"),
+                 knobs={"target_name": "dc01.corp.example"})
+    from axrange.personas.drivers.command import render_kerberos_config
+    assert render_kerberos_config(p, "h1-kerberos", peers={"sink": _PEER}) == {}
+
+
+def test_kerberos_config_pins_the_kdc_to_the_peer_ip_over_tcp():
+    from axrange.personas.drivers.command import (
+        kerberos_config_path,
+        render_kerberos_config,
+    )
+
+    p = _persona(
+        Emit(proto="kerberos", peer_role="sink", peer_scope="all"),
+        knobs={"auth_realm": "CORP.EXAMPLE"},
+    )
+    files = render_kerberos_config(
+        p, "h1-kerberos", peers={"sink": _PEER},
+        peer_sets={"sink": [_PEER, "203.0.113.8"]},
+    )
+    assert list(files) == [kerberos_config_path("h1-kerberos")]
+    conf = files[kerberos_config_path("h1-kerberos")]
+    for line in (
+        "default_realm = CORP.EXAMPLE", "dns_lookup_kdc = false",
+        "dns_lookup_realm = false", "rdns = false",
+        "dns_canonicalize_hostname = false", "udp_preference_limit = 1",
+        "CORP.EXAMPLE = {", f"kdc = {_PEER}", "kdc = 203.0.113.8",
+    ):
+        assert line in conf, line
+    # no kerberos emit / unresolved peer -> nothing to write
+    assert render_kerberos_config(
+        _persona(Emit(proto="smb", peer_role="sink")), "h1-x", peers={"sink": _PEER},
+    ) == {}
+    assert render_kerberos_config(p, "h1-kerberos", peers={}) == {}
+
+
+def test_the_driver_writes_the_krb5_conf_at_start_and_kvno_spn_default_holds():
+    from tests.test_personas import _FakeGA
+    from axrange.personas.drivers.base import instance_paths
+    from axrange.personas.drivers.command import kerberos_config_path
+
+    ga = _FakeGA(run_exit=0)
+    p = _persona(Emit(proto="kerberos", peer_role="sink"),
+                 knobs={"auth_realm": "CORP.EXAMPLE"})
+    CommandDriver().start(
+        ga, 101, p, instance_id="h1-kerberos", peers={"sink": _PEER},
+        credentials={"default_password": "pw"},
+    )
+    assert f"kdc = {_PEER}" in ga.written[kerberos_config_path("h1-kerberos")]
+    src = ga.written[instance_paths("h1-kerberos")["script"]]
+    assert _emits_of(src)[0]["follow_up"][0][0][0] == ["kvno", "host/corp.example"]

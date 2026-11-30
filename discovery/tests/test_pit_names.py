@@ -33,7 +33,7 @@ def test_the_name_defaults_to_the_id_and_the_id_is_unchanged(tmp_path):
     assert row["pit_id"] == pit_id and row["name"] == pit_id
     assert pit_id.startswith("pit-"), "the id is still the deterministic hash"
     assert ir.summary(pit_id)[0]["name"] == pit_id
-    assert ir.read_pit(pit_id)["ir_pit"][0]["schema_version"] == SCHEMA_VERSION == "1.6"
+    assert ir.read_pit(pit_id)["ir_pit"][0]["schema_version"] == SCHEMA_VERSION == "1.9"
     ir.close()
 
 

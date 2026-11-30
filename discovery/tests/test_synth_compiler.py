@@ -1040,6 +1040,27 @@ def test_relocate_rewrites_every_segment_into_the_given_prefix(tmp_path):
     assert len(set(cidrs)) == len(cidrs), "relocated segments must stay distinct"
 
 
+
+def test_relocate_keeps_a_wider_segments_prefix_on_an_aligned_block(tmp_path):
+    """A DHCP-declared /20 (`ingest/axquery/dimensions.py`) relocated to a /24 would change every
+    guest's mask; it takes an aligned block of its own size instead (2026-11-29)."""
+    import json as _json
+
+    pit = _pit(tmp_path, _TWO_SEGMENTS)
+    wide = "10.0.0.0/20"                     # swallows 10.0.1.0/24 and 10.0.2.0/24
+    for table in ("ir_segment", "ir_entity"):
+        for row in pit.get(table) or []:
+            if row.get("segment") in ("10.0.1.0/24", "10.0.2.0/24"):
+                row["segment"] = wide
+            if row.get("cidr") in ("10.0.1.0/24", "10.0.2.0/24"):
+                row["cidr"] = wide
+    _json.dumps(pit, default=str)            # still a plain document
+    cidrs = {s["cidr"] for s in _tc(compile_twin(pit, relocate="10.200.0.0/16"))["segments"]}
+    import ipaddress as _ip
+    wides = [c for c in cidrs if c.endswith("/20")]
+    assert len(wides) == 1 and wides[0].startswith("10.200."), cidrs
+    assert _ip.ip_network(wides[0], strict=True)     # aligned: a valid network address
+
 def test_relocate_keeps_nodes_and_conduits_resolvable(tmp_path):
     """The two lookups that broke: a node's `net` and a conduit's endpoints both resolve by
     segment NAME, and names must still join after the cidr underneath them has moved."""

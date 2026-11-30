@@ -809,6 +809,14 @@ Track B — the hierarchical device tree (brief "Canvas rendering"):
       positions are dropped on a fold change, kept on a document edit) — `canvas.test.tsx`,
       `canvas.orthogonal.test.ts`, `canvas.round3.test.tsx`; corp-twin and
       corp-apcn-reader-20261028 open folded.
+- [x] Open site as a parent (2026-11-29): the header centred over its row on the rail's tier;
+      its legs on one bus; the open subtree's columns clear of its siblings' (a switch and its
+      hosts, a router's branch), every host under its own switch; the group frame behind the
+      members; the refit fits the whole drawing when it no longer fits the view; closed
+      placements unchanged (every catalog twin folded, fan 1000 and carrier-open compared
+      position for position) — `canvas.openfold.test.ts` over new-corp-v3 (fixture copy),
+      `canvas.orthogonal.test.ts` (corp-twin with 10.180 open: routed, uncrossed). Eye:
+      new-corp-v3 opened on a scratch dev server, the 10.78 frame between gw's rail siblings.
 - [x] R3-8: a double-click anywhere on a `×N` icon opens and closes its member chips (each
       selectable, draggable onto another group: track 5c) — `canvas.members.test.tsx`.
 - [x] Positions: side-car pins override dagre; Re-layout (beside Save layout) drops them as
@@ -1097,7 +1105,10 @@ one its `confidence`.
    router's legs are separate lines and a switch's hosts and role bands on
    one segment share one (a switch of several segments: one line per
    segment). An edge of no single segment (a bridge's `via`, a fold, a host
-   fold, a link, a stub) lanes by its source. A **router's edges leave spread across the lower arc of its ring**,
+   fold, a link, a stub) lanes by its source. Every edge leaving an **open
+   site's header** lanes by the header (2026-11-29): one stem down from it,
+   one bus, a drop into each switch of its row and the dashed one into its
+   `Show N more`, the shape a switch's host fan has. A **router's edges leave spread across the lower arc of its ring**,
    left to right in their targets' order (`ROUTER_EXIT_STEP`, inside the
    ring), so no two legs share a vertical; one source's lanes nest (the
    farthest-going on top) so a fan never crosses itself. A **transit** (a
@@ -1122,10 +1133,26 @@ one its `confidence`.
    click expands that carrier in place (`expanded` carries
    `carrier:<device>`) and its tile reads `fold N back`, the same N. An open
    site shows Fan-out of its segments on its own row under the rail, then
-   its own `+N more` (`overflow:more:site:<c>|<p>`), which opens the next
-   page (`site:<c>|<p>#2`, `#3`, ...); closing the site closes its pages. A
-   fold's refit frames the router plus the row that changed, padded, never
-   below 50 % zoom; a row too wide for that is framed from its left edge.
+   its own `+N more` (`overflow:more:site:<c>|<p>`, drawn `Show N more`),
+   which opens the next page (`site:<c>|<p>#2`, `#3`, ...); closing the site
+   closes its pages. **An open site is an ordinary parent** (2026-11-29,
+   `openFoldColumns`): its header (`overflow:open:site:<c>|<p>`) stays on the
+   rail's tier, centred over its row; every item of a rail that holds an open
+   site is a column as wide as its whole subtree (a switch with its host row
+   centred under it; the open site with its row of such columns), the columns
+   laid in rail order and centred under the carrier, and every other box at or
+   below the carrier moves aside (left or right, as one piece per side) to
+   clear them -- a host is never moved out from under its switch. The header
+   keeps its closed words and counts (`10.78 · 12 segments`, `46 hosts`) with
+   a `▾`, and the whole header closes it; a faint rounded frame
+   (`foldframe:<key>`, 1 px, behind every box and line, no pointer events)
+   holds its row and their hosts, the header a tab on its top edge. A rail
+   with no open site keeps dagre's columns in rail order (`orderRows`), so a
+   closed drawing and saved pins are as before. After a fold opens or closes,
+   when the whole drawing no longer fits the view the view animates to fit
+   all of it, padded; when that needs less than 50 % zoom it frames the
+   router plus the row that changed instead (never below 50 %, a row too wide
+   framed from its left edge); when the drawing still fits, the view stays.
    The status strip counts the segments behind `+N more` folds and, apart,
    those in closed site folds (R5-2). Segments no device carries
    fold under `none`. A `×N` group folds its instances; a segment over the

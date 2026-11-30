@@ -228,7 +228,59 @@ _FLOW_FIELDS = (
     "flow.transport", "flow.proto",
     "flow.orig_bytes", "flow.resp_bytes", "flow.orig_pkts", "flow.resp_pkts",
     "flow.orig_vlan_id", "flow.resp_vlan_id", "tcp.orig_flags", "tcp.resp_flags",
+    # Routed-topology evidence (FlowEvent.ttl_*/mac_*): asked for since 2026-11-20, when the
+    # tiered round trip needed the router tree the IP five-tuple alone cannot show.
+    "flow.orig_ttl", "flow.resp_ttl", "flow.orig_mac", "flow.resp_mac",
 )
+
+#: `/api/flows` field -> `FlowEvent.hints` key (`locality_hints.HINT_FIELDS`). Locality evidence
+#: (`windowing/locality_hints.py`, 2026-11-25): decoded content that says who is inside, asked on
+#: the SAME read as the flow -- a field absent from a flow's protocol comes back empty, so this
+#: costs bytes on the flows that carry it and no extra request. Measured on corp-apcn-reader
+#: 6.1.1: one minute held the Kerberos realm, the LDAP base DN, 137 SNIs, 35 certificate issuers
+#: and 19 authoritative DNS answers.
+_HINT_FIELDS = {
+    "tls.sni": "sni", "http.host": "http_host",
+    "tls.cert.issuer_cn": "cert_issuer", "tls.cert.subject_cn": "cert_subject",
+    "tls.self_signed": "self_signed",
+    "krb.realm": "realm", "cldap.dns_domain": "ad_domain", "ldap.base_dn": "ldap_base_dn",
+    "dhcp.domain_name": "dhcp_domain", "dhcp.router": "dhcp_router",
+    "dhcp.dns_server": "dhcp_dns", "dhcp.relay_ip": "dhcp_relay",
+    "dns.query": "dns_query", "dns.flag_aa": "dns_aa",
+}
+_FLOW_FIELDS = _FLOW_FIELDS + tuple(_HINT_FIELDS)
+
+
+def _hints(r: dict) -> dict:
+    """The row's decoded locality evidence, keyed by `locality_hints.HINT_FIELDS`. A list value
+    (DHCP may carry several resolvers) is joined with `,`; empty, zero and false are dropped
+    except `dns_aa`/`self_signed`, whose truth is the point and whose absence says nothing."""
+    out = {}
+    for field_name, key in _HINT_FIELDS.items():
+        v = r.get(field_name)
+        if v in (None, "", [], 0, False, "0", "false"):
+            continue
+        if isinstance(v, (list, tuple)):
+            v = ",".join(str(x) for x in v if x not in (None, ""))
+            if not v:
+                continue
+        out[key] = v if key in ("dns_aa", "self_signed") else str(v)
+    return out
+
+
+def _ttl(raw) -> Optional[int]:
+    """A TTL as the sensor reported it; `None` for absent or nonsense (ARP carries none)."""
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return v if 0 < v <= 255 else None
+
+
+def _mac(raw) -> str:
+    """A MAC, lower-cased; `""` for absent or the all-zero placeholder (which names no one)."""
+    m = str(raw or "").strip().lower()
+    return "" if not m or m.replace(":", "").replace("0", "") == "" else m
 
 
 def _event_start(r: dict) -> Optional[float]:
@@ -337,10 +389,10 @@ class AxQueryPlugin(IngestPlugin):
         "/api/entities": "server-side app census — no cursor, no time filter, 1.42 M rows; the "
                          "reachable prefix is ascending-address-ordered and therefore biased. "
                          "`apps[].type` is also largely derivable from the flows already read",
-        "/api/devices": "axquery's ROLE conclusions (`imputed` per the D1 carve-out) and the "
-                        "one thing here not derivable from flows — but same truncation: 925 "
-                        "rows at limit=5000 and `count` still rises with `limit`, so the API "
-                        "cannot even confirm that 925 is all of them",
+        # `/api/devices` (with `/api/addresses` and `/api/subnets/discover`) is READ since
+        # 2026-11-29 -- not by this flow plugin but by `aximprint dimensions`
+        # (`ingest/axquery/dimensions.py`): on the 6.1.1 generation it reads completely in one
+        # call (245 rows, count stable across limits), so the truncation below no longer holds.
         # REVISITED 2026-09-08 under the same rich-data directive that admitted `/api/events`
         # identity, and DELIBERATELY LEFT DECLINED — the directive does not change the fact that
         # the census carries NO address. Under R2's subject discipline it anchors nothing in the
@@ -535,6 +587,9 @@ class AxQueryPlugin(IngestPlugin):
             vlan_src=_vlan(r.get("flow.orig_vlan_id")),
             vlan_dst=_vlan(r.get("flow.resp_vlan_id")),
             local_src=None, local_dst=None,
+            ttl_src=_ttl(r.get("flow.orig_ttl")), ttl_dst=_ttl(r.get("flow.resp_ttl")),
+            mac_src=_mac(r.get("flow.orig_mac")), mac_dst=_mac(r.get("flow.resp_mac")),
+            hints=_hints(r),
         )
 
     # -- endpoints --------------------------------------------------------------

@@ -123,6 +123,13 @@ here so they are reviewable in one place, per §3.2/§3.3):
    Those seven are where the DETECTION value lives — under 1% of measured
    flows but carrying the semantics a rule matches on. Everything else
    raises rather than guessing.
+   **Plus raw `tcp` / `udp` (2026-11)**: the scripted driver's tagged filler,
+   sent by one fixed in-guest `python3 -c` script, for the emit whose proto has
+   no real client (a bare high port) -- so it no longer forces the persona's
+   Kerberos/LDAP/DNS emits to `drive: scripted` too. Port must be authored;
+   bytes are spent (clamped, logged). The `kerberos` row, with no
+   `knobs.target_name`, reaches the KDC by the peer IP through a per-instance
+   krb5.conf (`render_kerberos_config`, `KRB5_CONFIG`).
 3. **`volume:` -> repetition** (§3.3): `messages` becomes the invocation
    count and `gap_s` the inter-invocation sleep. `bytes` is spent only by a
    template that genuinely can (`ping -s`); for every other template it is
@@ -349,6 +356,14 @@ class _CommandTemplate:
     follow_up: Optional[
         Callable[[str, int, dict[str, Any]], tuple[list[str], tuple[str, ...]]]
     ] = None
+    # Byte-budget ceiling for a `spends_bytes` row (`ping -s` tops out at the
+    # IPv4 payload limit; the raw tcp/udp rows have their own).
+    max_bytes: int = _PING_MAX_PAYLOAD
+    # Extra environment applied ONLY when `knobs.target_name` is unset -- the
+    # kerberos row's per-instance `KRB5_CONFIG` (the KDC is then reached by
+    # the peer IP via a rendered krb5.conf, see `render_kerberos_config`).
+    # Empty/absent leaves the rendered client byte-identical.
+    env_without_target: tuple[tuple[str, str], ...] = ()
 
 
 def _build_dns(peer: str, port: int, ctx: dict[str, Any]) -> tuple[list[str], tuple[str, ...]]:
@@ -674,6 +689,84 @@ def _build_snmp(peer: str, port: int, ctx: dict[str, Any]) -> tuple[list[str], t
     )
 
 
+# ---------------------------------------------------------------------------
+# Raw `tcp` / `udp` rows (2026-11): the SAME tagged filler the scripted driver
+# sends, as ONE fixed python3 script run per invocation. For the emit whose
+# proto has no real client (a bare high port, nbns, ssdp...), so it need not
+# drag the whole persona -- its Kerberos/LDAP/DNS emits included -- to `drive:
+# scripted`. The script is a constant (no persona text is ever interpolated
+# into it); peer/port/budget/tag arrive as argv tokens after `-c <script>`.
+# The script must carry no `://` and must not start with `@`, or
+# `_check_containment` check 3 would read it as an undeclared endpoint.
+# Payload format mirrors `scripted._CLIENT_TEMPLATE`'s `body()`: the tag
+# (`axrange-persona <persona> <proto> `) then `axrange-persona-payload `
+# repeated, truncated to the chunk; TCP chunks 64 KiB, UDP chunks 1400 B.
+# ---------------------------------------------------------------------------
+_RAW_BODY = (
+    "FILLER = b'axrange-persona-payload '\n"
+    "def body(n):\n"
+    "    if n <= len(TAG):\n"
+    "        return TAG[:n]\n"
+    "    return (TAG + FILLER * ((n - len(TAG)) // len(FILLER) + 1))[:n]\n"
+)
+_RAW_HEAD = (
+    "import socket, sys\n"
+    "PEER, PORT, N, TAG = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), "
+    "sys.argv[4].encode()\n"
+) + _RAW_BODY
+_RAW_TCP_SCRIPT = _RAW_HEAD + (
+    "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+    "s.settimeout(5)\n"
+    "try:\n"
+    "    s.connect((PEER, PORT))\n"
+    "    sent = 0\n"
+    "    while sent < N:\n"
+    "        c = min(N - sent, 65536)\n"
+    "        s.sendall(body(c))\n"
+    "        sent += c\n"
+    "    s.settimeout(2)\n"
+    "    try:\n"
+    "        s.recv(4096)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "finally:\n"
+    "    s.close()\n"
+)
+_RAW_UDP_SCRIPT = _RAW_HEAD + (
+    "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+    "s.settimeout(2)\n"
+    "try:\n"
+    "    sent = 0\n"
+    "    while True:\n"
+    "        c = min(N - sent, 1400)\n"
+    "        s.sendto(body(c), (PEER, PORT))\n"
+    "        sent += c\n"
+    "        if sent >= N:\n"
+    "            break\n"
+    "    try:\n"
+    "        s.recvfrom(4096)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "finally:\n"
+    "    s.close()\n"
+)
+# Per-invocation ceiling. `bulk` resolves to 1 MiB/message x 64 messages per
+# peer; a single raw invocation is capped well above that and the clamp is
+# logged at arm time (`bytes_note`), never silent.
+_RAW_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _build_raw(script: str):
+    def build(peer: str, port: int, ctx: dict[str, Any]) -> tuple[list[str], tuple[str, ...]]:
+        tag = f"axrange-persona {ctx['persona_id']} {ctx['proto']} "
+        return (
+            ["python3", "-c", script, peer, str(port),
+             str(int(ctx["spend_bytes"])), tag],
+            (peer,),
+        )
+    return build
+
+
 _COMMAND_TEMPLATES: dict[str, _CommandTemplate] = {
     "dns": _CommandTemplate(
         binary="dig", package="dnsutils", default_port=53,
@@ -747,6 +840,10 @@ _COMMAND_TEMPLATES: dict[str, _CommandTemplate] = {
         # per-UID, so two persona instances on one host (E0) authenticating
         # as different principals would overwrite each other's TGT.
         env=(("KRB5CCNAME", "FILE:{dir}/krb5cc"),),
+        # No `knobs.target_name`: the KDC is the peer IP, via a per-instance
+        # krb5.conf (`render_kerberos_config`) -- a cast twin's resolver
+        # cannot answer the realm's SRV records.
+        env_without_target=(("KRB5_CONFIG", "{dir}/krb5.conf"),),
     ),
     "rpc": _CommandTemplate(
         binary="rpcclient", package="smbclient", default_port=445,
@@ -784,6 +881,19 @@ _COMMAND_TEMPLATES: dict[str, _CommandTemplate] = {
         explicit_transports=frozenset({"udp"}),
         credential=_CRED_SNMP_COMMUNITY, credential_required=True,
         env=(("SNMPCONFPATH", "/dev/null"),),  # ignore snmp.conf (LES-201)
+    ),
+    # --- raw tcp/udp (2026-11): tagged filler, python3 in-guest ------------
+    "tcp": _CommandTemplate(
+        binary="python3", package="python3", default_port=0,
+        uses_port=True, spends_bytes=True, timeout_s=30,
+        build=_build_raw(_RAW_TCP_SCRIPT),
+        explicit_transports=frozenset({"tcp"}), max_bytes=_RAW_MAX_BYTES,
+    ),
+    "udp": _CommandTemplate(
+        binary="python3", package="python3", default_port=0,
+        uses_port=True, spends_bytes=True, timeout_s=30,
+        build=_build_raw(_RAW_UDP_SCRIPT),
+        explicit_transports=frozenset({"udp"}), max_bytes=_RAW_MAX_BYTES,
     ),
 }
 
@@ -933,6 +1043,63 @@ def render_credential_files(
                 "public" if knobs["snmp_community_source"] == "public" else secret
             )
     return out
+
+
+def kerberos_config_path(instance_id: str) -> str:
+    """In-guest path of this instance's krb5.conf (see `render_kerberos_config`)."""
+    return f"{instance_paths(instance_id)['dir']}/krb5.conf"
+
+
+def render_kerberos_config(
+    persona: Persona,
+    instance_id: str,
+    *,
+    peers: dict[str, str] | None = None,
+    peer_sets: dict[str, list[str]] | None = None,
+) -> dict[str, str]:
+    """`{path: content}` for the per-instance krb5.conf, or `{}`.
+
+    Only when a `kerberos` emit exists and `knobs.target_name` is UNSET: then
+    `kinit user@REALM` would find its KDC through krb5.conf/DNS SRV, which a
+    cast twin's resolver cannot answer (authoritative for the realm with an
+    A-only wildcard). So the KDC is pinned to the orchestrator-resolved peer
+    IP(s) -- known at render time -- with DNS discovery off and
+    `udp_preference_limit = 1` so the exchange rides 88/tcp (what a sensor's
+    domain-controller inference needs). With `target_name` set nothing is
+    written and the client is byte-identical to before.
+
+    Not a secret, so it is separate from `render_credential_files`; written by
+    `CommandDriver._start_linux` and pointed at by `KRB5_CONFIG`
+    (`_CommandTemplate.env_without_target`)."""
+    knobs = _resolve_client_knobs(persona, instance_id)
+    if knobs["target_name"]:
+        return {}
+    kdcs: list[str] = []
+    for emit in persona.emits:
+        if emit.proto != "kerberos":
+            continue
+        for ip in resolve_emit_peers(emit, peers, peer_sets):
+            if ip not in kdcs:
+                kdcs.append(ip)
+    if not kdcs:
+        return {}
+    realm = knobs["auth_realm"]
+    lines = [
+        "[libdefaults]",
+        f"    default_realm = {realm}",
+        "    dns_lookup_kdc = false",
+        "    dns_lookup_realm = false",
+        "    rdns = false",
+        "    dns_canonicalize_hostname = false",
+        "    udp_preference_limit = 1",
+        "",
+        "[realms]",
+        f"    {realm} = {{",
+        *(f"        kdc = {ip}" for ip in kdcs),
+        "    }",
+        "",
+    ]
+    return {kerberos_config_path(instance_id): "\n".join(lines)}
 
 
 # --- knobs -----------------------------------------------------------------
@@ -1364,11 +1531,19 @@ def build_emit_invocations(
             "`auth_credential: default` or drop the emit"
         )
     ports = _resolve_ports(persona, instance_id, emit, tpl)
+    if tpl.uses_port and not all(ports):
+        raise PersonaDriverError(
+            f"persona[{instance_id}] ({persona.id}): emit proto {emit.proto!r} "
+            f"needs an explicit port (the {tpl.binary!r} {emit.proto} template "
+            "has no well-known default) -- author `ports:` on the emit"
+        )
     ctx: dict[str, Any] = {
         "qname": _resolve_qname(persona, instance_id),
         "knobs": knobs,
         "cred_paths": cred_paths if cred_paths is not None else credential_paths(instance_id),
         "explicit_transport": emit.transport,
+        "persona_id": persona.id,
+        "proto": emit.proto,
     }
     if emit.transport:
         # EXPLICIT only -- `emit.transport` is `""` for a derived default
@@ -1392,8 +1567,9 @@ def build_emit_invocations(
         ctx["force_tcp"] = emit.transport == "tcp"
     bytes_note = ""
     if tpl.spends_bytes:
-        ping_bytes = max(0, min(int(nbytes), _PING_MAX_PAYLOAD))
+        ping_bytes = max(0, min(int(nbytes), tpl.max_bytes))
         ctx["ping_bytes"] = ping_bytes
+        ctx["spend_bytes"] = ping_bytes
         if ping_bytes != int(nbytes):
             bytes_note = (
                 f"bytes={int(nbytes)} clamped to {ping_bytes} -- "
@@ -1610,6 +1786,10 @@ for _e in EMITS:
     if _e['bytes_note']:
         log('note ' + _e['proto'] + ' ' + _e['bytes_note'])
 next_fire = [0.0] * len(EMITS)
+# The jitter-free schedule each emit is held to. Advanced by exactly one interval
+# per fire, so the time a fire takes (and the 1 s poll below) never stretches the
+# period: `cyclic:5s` fires 12 times a minute, not ~9.5 (pace-test, 2026-11-19).
+anchor = [0.0] * len(EMITS)
 while True:
     now = time.time()
     for idx, emit in enumerate(EMITS):
@@ -1620,7 +1800,12 @@ while True:
             continue
         fire(emit)
         jitter = rng.uniform(-0.1, 0.1) * emit['interval_s']
-        next_fire[idx] = now + emit['interval_s'] + jitter
+        # More than one period behind (a slow fire, a suspended guest): re-anchor
+        # rather than burst to catch up.
+        if anchor[idx] <= 0 or anchor[idx] + emit['interval_s'] < now:
+            anchor[idx] = now
+        anchor[idx] += emit['interval_s']
+        next_fire[idx] = anchor[idx] + jitter
     time.sleep(1.0)
 '''
 
@@ -1707,9 +1892,12 @@ def render_command_client(
         # them).
         if follow_by_peer:
             config["follow_up"] = follow_by_peer
-        if tpl.env:
+        env_pairs = tpl.env
+        if tpl.env_without_target and not knobs["target_name"]:
+            env_pairs = env_pairs + tpl.env_without_target
+        if env_pairs:
             config["env"] = {
-                k: v.format(dir=paths["dir"]) for k, v in tpl.env
+                k: v.format(dir=paths["dir"]) for k, v in env_pairs
             }
         if tpl.credential and tpl.credential_on_stdin and knobs["auth_credential"] != "none":
             config["stdin_file"] = cred_paths[tpl.credential]
@@ -1880,6 +2068,10 @@ class CommandDriver(PersonaDriver):
         def pre_launch() -> None:
             self._assert_tools_present(ga, vmid, persona, instance_id)
             self._write_credentials(ga, vmid, persona, instance_id, credentials)
+            for path, content in render_kerberos_config(
+                persona, instance_id, peers=peers, peer_sets=peer_sets,
+            ).items():
+                ga.write_file(vmid, path, content, mode="0644")
 
         return start_linux_python_client(
             ga, vmid, persona, instance_id, client_src, pre_launch=pre_launch,

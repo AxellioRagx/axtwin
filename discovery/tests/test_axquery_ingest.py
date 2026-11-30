@@ -355,14 +355,16 @@ def test_probe_vantage_returns_none_when_the_server_is_unreachable(monkeypatch):
 
 # -- declined endpoints ----------------------------------------------------------
 
-def test_the_three_census_endpoints_are_declined_by_name_with_a_reason():
-    """Measured: none of them pages, and none accepts a time bound, so the reachable prefix is
-    ascending-address-ordered -- a biased sample, not a census."""
+def test_the_census_endpoints_still_declined_carry_a_reason_and_devices_is_read():
+    """`/api/entities` (not served on 6.1.1, and biased on the generation that served it) and
+    `/api/identity/users` (no address) stay declined by name. `/api/devices` is READ since
+    2026-11-29 by `aximprint dimensions`, which proves each read complete."""
     from aximprint.ingest.axquery.plugin import AxQueryPlugin
 
-    for ep in ("/api/entities", "/api/devices", "/api/identity/users"):
+    for ep in ("/api/entities", "/api/identity/users"):
         assert ep in AxQueryPlugin._DECLINED
         assert len(AxQueryPlugin._DECLINED[ep]) > 40, f"{ep} declined without a real reason"
+    assert "/api/devices" not in AxQueryPlugin._DECLINED
 
 
 def test_declined_endpoints_are_reported_as_unparsed_not_hidden(monkeypatch):

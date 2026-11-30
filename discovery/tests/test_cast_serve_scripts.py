@@ -112,26 +112,41 @@ def test_the_echo_ports_are_published_as_a_compiler_choice(tmp_path):
     assert row["evidence_class"] == "compiler" and row["ports"] == ["57086/tcp"]
 
 
-def test_a_windows_host_is_named_as_unserved_rather_than_silently_skipped(tmp_path):
+def test_a_windows_host_gets_a_powershell_serve_script(tmp_path):
+    """Report "Twin Traffic Generation" gap 2: new-corp's workstations were dialled on 3389/7680
+    and answered nothing. A Windows node now gets `serve-<node>.ps1`: RDP on, the native firewall
+    group for SMB, and an echo responder on a port no Windows service answers -- and it fails
+    loud unless each one it owns is listening."""
     out = _out([{"name": "ws", "role": "corp-workstation", "image": "win11-finance@v4",
-                 "net": "s1", "listen": [{"port": 3389, "proto": "tcp"}]}])
+                 "net": "s1", "listen": [{"port": 3389, "proto": "tcp"},
+                                         {"port": 445, "proto": "tcp"},
+                                         {"port": 7680, "proto": "tcp"}]}])
     cli._write_serve_scripts(out, _EMPTY_PIT, tmp_path, {})
-    assert not (tmp_path / "scripts").exists()
-    assert "install" not in _nodes(out)["ws"]
-    hit = next(c for c in out["caveats"] if "'ws'" in c)
-    assert "UNSERVED" in hit and "3389/tcp" in hit
+    assert _nodes(out)["ws"]["install"] == [{"script": "scripts/serve-ws.ps1"}]
+    ps = (tmp_path / "scripts" / "serve-ws.ps1").read_text()
+    assert "fDenyTSConnections" in ps and "UserAuthentication" in ps
+    assert "@FirewallAPI.dll,-28502" in ps                   # SMB: native, firewall only
+    assert "-LocalPort 7680" in ps and "-Spec 7680/tcp" in ps
+    assert "LocalPort 445 " not in ps                        # never an echo on a native port
+    assert "throw ('axr-serve: not listening" in ps
+    assert "<<" not in ps and "#!/" not in ps                # nothing POSIX
+    assert ps.isascii()
 
 
-def test_a_windows_host_that_PROMOTES_a_domain_is_not_reported_as_unserved(tmp_path):
-    """A DC answers on twelve ports as a consequence of `role: adds`. Reporting it as unserved
-    would be a false finding in the register the scorecard reads."""
+def test_a_dc_serve_script_leaves_the_adds_ports_to_the_promotion_and_seeds_sysvol(tmp_path):
     out = _out([{"name": "axdc01", "role": "domain-controller",
                  "image": "windows-server-2022@v1", "net": "s1",
                  "install": [{"role": "adds"}],
-                 "listen": [{"port": 88, "proto": "tcp"}]}])
+                 "listen": [{"port": 88, "proto": "tcp"}, {"port": 445, "proto": "tcp"},
+                            {"port": 49667, "proto": "tcp"}]}])
     cli._write_serve_scripts(out, _EMPTY_PIT, tmp_path, {})
-    hit = next(c for c in out["caveats"] if "'axdc01'" in c)
-    assert "UNSERVED" not in hit and "AD promotion" in hit
+    assert _nodes(out)["axdc01"]["install"] == [{"role": "adds"},
+                                                {"script": "scripts/serve-axdc01.ps1"}]
+    ps = (tmp_path / "scripts" / "serve-axdc01.ps1").read_text()
+    assert "SYSVOL" in ps and "axr-probe.bin" in ps
+    assert "LocalPort 88 " not in ps and "-28502" not in ps
+    # a dynamic RPC port belongs to lsass, never to an echo
+    assert "-LocalPort 49667" not in ps and "-Spec" not in ps
 
 
 def test_a_re_cast_replaces_the_install_actions_rather_than_stacking_them(tmp_path):
@@ -201,3 +216,47 @@ def test_a_profile_whose_every_persona_was_synthesized_is_left_alone():
     assert cli._drop_unsynthesized_roles(prof, {"cast-web-tier": {}}, caveats) == []
     assert prof["assignments"] == [{"role": "web-tier", "persona": "cast-web-tier", "seed": 2}]
     assert caveats == []
+
+
+def test_idle_nodes_are_quieted_but_never_a_persona_host_or_an_ntp_server(tmp_path):
+    """Report "Twin Traffic Generation" gap 7: unroled VMs sent NTP, Windows VMs sent SSDP."""
+    nodes = [{"name": "idle", "role": "unroled-endpoint-10-1", "image": "ubuntu-server-22@v5"},
+             {"name": "busy", "role": "web-tier", "image": "ubuntu-server-22@v5"},
+             {"name": "ntp", "role": "time-server", "image": "ubuntu-server-22@v5",
+              "listen": [{"port": 123, "proto": "udp"}]},
+             {"name": "ws", "role": "corp-workstation", "image": "win11-finance@v4"}]
+    caveats = []
+    cli._quiet_idle_nodes(nodes, [{"role": "web-tier", "persona": "cast-web-tier"},
+                                  {"role": "corp-workstation", "persona": "cast-ws"}],
+                          tmp_path, caveats)
+    by = {n["name"]: n.get("install") for n in nodes}
+    assert by["idle"] == [{"script": "scripts/quiet-os.sh"}]
+    assert by["ws"] == [{"script": "scripts/quiet-os.ps1"}]
+    assert by["busy"] is None and by["ntp"] is None
+    assert "systemd-timesyncd" in (tmp_path / "scripts/quiet-os.sh").read_text()
+    assert "mask chrony" not in (tmp_path / "scripts/quiet-os.sh").read_text()
+    assert "SSDPSRV" in (tmp_path / "scripts/quiet-os.ps1").read_text()
+
+
+def test_a_quieted_node_that_also_serves_keeps_one_script_action(tmp_path):
+    """new-corp-v3 redeploy, 2026-11-30: `dns-resolver-10-16-core` carried quiet-os.sh AND its
+    serve script, and the planner refused the deploy ("the config slice supports one script:
+    per app"). The quiet commands are folded into the serve script instead."""
+    nodes = [{"name": "dns", "role": "dns-resolver", "image": "ubuntu-server-22@v5", "net": "s1",
+              "listen": [{"port": 53, "proto": "udp"}]},
+             {"name": "ws", "role": "corp-workstation", "image": "win11-finance@v4", "net": "s1",
+              "listen": [{"port": 3389, "proto": "tcp"}]},
+             {"name": "idle", "role": "unroled-endpoint", "image": "ubuntu-server-22@v5"}]
+    cli._quiet_idle_nodes(nodes, [], tmp_path, [])
+    out = _out(nodes)
+    cli._write_serve_scripts(out, _EMPTY_PIT, tmp_path, {})
+    for name, node in _nodes(out).items():
+        scripts = [a["script"] for a in node.get("install") or [] if "script" in a]
+        assert len(scripts) == 1, (name, scripts)
+    assert _nodes(out)["idle"]["install"] == [{"script": "scripts/quiet-os.sh"}]
+    sh = (tmp_path / "scripts/serve-dns.sh").read_text()
+    assert "mask systemd-timesyncd" in sh and sh.index("set -eu") < sh.index("timesyncd")
+    assert sh.count("set -eu") == 1
+    ps = (tmp_path / "scripts/serve-ws.ps1").read_text()
+    assert "SSDPSRV" in ps and ps.count("$ErrorActionPreference") == 1
+    assert "\n" not in ps.replace("\r\n", "") or "\r\n" not in ps   # one line-ending style

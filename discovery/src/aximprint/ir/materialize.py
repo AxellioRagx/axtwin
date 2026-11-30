@@ -532,6 +532,45 @@ def _profile_facts(store, since, as_of) -> list[tuple]:
         params).fetchall()
 
 
+def _route_rows(store, since, as_of) -> tuple:
+    """`route_observations` summed over the span, one row per routed-topology key (`1.7`)."""
+    cond, params = _bound(since, as_of)
+    return tuple(store.con.execute(
+        "SELECT src_segment, dst_segment, src_hops, dst_hops, src_mac, dst_mac, sum(flows), "
+        f"count(DISTINCT window_start) FROM route_observations {cond} "
+        "GROUP BY ALL ORDER BY ALL", params).fetchall())
+
+
+def _l2_rows(store, since, as_of) -> tuple:
+    """`l2_bindings` summed over the span: an address and the MAC its own frames carried."""
+    cond, params = _bound(since, as_of)
+    return tuple(store.con.execute(
+        f"SELECT address, mac, sum(flows) FROM l2_bindings {cond} GROUP BY ALL ORDER BY ALL",
+        params).fetchall())
+
+
+def _hint_rows(store, since, as_of) -> tuple:
+    """`locality_hints` summed over the span (`1.8`). A store written before the table existed
+    has none, which reads as no content evidence rather than an error."""
+    cond, params = _bound(since, as_of)
+    try:
+        return tuple(store.con.execute(
+            f"SELECT address, hint, detail, sum(flows) FROM locality_hints {cond} "
+            "GROUP BY ALL ORDER BY ALL", params).fetchall())
+    except Exception:  # noqa: BLE001 -- duckdb CatalogException on a pre-1.8 store
+        return ()
+
+
+def _site_rows(store) -> tuple:
+    """`site_facts` (`1.9`): the site skeleton, untimed, every source's rows. A store written
+    before the table existed, or by an ingest without `--dimensions`, has none."""
+    try:
+        return tuple(store.con.execute(
+            "SELECT source, kind, subject, attr, value FROM site_facts ORDER BY ALL").fetchall())
+    except Exception:  # noqa: BLE001 -- duckdb CatalogException on a pre-1.9 store
+        return ()
+
+
 def _capture_profile(rows: list[tuple]) -> list[dict]:
     """D7: `profile_facts` reaches the IR as `ir_capture_profile`, pooled across the span.
 
@@ -628,6 +667,15 @@ class EvidenceSnapshot:
     #: a snapshot whose upper bound is unset cannot be ordered against another one.
     since: Optional[float]
     as_of: float
+    #: `_route_rows` / `_l2_rows` (`1.7`): the routed-topology evidence, already reduced to one
+    #: row per key over the span. Defaulted so a snapshot built without them (an older caller,
+    #: a test) still constructs; `resolve()` copies values into fresh dicts.
+    routes: tuple = ()
+    l2: tuple = ()
+    #: `_hint_rows` (`1.8`): content locality evidence, reduced over the span.
+    hints: tuple = ()
+    #: `_site_rows` (`1.9`): the declared site skeleton, untimed.
+    site: tuple = ()
 
 
 def snapshot_evidence(store, as_of: Optional[float] = None,
@@ -669,6 +717,10 @@ def snapshot_evidence(store, as_of: Optional[float] = None,
         profile_facts=_profile_facts(store, since, resolved_as_of),
         since=since,
         as_of=resolved_as_of,
+        routes=_route_rows(store, since, resolved_as_of),
+        l2=_l2_rows(store, since, resolved_as_of),
+        hints=_hint_rows(store, since, resolved_as_of),
+        site=_site_rows(store),
     )
 
 
@@ -789,6 +841,11 @@ def resolve(ev: EvidenceSnapshot) -> dict:
     # is a generalization of, so a consumer asking "which taps saw this host" gets the same
     # column shape either way rather than a special case per PIT kind.
     entity_vantages = json.dumps([ctx["vantage"]]) if ctx["vantage"] else None
+    # `1.8`: inside/outside from decoded content + on-link evidence (`ir/locality.py`). A DECISIVE
+    # verdict over an entity's addresses replaces the window layer's (sensor flag or address
+    # shape); anything else leaves it as it was.
+    from aximprint.ir import locality as _locality
+    inferred = _locality.infer(ev.hints, ev.referenced_bindings, ev.l2)
     for source_entity in sorted(seen_of):
         identifiers, addresses = roster.get(source_entity, ([], [source_entity]))
         seen_addresses.update(addresses)
@@ -804,6 +861,8 @@ def resolve(ev: EvidenceSnapshot) -> dict:
             continue
         keyed[source_entity] = derived
         key, kind = derived
+        loc_before = locality.get(source_entity)
+        loc_after, _loc_row = _locality.entity_verdict(addresses, inferred, loc_before)
         cidr, seg_conf, seg_class = segment_of.get(source_entity, (None, None, None))
         role, role_conf, role_class = role_of.get(source_entity, (None, None, None))
         first_seen, last_seen = extents.get(source_entity, (None, None))
@@ -811,7 +870,7 @@ def resolve(ev: EvidenceSnapshot) -> dict:
             "pit_id": None, "entity_key": key, "key_kind": kind,
             "source_entity": source_entity,
             # `None` where nothing could judge it — never coerced to "external" (`LES-006`).
-            "locality": locality.get(source_entity),
+            "locality": loc_after,
             "segment": cidr, "segment_confidence": seg_conf,
             "segment_evidence_class": seg_class,
             "role": role, "role_confidence": role_conf,
@@ -935,7 +994,23 @@ def resolve(ev: EvidenceSnapshot) -> dict:
     capture_rows = _capture_profile(ev.profile_facts)
     out = {"ir_pit": [pit], "ir_entity": entities, "ir_segment": segments,
            "ir_edge": edges, "ir_identity": identity, "ir_unseen": unseen,
-           "ir_traffic_profile": traffic_rows, "ir_capture_profile": capture_rows}
+           "ir_traffic_profile": traffic_rows, "ir_capture_profile": capture_rows,
+           # `1.7`: routed-topology evidence, already sorted by the reads' ORDER BY ALL.
+           "ir_route": [{"src_segment": r[0], "dst_segment": r[1], "src_hops": r[2],
+                         "dst_hops": r[3], "src_mac": r[4], "dst_mac": r[5],
+                         "flows": int(r[6]), "windows": int(r[7]),
+                         "evidence_class": "observed"} for r in ev.routes],
+           "ir_l2": [{"address": r[0], "mac": r[1], "flows": int(r[2]),
+                      "evidence_class": "observed"} for r in ev.l2],
+           # `1.8`: a CONCLUSION from observed content, hence `imputed`.
+           "ir_locality": [{"address": a, "verdict": r["verdict"], "score": r["score"],
+                            "content": r["content"], "confidence": r["confidence"],
+                            "decisive": r["decisive"], "evidence": json.dumps(r["evidence"]),
+                            "evidence_class": "imputed"}
+                           for a, r in sorted(inferred.items()) if not a.startswith("__")],
+           # `1.9`: the sensor's declared structure (dimensions first), hence `imported`.
+           "ir_site": [{"source": r[0], "kind": r[1], "subject": r[2], "attr": r[3],
+                        "value": r[4], "evidence_class": "imported"} for r in ev.site]}
     for table, rows in out.items():
         for row in rows:
             row["pit_id"] = pit["pit_id"]

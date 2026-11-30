@@ -11,6 +11,8 @@ config-slice tests; a live dev45 run verifies the real Install-ADDSForest path:
 """
 from __future__ import annotations
 
+import hashlib
+
 from pathlib import Path
 
 import pytest
@@ -990,10 +992,36 @@ def test_render_windows_set_hostname_idempotent_and_renames():
     assert "AXR_RENAMED yes" in s
 
 
+def test_windows_computer_name_long_workstation_names_do_not_collide():
+    """`corp-workstation-10-80-48-core` and friends all used to truncate to
+    `corp-workstatio` and joined AD as ONE computer account (live deploy)."""
+    hosts = [
+        f"corp-workstation-10-80-{n}-core"
+        for n in (48, 16, 32, 64, 80, 96, 112)
+    ]
+    names = [windows_computer_name(h) for h in hosts]
+    assert len(set(names)) == len(hosts)
+    for h, n in zip(hosts, names):
+        assert len(n) <= 15 and n.startswith("corp-works-")
+        assert n == windows_computer_name(h + ".corp.lab")          # first label only
+        # the hash is over the LOWERCASED label (case-insensitive identity)
+        assert n[-4:] == windows_computer_name(h.upper())[-4:]
+    assert names[0] == "corp-works-" + hashlib.sha1(hosts[0].encode()).hexdigest()[:4]
+    # trailing '-' of the head is stripped before the joining '-'
+    assert windows_computer_name("abcdefghi-jklmnopqrstu").startswith("abcdefghi-")
+    assert "--" not in windows_computer_name("abcdefghi-jklmnopqrstu")
+
+
 def test_windows_computer_name_sanitizes():
     assert windows_computer_name("member01") == "member01"
     assert windows_computer_name("db-srv.corp.lab") == "db-srv"   # first label
-    assert windows_computer_name("a_very_long_hostname_indeed") == "a-very-long-hos"  # <=15
+    # > 15 chars: first 10 (trailing '-' stripped) + '-' + sha1 hex4 of the
+    # sanitized full label, so distinct long names stay distinct
+    assert windows_computer_name("a_very_long_hostname_indeed") == "a-very-lon-ee90"
+    assert windows_computer_name("exactly15chars-x") == "exactly15c-" + hashlib.sha1(
+        b"exactly15chars-x").hexdigest()[:4]
+    assert windows_computer_name("fifteen-chars-o") == "fifteen-chars-o"   # exactly 15: unchanged
+    assert windows_computer_name("") == ""
     assert windows_computer_name("web_01") == "web-01"            # underscore -> hyphen
 
 

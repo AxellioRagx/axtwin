@@ -1,0 +1,22 @@
+# Users on LAN A (behind dist-a): internal services 2 routers away, the lab
+# 3 routers away, the internet 3 routers away.
+persona:
+  id: tier-users-a
+  os_family: linux
+  drive: command
+  emits:
+    - { proto: dns,   ports: [53],  peer_role: dns-resolver, direction: EW, cadence: "cyclic:5s",  volume: med }
+    - { proto: https, ports: [443], peer_role: web-tier,     direction: EW, cadence: "cyclic:10s", volume: low }
+    - { proto: smb,   ports: [445], peer_role: file-server,  direction: EW, cadence: "cyclic:30s", volume: low }
+    - { proto: http,  ports: [80],  peer_role: lab-web,      direction: EW, cadence: "cyclic:20s", volume: low }
+    - { proto: icmp,                peer_role: web-tier,     direction: EW, cadence: "cyclic:30s", volume: low }
+    - { proto: https, ports: [443], peer_role: ext-web,      direction: NS, cadence: "cyclic:15s", volume: low }
+    - { proto: dns,   ports: [53],  peer_role: ext-dns,      direction: NS, cadence: "cyclic:30s", volume: low }
+  requires: [dns-resolver, web-tier, file-server, lab-web, ext-web, ext-dns]
+  knobs:
+    dns_qname: "axdc04.corp.axr.lab."
+    auth_credential: none
+    smb_share: share
+    smb_file: axrange-probe.bin
+    schedule: 24x7
+    seed_jitter: true

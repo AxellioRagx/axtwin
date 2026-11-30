@@ -1,6 +1,6 @@
 # SPEC — the network IR: a point-in-time structural representation
 
-**STATUS:** **VERSIONED — schema `1.6`.** This is the only versioned schema **in this project's
+**STATUS:** **VERSIONED — schema `1.9`.** This is the only versioned schema **in this project's
 data plane**, and the only place an `ir`-owned version field is permitted (`LES-001`, amended).
 Everything else — the event model, feature shapes, the plugin contract, the belief store — stays
 **incubating** and carries no version. Do not read this document as precedent for versioning any of
@@ -104,6 +104,9 @@ never named the artifact for the structural half.
 | `1.4` | `EVIDENCE_CLASSES` gains `asserted` and `imported` **and becomes a precedence order**; `ir_entity.listen_ports`/`.dial_ports` (added 2026-08-27, never bumped) recorded here | **additive** → MINOR |
 | `1.5` | `ir_pit.name`: a mutable label beside the identity (2026-10-28, user). The step that writes a PIT is called **bake** (`aximprint bake`; `materialize` stays as an alias). A `1.4` store gains the column on open, backfilled with the id | **additive** → MINOR |
 | `1.6` | `ir_pit.derived_from`: the id a save-as copy came from (`aximprint pit copy`, `docs/design/imprint-twin-split.md` §3.1). `NULL` on a baked PIT | **additive** → MINOR |
+| `1.7` | `ir_route` and `ir_l2` tables added: TTL-derived router hops and frame source MACs, the evidence a tree of routers is rebuilt from (2026-11-20, the tiered round trip). A `1.6` store gains both, empty, on open | **additive** → MINOR |
+| `1.8` | `ir_locality` table added: the per-address inside/outside verdict inferred from decoded content (Kerberos/LDAP/SMB/NetBIOS endpoints, the site's directory domain, DHCP gateway/resolver/relay, DNS/SNI/HTTP names, certificate issuers) and on-link evidence; a decisive one overrides `ir_entity.locality` (2026-11-25, new-corp). A `1.7` store gains it, empty, on open | **additive** → MINOR |
+| `1.9` | `ir_site` table added: the site skeleton read from the sensor's dimension tables BEFORE its flows (`aximprint/site.py`) -- DHCP-declared subnets with gateway and VLAN, routers with their legs and WAN addresses (2026-11-29, dimensions first). A `1.8` store gains it, empty, on open | **additive** → MINOR |
 
 **Why `1.4` exists, and why it carries two changes rather than one.**
 `docs/WORK_ORDER_reference_ingest.md` D1/D2/D-a.
@@ -575,6 +578,89 @@ docstring names this exact ambiguity — "pooling raw values, weighting by `n`, 
 entirely" — and declines to resolve it, leaving the choice to whoever builds the `tfc` compiler.
 This table is that choice, made once, here, rather than silently by whichever caller reads
 `profile_facts` first.)
+
+### `ir_route` — one row per (PIT, routed-topology key)
+
+**Added at `1.7`.** For flows whose two endpoints sit on different /24s: how many routers each
+side's packets crossed before the vantage, and the source MAC each side's frames carried there.
+A sender's hops are its received TTL read against the smallest standard initial TTL at or above
+it (64, 128, 255; more than 30 hops is dropped as non-standard). A ROUTED sender's frames arrive
+from the router leg on the captured segment, so `src_mac`/`dst_mac` name the router a side came
+through; a zero-hop side's MAC is its own. `src_hops + dst_hops` is the number of routers between
+the two segments. Summed from the per-window `route_observations` table over the PIT's span.
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `src_segment` | VARCHAR | the originator's /24 (`windowing.segments.segment_of`), whatever its locality |
+| `dst_segment` | VARCHAR | the responder's /24 |
+| `src_hops` | INTEGER | routers between the originator and the vantage |
+| `dst_hops` | INTEGER | routers between the responder and the vantage; `NULL` when no reply carried a TTL |
+| `src_mac` | VARCHAR | the originator side's frame source MAC at the vantage; `''` when the sensor gave none |
+| `dst_mac` | VARCHAR | the responder side's |
+| `flows` | BIGINT | flows with this key over the span |
+| `windows` | INTEGER | windows in which the key was seen |
+| `evidence_class` | VARCHAR | `observed` |
+
+### `ir_l2` — one row per (PIT, address, MAC)
+
+**Added at `1.7`.** An address and the MAC its OWN frames carried: taken from ARP, and from flows
+whose side arrived with zero routed hops (so on the captured segment). This is how a router
+leg's MAC in `ir_route` is tied to the leg's address. Summed from `l2_bindings`.
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `address` | VARCHAR | |
+| `mac` | VARCHAR | lower-case |
+| `flows` | BIGINT | |
+| `evidence_class` | VARCHAR | `observed` |
+
+### `ir_locality` — one row per (PIT, address)
+
+**Added at `1.8`.** Whether an address is inside the monitored network, inferred from what its
+traffic SAYS rather than from its shape or the path (`ir/locality.py`; the evidence is the belief
+store's `locality_hints`, `windowing/locality_hints.py`). Each kind of evidence counts once per
+address: `+internal-protocol` (endpoint of Kerberos/LDAP/SMB/NetBIOS/RPC) +3, `+site-domain`
+(spoke for the directory domain the capture itself names) +3, `+dhcp-router`/`-resolver`/`-relay`
++3, `+on-link` (its own MAC at the vantage, a MAC shared by at most two addresses) +2,
+`+internal-name` / `-public-name` (a name it serves or resolves from, by zone) +-2,
+`+authoritative-internal` / `-authoritative-public` +-2, `-public-ca` -2, `+private-cert` +1;
+`score` adds the address-shape prior (+-1). The verdict is **decisive** -- and only then overrides
+`ir_entity.locality` -- when the content alone reaches +2, or -2 for a public address and -4 for
+a private one. A private /24 whose hosts are decisively outside, none inside or on-link, takes
+its undecided hosts outside (`-segment-rollup`).
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `address` | VARCHAR | |
+| `verdict` | VARCHAR | `local` / `external` |
+| `score` | INTEGER | content + shape prior |
+| `content` | INTEGER | the content evidence alone |
+| `confidence` | DOUBLE | `min(0.99, 0.5 + 0.1*abs(score))`; 0.6 for a roll-up |
+| `decisive` | BOOLEAN | whether it overrides `ir_entity.locality` |
+| `evidence` | VARCHAR | JSON list of the kinds that voted, `+`/`-` prefixed |
+| `evidence_class` | VARCHAR | `imputed` (a conclusion from observed content) |
+
+### `ir_site` — one row per (PIT, source, kind, subject, attr, value)
+
+**Added at `1.9`.** The network's DECLARED structure, read from the sensor's dimension tables
+before its flows (`aximprint ingest --dimensions`, `aximprint/site.py`): a `subnet` (subject = its
+CIDR; attrs `declared`, `gateway`, `vlan`, `label`) that a DHCP server hands out, and a `router`
+(subject = its chassis id; attrs `leg`, `wan`, `mac`). Windowing assigned the PIT's hosts to these
+subnets, so `ir_segment`/`ir_entity.segment` already agree with them; the compiler reads the
+gateways and router legs from here. Untimed -- the dimension tables are the sensor's current state.
+
+| column | type | notes |
+|---|---|---|
+| `pit_id` | VARCHAR | |
+| `source` | VARCHAR | the dimension source, e.g. `axquery-site:<base-url>` |
+| `kind` | VARCHAR | `subnet` / `router` |
+| `subject` | VARCHAR | a subnet CIDR or a router id |
+| `attr` | VARCHAR | `declared`, `gateway`, `vlan`, `label` / `leg`, `wan`, `mac` |
+| `value` | VARCHAR | |
+| `evidence_class` | VARCHAR | `imported` (the sensor's conclusion) |
 
 ## Combining PITs
 

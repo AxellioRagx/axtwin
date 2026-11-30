@@ -101,6 +101,24 @@ class FlowEvent(Event):
     #: window as `flows_imputed_counters` so the imputation is visible downstream
     #: instead of arriving wearing an observed face (CONVENTIONS §3).
     counters_imputed: bool = False
+    #: The IP TTL each side's packets carried AT THE VANTAGE, and the source MAC of each side's
+    #: frames there. Together they are the routed-topology evidence (DESIGN_BRIEF §8's "TTL
+    #: bins and MAC clustering"): a sender's TTL is its initial value (64/128/255) minus the
+    #: routers between it and the capture point, and a routed sender's frames arrive from the
+    #: ROUTER's leg MAC on the captured segment, so the MAC names which router it came through.
+    #: `None`/`""` = the sensor did not say (Zeek's `conn.log` has neither; ARP has no TTL).
+    ttl_src: Optional[int] = None
+    ttl_dst: Optional[int] = None
+    mac_src: str = ""
+    mac_dst: str = ""
+    #: Application-layer CONTENT the sensor decoded on this flow, as the locality-evidence channel
+    #: reads it (`windowing/locality_hints.py`, 2026-11-25): who is inside the monitored network
+    #: cannot be read off the path from every vantage (a tap behind a distribution router sees the
+    #: server farm and the internet arrive through one gateway MAC), but it can be read off what
+    #: the endpoints SAY -- a Kerberos realm, the SNI and issuer of a certificate, a DHCP domain.
+    #: A closed vocabulary (`locality_hints.HINT_FIELDS`); keys absent when the sensor said
+    #: nothing. Empty for a sensor that decodes no content.
+    hints: dict = field(default_factory=dict)
 
 
 @dataclass

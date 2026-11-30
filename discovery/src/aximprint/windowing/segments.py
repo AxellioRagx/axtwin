@@ -185,21 +185,38 @@ def segment_of(addr: str) -> Optional[str]:
     Locality is NOT checked here — that is the caller's job, and separating them is what keeps
     this a pure address function. An external address has a well-defined /24; it simply must
     not become a twin segment, which is a decision about what to DO with the answer.
+
+    The network and broadcast addresses of an IPv4 segment are None too. A twin segment is a
+    /24, and on a /24 neither `.0` nor `.255` can be a host: measured on `trex-test` through
+    XPress-SW-A (2026-11-19), a domain controller's NetBIOS datagrams to `10.70.2.255` minted an
+    `address:10.70.2.255` entity, placed on `10.70.2.0/24`, and the cast deployed it as one more
+    `unroled-endpoint` VM. A directed broadcast is a destination GROUP, like a multicast address,
+    and is declined (and counted) the same way.
     """
     ip = _parse(addr)
     if ip is None or not is_provisionable(ip):
         return None
     prefix = SEGMENT_PREFIX if ip.version == 4 else SEGMENT_PREFIX_V6
-    return str(ipaddress.ip_network(f"{addr}/{prefix}", strict=False))
+    net = ipaddress.ip_network(f"{addr}/{prefix}", strict=False)
+    if ip.version == 4 and ip in (net.network_address, net.broadcast_address):
+        return None
+    return str(net)
 
 
 def segment_name(cidr: str) -> str:
     """A twin-config segment NAME for a CIDR — axRange requires both, and `name` is a
     node's `net:` reference, so it has to be an identifier rather than a CIDR string.
 
-    `10.80.72.0/24` -> `seg-10-80-72-0`. Deterministic and collision-free by construction
-    (the CIDR is recoverable from the name), which is what `LES-002` needs: a name that
-    sorted differently between two runs would renumber a published column.
+    `10.80.72.0/24` -> `seg-10-80-72-0`. Deterministic and collision-free (the CIDR is
+    recoverable from the name), which is what `LES-002` needs: a name that sorted differently
+    between two runs would renumber a published column.
+
+    A prefix other than the default (`/24` IPv4, `/64` IPv6) is APPENDED: `10.20.192.0/20` ->
+    `seg-10-20-192-0-20`. Corrected 2026-11-29: the name dropped the length, so it was
+    collision-free only while every segment was a /24 -- the first DHCP-declared /20
+    (`ingest/axquery/dimensions.py`) shared `seg-10-20-192-0` with the /24 at its base.
     """
-    net, _, _bits = cidr.partition("/")
-    return "seg-" + net.replace(".", "-").replace(":", "-")
+    net, _, bits = cidr.partition("/")
+    name = "seg-" + net.replace(".", "-").replace(":", "-")
+    default = "64" if ":" in net else "24"
+    return name if not bits or bits == default else f"{name}-{bits}"

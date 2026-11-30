@@ -800,6 +800,13 @@ def emit_ops(
         # handler (`except EmissionError`) covers it unchanged.
         raise EmissionError(str(exc)) from exc
     egress_routers = 0
+    # Tiered Debian routing (`planner/routes.py`): one static route per segment a
+    # router is not on, via the neighbour router that starts the shortest path.
+    # Empty for a single-router twin, and the input is emitted only when a
+    # router HAS routes -- so every single-router config's `plan_id` is unchanged.
+    from axrange.planner.routes import derive_static_routes
+
+    derived_routes = derive_static_routes(nodes, networks)
     for node in nodes:
         if node.id is None:
             raise EmissionError("node entry without id")
@@ -1265,6 +1272,8 @@ def emit_ops(
                         "static_routes": static_routes,
                     }
                 )
+            elif derived_routes.get(host_id):
+                cr_inputs["static_routes"] = derived_routes[host_id]
             if not is_vyos and _vrrp_groups(ir, node):
                 # Refuse at PLAN time what the guest could not do: the Debian
                 # router recipe has no VRRP (NET-150 says so on validate too).

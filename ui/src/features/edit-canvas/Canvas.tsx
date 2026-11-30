@@ -40,7 +40,7 @@ import { EMPTY_FILTER, isEmptyFilter, matchTraffic, type TrafficFilter } from ".
 import { ID, absolutePosition, allNodesBounds, arcKey, pinKeyOf, type CanvasNode, type Placement } from "./canvas/placement";
 import { dragFollowers, iconOf } from "./canvas/free";
 import { useAppColorMode } from "./canvas/theme";
-import { boundsOf, foldFitTargets, foldViewport } from "./canvas/fit";
+import { foldRefitViewport } from "./canvas/fit";
 import { Inspector, Popover, Rail, StatusStrip, type InspectorTab, type RailButton } from "./chrome";
 import { Icon } from "./icons";
 import { newAnnotation, type Annotation, type AnnotationKind } from "./edit/annotations";
@@ -1064,21 +1064,20 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     };
   }, [legDrag !== null, rf, edit]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A fold opened or closed refits the view once the tree has re-laid out (R5-2): the router plus
-  // the open site's row (or its rail), padded, never below 50 % zoom; a row too wide for that is
-  // framed from its left edge (`canvas/fit.ts`).
+  // A fold opened or closed refits the view once the tree has re-laid out (R5-2, 2026-11-29): when
+  // the new drawing no longer fits the view, an animated fit to all of it, padded; below 50 % zoom
+  // the router plus the open site's row (or its rail) instead (`canvas/fit.ts` `foldRefitViewport`).
   const pendingFit = useRef<{ key: string } | null>(null);
   const rfStore = useStoreApi();
   useEffect(() => {
     const want = pendingFit.current;
     if (!want) return;
-    const ids = foldFitTargets(placement, want.key);
-    if (!ids) return;
     const t = window.setTimeout(() => {
       pendingFit.current = null;
-      const b = boundsOf(placement.nodes, ids);
       const { width, height } = rfStore.getState();
-      if (b && width && height) void rf.setViewport(foldViewport(b, { width, height }, { maxZoom: FIT_MAX_ZOOM }), { duration: 300 });
+      if (!width || !height) return;
+      const next = foldRefitViewport(placement, want.key, { width, height }, rf.getViewport(), { maxZoom: FIT_MAX_ZOOM });
+      if (next) void rf.setViewport(next, { duration: 300 });
     }, 60);
     return () => window.clearTimeout(t);
   }, [placement, rf, rfStore]);

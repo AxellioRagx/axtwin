@@ -1,0 +1,7 @@
+# tier-test traffic: two user personas and an inbound internet client.
+traffic-profile:
+  target: tier-test
+  assignments:
+    - { role: users-a,    persona: tier-users-a,    schedule: 24x7, seed: 20261120 }
+    - { role: users-b,    persona: tier-users-b,    schedule: 24x7, seed: 20261121 }
+    - { role: ext-client, persona: tier-ext-client, schedule: 24x7, seed: 20261122 }
