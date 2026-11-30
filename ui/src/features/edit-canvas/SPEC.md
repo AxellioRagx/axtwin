@@ -1546,3 +1546,34 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       revealed: its segment's `+N more` / site fold, else its switch's host fold, opens, and the
       view centres on it once drawn (`Canvas.tsx` `revealNode`). Live, the tab had no switches, Find
       matched neither `sw-seg-10-80-16-0-20` nor `seg-10-80-16`, and a hit in a fold centred on nothing.
+- [x] 10 — **Keys act on the canvas only when it has the keyboard** (`Canvas.tsx` `keyOnCanvas`): a press
+      on the canvas focuses it; a key whose target is a panel (rails, popovers, the Add panel, Find,
+      the inspector), a dialog, a field, a button or anything outside the canvas is not the canvas's.
+      Live, typing with the focus outside a text field toggled labels and tools, and Ctrl+A selected
+      the page. Ctrl+A on the canvas selects its devices and hosts (the page's text never).
+
+      **Single-key shortcuts** (none fires off the canvas):
+
+      | Key | Does | Changes the twin-config |
+      |---|---|---|
+      | V / H | Select / Pan tool | no |
+      | Space (held) | pan while held | no |
+      | C | Connect tool (edit mode) | no (a drag with it does) |
+      | F | zoom to fit | no |
+      | + or = / - | zoom in / out | no |
+      | L | lock / unlock all positions | no |
+      | D | node detail: auto / compact / full | no |
+      | N | labels: selected / all / hidden | no |
+      | O | provenance overlay | no |
+      | / | Find a node | no |
+      | T | Light up traffic | no |
+      | A | the Add panel (edit mode) | no (a drop from it does) |
+      | Esc | close popovers and menus, leave a tool or carry, clear the selection (global: it only closes) | no |
+      | Delete / Backspace | remove the selection: nodes, segments, a leg, an annotation | **yes**, one undo step |
+      | Enter (while carrying a copy) | drop the copy parked | **yes**, one undo step |
+      | U (while carrying a copy) | toggle "same uplinks" for the copy | no |
+
+      Delete / Backspace and Enter during a carry are the single keys that write; both stay on the
+      canvas only, and Undo (Ctrl+Z) takes each back. Chords: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo /
+      redo, Ctrl+D carry a copy of the selected subtree, Ctrl+Enter Check, Ctrl+O Open, Ctrl+A select
+      all on the canvas.

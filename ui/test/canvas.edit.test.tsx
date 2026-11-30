@@ -234,12 +234,12 @@ describe("the design canvas, phase 2 (C3)", () => {
     fireEvent.click(host("ws01"));
     commit(within(await panel().findByTestId("node-panel")).getByLabelText("Role"), "finance-ws");
     await waitFor(() => expect(screen.getByRole("button", { name: "Undo" }).getAttribute("title")).toBe("undo: role of ws01"));
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
     await waitFor(() => expect(segments().length).toBe(2));
     // Clean means every file equals the loaded text, byte for byte.
     expect(screen.getByTestId("clean-marker").textContent).toBe("saved");
-    fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "y", ctrlKey: true });
     await waitFor(() => expect(segments().length).toBe(3));
     fireEvent.click(await enabled("Save"));
     await waitFor(() => expect(state.writes.some((w) => w.op === "put-twin-config")).toBe(true));
@@ -501,7 +501,7 @@ describe("the document validate gate and the side-car annotations", () => {
     await waitFor(() => expect(checkStatus()).toBe("valid"));
     expect(state.writes.filter((w) => w.op === "validate").length).toBe(2);
     // Undo back to the checked text... is not the checked text any more: changed again.
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
     await waitFor(() => expect(checkStatus()).toBe("changed"));
   });
 
@@ -735,12 +735,12 @@ describe("the basics: Delete, double-click to zoom, the pane menu", () => {
     // Typing Delete inside a field is editing, not removing.
     fireEvent.keyDown(within(panel().getByTestId("node-panel")).getByLabelText("Role"), { key: "Delete" });
     expect(hosts()).toEqual(["web01", "ws01"]);
-    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "Delete" });
     await waitFor(() => expect(hosts()).toEqual(["web01"]));
     await waitFor(() => expect(panel().queryByTestId("node-panel")).toBeNull());
     fireEvent.click(segment("net-dmz"));
     await panel().findByTestId("segment-panel");
-    fireEvent.keyDown(window, { key: "Backspace" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "Backspace" });
     await waitFor(() => expect(segments()).toEqual(["net-lan"]));
     expect(screen.getByTestId("dirty-marker")).toBeTruthy();
   });
@@ -751,7 +751,7 @@ describe("the basics: Delete, double-click to zoom, the pane menu", () => {
     await screen.findAllByTestId("canvas-host");
     fireEvent.click(host("ws01"));
     await panel().findByTestId("node-panel");
-    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "Delete" });
     await settle();
     expect(hosts()).toContain("ws01");
   });

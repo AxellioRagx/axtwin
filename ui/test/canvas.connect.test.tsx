@@ -268,7 +268,7 @@ describe("on the page", () => {
     const { api } = withTriangle();
     renderAt(api, "/twins/tri/canvas");
     await waitFor(() => expect(screen.getAllByTestId("canvas-router").length).toBe(3));
-    fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "c" });
     expect(screen.getByTestId("canvas").dataset["tool"]).toBe("connect");
     expect(screen.getByTestId("rail-connect").getAttribute("aria-pressed")).toBe("true");
     expect(wrapper("r1").className).not.toContain("draggable");
@@ -278,7 +278,7 @@ describe("on the page", () => {
     expect(screen.getByTestId("canvas").dataset["tool"]).toBe("select");
     fireEvent.click(screen.getByTestId("rail-connect"));
     expect(screen.getByTestId("canvas").dataset["tool"]).toBe("connect");
-    fireEvent.keyDown(window, { key: "v" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "v" });
     expect(screen.getByTestId("canvas").dataset["tool"]).toBe("select");
   });
 

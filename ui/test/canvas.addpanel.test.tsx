@@ -239,6 +239,30 @@ describe("the Add panel (phase 1, §10)", () => {
     await waitFor(() => expect(screen.getAllByTestId("canvas-device").find((d) => d.dataset["nodeId"] === "telstar-switch")!.className).toContain("selected"));
   });
 
+  it("round 6 item 10: single keys act on the canvas only; Ctrl+A on the canvas selects its nodes, never the page", async () => {
+    const { api } = bare();
+    renderAt(api, "/twins/bare/canvas");
+    await screen.findAllByTestId("canvas-router");
+    const labels = () => screen.getByTestId("rail-labels").getAttribute("aria-label");
+    const start = labels();
+    // Typed with the focus outside the canvas: the inspector's tab strip, the open Add panel, the page.
+    fireEvent.keyDown(screen.getByRole("tab", { name: /^Hosts/ }), { key: "n" });
+    openPalette();
+    fireEvent.keyDown(screen.getByTestId("popover-palette"), { key: "n" });
+    fireEvent.keyDown(window.document.body, { key: "n" });
+    fireEvent.keyDown(window.document.body, { key: "a", ctrlKey: true });
+    expect(labels()).toBe(start);
+    expect(screen.getByTestId("popover-palette")).toBeTruthy();
+    // On the canvas it acts.
+    const canvas = screen.getByTestId("canvas");
+    fireEvent.keyDown(canvas, { key: "n" });
+    expect(labels()).not.toBe(start);
+    const ev = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true });
+    canvas.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    await waitFor(() => expect(screen.getAllByTestId("canvas-router").every((r) => r.className.includes("selected"))).toBe(true));
+  });
+
   it("a card dragged onto the empty pane opens the popover there; a host gets a segment of its own", async () => {
     const { api } = bare();
     renderAt(api, "/twins/bare/canvas");

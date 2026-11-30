@@ -197,7 +197,7 @@ describe("Open", () => {
     const { api } = seeded();
     renderAt(api, "/canvas/new");
     await screen.findByTestId("rail-add");
-    fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "o", ctrlKey: true });
     const dialog = await openDialog();
     const rows = await within(dialog).findAllByTestId("open-row");
     expect(rows.map((r) => within(r).getAllByRole("link")[0]!.textContent)).toEqual(["corp-auth", "corp-live", "corp-cast"]);

@@ -8,7 +8,7 @@ import { findByName } from "../src/features/edit-canvas/model/search";
 import { DropPopover } from "../src/features/edit-canvas/add/DropPopover";
 
 import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
-import { REHOME_MIN_DRAG, freeSpotNear, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
+import { REHOME_MIN_DRAG, freeSpotNear, keyOnCanvas, rehomeOnRelease } from "../src/features/edit-canvas/Canvas";
 import { addMissingLegs, attach, detach, readDoc, rehome, removeSegment, renameNode, renameSegment, routerLegsAdded, type WorkingDoc } from "../src/features/edit-canvas/edit/document";
 import { insertSwitch } from "../src/features/edit-canvas/edit/switches";
 import { localFindings, resolveFinding, type CheckRecord } from "../src/features/edit-canvas/edit/check";
@@ -458,5 +458,18 @@ describe("item 9: Find matches switch names and pieces of node and segment names
     expect(findByName(cands, "HQ").hit).toEqual(cands[0]);
   });
   it("nothing matched says so", () => expect(findByName(cands, "zzz")).toEqual({ hit: null, note: 'no name, address, role or CIDR matched "zzz"' }));
+});
+
+describe("item 10: a key belongs to the canvas only when it is typed on the canvas", () => {
+  it("in the shell yes; in a panel, a field, a button, a dialog or outside it no", () => {
+    document.body.innerHTML = `<div id="shell"><div class="react-flow"><div id="pane"></div><div class="react-flow__panel"><div id="rail"></div></div></div><input id="field"><button id="btn"></button><div role="dialog"><span id="dlg"></span></div></div><div id="out"></div>`;
+    const shell = document.getElementById("shell");
+    const at = (id: string) => document.getElementById(id);
+    expect(keyOnCanvas(shell, shell)).toBe(true);
+    expect(keyOnCanvas(at("pane"), shell)).toBe(true);
+    for (const id of ["rail", "field", "btn", "dlg", "out"]) expect(keyOnCanvas(at(id), shell)).toBe(false);
+    expect(keyOnCanvas(document.body, shell)).toBe(false);
+    document.body.innerHTML = "";
+  });
 });
 

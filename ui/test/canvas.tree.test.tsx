@@ -325,7 +325,7 @@ describe("on the page", () => {
     renderAt(api, "/twins/tree-test/canvas");
     await screen.findAllByTestId("canvas-host");
     expect(screen.queryByTestId("rail-overlay")).toBeNull();
-    fireEvent.keyDown(window, { key: "o" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "o" });
     expect(screen.getByTestId("canvas").dataset["overlay"]).toBe("off");
   });
   it("the design renders the switch as a device with its badge, the pills, the ×N badge, and the link; the overlay marks provenance", async () => {
@@ -350,7 +350,7 @@ describe("on the page", () => {
     await waitFor(() => expect(screen.getByTestId("canvas").dataset["overlay"]).toBe("on"));
     expect(within(dev).getByTestId("prov-badge").dataset["source"]).toBe("asserted");
     expect(screen.getAllByTestId("prov-badge").map((b) => b.dataset["source"]).sort()).toEqual(["asserted", "discovered", "discovered", "discovered", "discovered"]); // R3-1: unmarked reads discovered on a cast twin (gw, two hosts, servers)
-    fireEvent.keyDown(window, { key: "o" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "o" });
     await waitFor(() => expect(screen.getByTestId("canvas").dataset["overlay"]).toBe("off"));
   });
   it("clicking the switch opens its node panel; the hover card names its ports", async () => {

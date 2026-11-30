@@ -60,7 +60,7 @@ describe("Insert switch", () => {
     expect(te.links.map((l) => `${l.a.device}>${l.b.device} ${l.mode}`)).toEqual(["gw>sw-servers trunk", "sw-servers>file-server access"]);
     await waitFor(() => expect(state.writes.filter((w) => w.op === "validate").length).toBeGreaterThan(validatesBefore));
     // One undo step puts the implied switch back.
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
     await settle();
     await waitFor(() => expect(segments()).toEqual(["office", "servers"]));
     expect(screen.queryAllByTestId("canvas-device")).toEqual([]);

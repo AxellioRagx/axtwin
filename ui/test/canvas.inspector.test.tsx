@@ -278,7 +278,7 @@ describe("the inspector by tier", () => {
     expect(files["tap/default.yaml"]).toBeUndefined();
     expect(files["twin.yaml"]).not.toContain("tap:");
     expect(screen.queryAllByTestId("canvas-tap")).toEqual([]);
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
     await settle();
     expect((await lastFiles(state))["tap/default.yaml"]).toBe(one);
     expect((await lastFiles(state))["twin.yaml"]).toContain("    tap:\n      default: tap/default.yaml");
@@ -349,7 +349,7 @@ describe("the inspector by tier", () => {
     await settle();
     expect(readTap((await lastFiles(state))["tap/default.yaml"]!).bindings[0]).toMatchObject({ scope: "segment", targets: ["servers"] });
     expect(screen.getAllByTestId("canvas-tap").map((c) => c.getAttribute("data-target"))).toEqual(["servers"]);
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
     await settle();
     expect(readTap((await lastFiles(state))["tap/default.yaml"]!).bindings[0]).toMatchObject({ scope: "segment", targets: ["office"] });
     // A port: the device picker offers the VMs (not the imageless switch), the leg picker that device's legs.

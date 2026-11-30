@@ -147,7 +147,7 @@ describe("drafts in the lists", () => {
     const { api } = withDraft();
     renderAt(api, "/twins/corp-auth/canvas");
     await screen.findAllByTestId("canvas-host");
-    fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "o", ctrlKey: true });
     const dlg = await screen.findByTestId("open-dialog");
     const row = await within(dlg).findByTestId("draft-row");
     expect(within(row).getByTestId("draft-label")).toBeTruthy();

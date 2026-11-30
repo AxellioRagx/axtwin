@@ -337,6 +337,17 @@ export function selectionSavable(sel: Selection): boolean {
   return (sel.kind === "node" && sel.names.length > 0) || (sel.kind === "segment" && sel.names.length > 0) || sel.kind === "subtree";
 }
 
+/** Whether a key belongs to the canvas (round 6 item 10): its target is inside the canvas shell, not
+ *  in a panel (the rails, a popover, the Add panel, Find, the inspector are React Flow panels), a
+ *  dialog, a field or a button. Single-key shortcuts, Space-pan, Delete and Ctrl+A act only then:
+ *  typing with the focus elsewhere had toggled labels and tools, and Ctrl+A selected the page. */
+export function keyOnCanvas(target: EventTarget | null, shell: HTMLElement | null): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el || !shell || !shell.contains(el)) return false;
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(el.tagName) || (el as HTMLElement).isContentEditable) return false;
+  return !el.closest(".react-flow__panel, [role=dialog], [data-testid=drop-popover], [data-testid=context-menu]");
+}
+
 type Box = { x: number; y: number; w: number; h: number };
 
 /** Where a card clicked with nothing selected lands (round 6 item 4): the centre of a `w` x `h` box
@@ -485,7 +496,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable));
     };
     const down = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !isField(e.target) && !e.repeat) {
+      if (e.code === "Space" && !isField(e.target) && keyOnCanvas(e.target, shellRef.current) && !e.repeat) {
         e.preventDefault();
         setSpaceHeld(true);
       }
@@ -822,8 +833,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       // Delete removes the selection (nodes, segments, a leg, an annotation)
       // -- never from inside a field, never while the deploy locks the canvas.
       if (e.key === "Delete" || e.key === "Backspace") {
-        const t = e.target as HTMLElement | null;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+        if (!keyOnCanvas(e.target, shellRef.current)) return;
         const sel = edit.selection;
         if (sel.kind === "annotation") {
           e.preventDefault();
@@ -977,6 +987,9 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
   legDragRef.current = legDrag;
   const onShellPointerDownCapture = useCallback(
     (e: React.PointerEvent) => {
+      // A press on the canvas gives it the keyboard (round 6 item 10); one in a panel or a field does not.
+      const shellEl = shellRef.current;
+      if (shellEl && e.target instanceof Element && keyOnCanvas(e.target, shellEl) && document.activeElement !== shellEl) shellEl.focus({ preventScroll: true });
       if (carryRef.current) {
         // The press drops (or, with any other button, cancels) the carried copy, and nothing under it reacts.
         e.stopPropagation();
@@ -1706,11 +1719,19 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     [rf],
   );
 
-  // The rail's shortcuts: only when the keyboard is on the canvas, never in a field.
+  // The rail's shortcuts: only when the keyboard is on the canvas itself (round 6 item 10), never in a
+  // field, a popover, the Add panel, Find or the inspector.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (!keyOnCanvas(e.target, shellRef.current)) return;
+      // Ctrl+A on the canvas selects its devices and hosts, never the page's text.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const picked = rf.getNodes().filter((n) => n.data.kind === "router" || n.data.kind === "device" || n.data.kind === "host");
+        const names = [...new Set(picked.map((n) => (n.data.kind === "host" ? n.data.nodeId : (n.data as { name: string }).name)))];
+        if (edit && names.length) select({ kind: "node", names }, picked.map((n) => n.id));
+        return;
+      }
       // Ctrl+D duplicates the selected subtree (or the selected device's), parked (§6.2).
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && edit?.onDuplicateSubtree && !edit.locked) {
         const sel = selectionRef.current;
@@ -1741,7 +1762,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     };
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
-  }, [rf, edit, locked, togglePopover, provenanceOverlay, startCarry, fitAll]);
+  }, [rf, edit, locked, togglePopover, provenanceOverlay, startCarry, fitAll, select]);
 
   const centreOnListed = useCallback((id: string, kind: "host" | "router" | "switch") => revealNode({ kind, name: id }), [revealNode]);
 
@@ -1871,6 +1892,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       <ProvFilterContext.Provider value={provFilter}>
         <div
           ref={shellRef}
+          tabIndex={-1}
           onMouseMove={onShellMouseMove}
           onPointerDownCapture={onShellPointerDownCapture}
           onMouseDownCapture={onShellMouseDownCapture}

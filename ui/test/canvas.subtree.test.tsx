@@ -194,7 +194,7 @@ describe("on the page", () => {
     expect(hostIcon("printer").classList.contains("selected")).toBe(true);
     expect(hostIcon("srv").classList.contains("selected")).toBe(false);
     const validatesBefore = state.writes.filter((w) => w.op === "validate").length;
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "d", ctrlKey: true });
     // §6.2: Ctrl+D carries a floating copy; nothing is written until it is dropped (Enter parks it in place).
     expect((await screen.findByTestId("carry-ghost")).textContent).toContain("copy of access · 1 switch · 2 segments · 4 hosts");
     expect(screen.getByTestId("canvas").classList.contains("carrying")).toBe(true);
@@ -226,7 +226,7 @@ describe("on the page", () => {
     renderAt(api, "/twins/sub/canvas");
     await screen.findAllByTestId("canvas-host");
     fireEvent.click(device("access"), { altKey: true });
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "d", ctrlKey: true });
     fireEvent.keyDown(window, { key: "Enter" });
     await waitFor(() => expect(within(device("access-2")).getByTestId("parked-badge")).toBeTruthy());
     fireEvent.click(screen.getByTestId("rail-attach"));
@@ -265,7 +265,7 @@ describe("on the page", () => {
     expect(te.links.at(-1)).toMatchObject({ a: { device: "core", port: "P2" }, b: { device: "srv", port: "eth1" }, mode: "access", vlans: ["b1"] });
     // A parked switch copy, then the tool from hq to it: a trunk carrying what the copy carries.
     fireEvent.click(device("access"), { altKey: true });
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "d", ctrlKey: true });
     fireEvent.keyDown(window, { key: "Enter" });
     await settle();
     // The tool stays armed after a link: the next two clicks wire the next pair.
@@ -291,7 +291,7 @@ describe("the carried copy (§6.2, §6.3) and the marquee (§6.1)", () => {
     await screen.findAllByTestId("canvas-host");
     const writes = () => state.writes.filter((w) => w.op !== "validate").length;
     fireEvent.click(device("access"), { altKey: true });
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "d", ctrlKey: true });
     await screen.findByTestId("carry-ghost");
     const before = writes();
     fireEvent.keyDown(window, { key: "Escape" });
