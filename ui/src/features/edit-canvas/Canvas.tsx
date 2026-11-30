@@ -53,11 +53,12 @@ import { connectIntent, intentHint, type ConnectEnd, type ConnectIntent } from "
 import { LabOverlay, type LabSource } from "./canvas/LabOverlay";
 import { MEMBERS_ZOOM, invZoom, nextLevel, nextMode, zoomBucket, type DetailLevel, type DetailMode } from "./model/detail";
 import type { ConsoleGraph, GraphNode } from "./model/graph";
-import { resolveSearch } from "./model/search";
+import { findByName, resolveSearch, type NameCandidate } from "./model/search";
+import { TREE_ID } from "./canvas/tree";
 import { AddContext, PALETTE_MIME } from "./add/AddContext";
 import type { Selection } from "./SidePanel";
 import type { FindingPin } from "./edit/check";
-import { marqueeSubtree, subtreeCount, subtreeOrNull, subtreePrefixes, uplinksOf } from "./edit/subtree";
+import { carriedBy, marqueeSubtree, subtreeCount, subtreeOrNull, subtreePrefixes, uplinksOf } from "./edit/subtree";
 import { DEVICE_H, DEVICE_W } from "./layout/geometry";
 import { twoOctetPrefix } from "./model/keys";
 import { crossingText, DetailContext, edgeTypes, FindingsContext, FoldFindingsContext, GlowContext, LABELS_MODES, LabelsContext, legParts, NO_GLOW, nodeTypes, OverlayContext, ProvFilterContext, type Glow, type LabelsMode } from "./nodes";
@@ -1582,16 +1583,80 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusN]);
 
+  // Round 6 item 9: every node and segment Find (and the Hosts tab) can land on, by name -- the design's
+  // te when editing (switches included), else the drawn graph's routers, hosts, devices and segments.
+  const candidates = useMemo<NameCandidate[]>(() => {
+    if (edit) return [...edit.model.te.nodes.map((n): NameCandidate => ({ kind: n.kind === "router" ? "router" : n.kind === "switch" ? "switch" : "host", name: n.name })), ...edit.model.te.segments.map((s): NameCandidate => ({ kind: "segment", name: s.name }))];
+    const devices = placement.nodes.flatMap((n): NameCandidate[] => (n.data.kind === "device" && n.data.deviceKind === "switch" ? [{ kind: "switch", name: n.data.name }] : []));
+    return [...graph.routers.map((r): NameCandidate => ({ kind: "router", name: r.name })), ...devices, ...graph.nodes.map((n): NameCandidate => ({ kind: "host", name: n.id })), ...graph.segments.map((s): NameCandidate => ({ kind: "segment", name: s.name }))];
+  }, [edit, graph, placement.nodes]);
+  const switchRows = useMemo(() => (edit ? edit.model.te.nodes.filter((n) => n.kind === "switch").map((n) => ({ name: n.name, where: carriedBy(edit.model.te, n.name).join(", ") })) : candidates.filter((c) => c.kind === "switch").map((c) => ({ name: c.name, where: "" }))), [edit, candidates]);
+
+  /** Centre on a node or segment by name (round 6 item 9); one a closed fold holds is revealed first --
+   *  its segment's `+N more` / site fold, else its switch's host fold opens -- and centred once drawn. */
+  const pendingReveal = useRef<{ target: NameCandidate; tries: number } | null>(null);
+  const revealNode = useCallback(
+    (target: NameCandidate, tries = 0): void => {
+      const ids = new Map(placement.nodes.map((n) => [n.id, n]));
+      const anchorOf = (seg: string) => placement.anchorByName[seg] ?? null;
+      const segOf = (): string | null => {
+        if (target.kind === "segment") return target.name;
+        const te = edit?.model.te;
+        const own = te?.nodes.find((n) => n.name === target.name);
+        if (own) return own.nets[0]?.segment ?? (target.kind === "switch" ? (carriedBy(te!, target.name)[0] ?? null) : null);
+        const g = graph.nodes.find((n) => n.id === target.name);
+        return g?.segment ? (graph.segmentByCidr.get(g.segment)?.name ?? null) : null;
+      };
+      const seg = segOf();
+      const id = target.kind === "router" ? ID.router(target.name) : target.kind === "switch" ? TREE_ID.device(target.name) : target.kind === "host" ? ID.host(target.name) : seg ? (anchorOf(seg) === seg ? ID.segment(seg) : (anchorOf(seg) ?? ID.segment(seg))) : null;
+      const drawn = id ? ids.get(id) : undefined;
+      if (drawn && drawn.data.kind !== "overflow" && drawn.data.kind !== "hostfold") {
+        pendingReveal.current = null;
+        centreOn(drawn.id);
+        return;
+      }
+      // Hidden: open what holds it, then try again when the tree is laid out anew.
+      const anchor = seg ? anchorOf(seg) : null;
+      const fold = anchor ? ids.get(anchor) : undefined;
+      const swNode = seg ? (anchor === seg ? ID.segment(seg) : anchor) : null;
+      const hostFold = swNode ? ids.get(`hostfold:${swNode}`) : undefined;
+      if (tries < 4 && fold?.data.kind === "overflow") {
+        pendingReveal.current = { target, tries: tries + 1 };
+        onToggleSite(fold.data.siteKey);
+      } else if (tries < 4 && target.kind === "host" && hostFold?.data.kind === "hostfold" && !hostFold.data.open) {
+        pendingReveal.current = { target, tries: tries + 1 };
+        onToggleSite(hostFold.data.key);
+      } else {
+        pendingReveal.current = null;
+        if (drawn) centreOn(drawn.id);
+        else if (fold) centreOn(fold.id);
+      }
+    },
+    [placement, edit, graph, centreOn, onToggleSite],
+  );
+  useEffect(() => {
+    const p = pendingReveal.current;
+    if (p) revealNode(p.target, p.tries);
+  }, [placement, revealNode]);
+
   const find = useCallback(() => {
     const r = resolveSearch(graph, query);
-    setFindNote(r.note);
-    if (!r.zoom) return;
-    if (r.zoom.level === "host") centreOn(ID.host(r.zoom.key));
-    else if (r.zoom.level === "segment") {
-      const seg = graph.segmentByCidr.get(r.zoom.cidr);
-      if (seg) centreOn(placement.anchorByName[seg.name] === seg.name ? ID.segment(seg.name) : (placement.anchorByName[seg.name] ?? ID.segment(seg.name)));
+    if (r.zoom?.level === "host") {
+      setFindNote(r.note);
+      revealNode({ kind: "host", name: r.zoom.key });
+      return;
     }
-  }, [graph, query, centreOn, placement]);
+    if (r.zoom?.level === "segment") {
+      setFindNote(r.note);
+      const seg = graph.segmentByCidr.get(r.zoom.cidr);
+      if (seg) revealNode({ kind: "segment", name: seg.name });
+      return;
+    }
+    // A name, or a piece of one (a switch, a segment): round 6 item 9.
+    const byName = findByName(candidates, query);
+    setFindNote(byName.hit ? byName.note : r.note);
+    if (byName.hit) revealNode(byName.hit);
+  }, [graph, query, candidates, revealNode]);
 
   const applyOverlay = useCallback(() => {
     if (glowTimer.current) clearTimeout(glowTimer.current);
@@ -1678,7 +1743,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     return () => window.removeEventListener("keydown", down);
   }, [rf, edit, locked, togglePopover, provenanceOverlay, startCarry, fitAll]);
 
-  const centreOnListed = useCallback((id: string, kind: "host" | "router") => centreOn(kind === "router" ? ID.router(id) : ID.host(id)), [centreOn]);
+  const centreOnListed = useCallback((id: string, kind: "host" | "router" | "switch") => revealNode({ kind, name: id }), [revealNode]);
 
   const viewTools: RailButton[] = [
     { name: "Select", key: "V", icon: <Icon.select />, pressed: tool === "select", onClick: () => setTool("select") },
@@ -1972,6 +2037,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
                 selection={inspector ? inspector.selection : <ReadOnlySelection graph={graph} sel={roSel} placement={placement} />}
                 graph={graph}
                 onCentre={centreOnListed}
+                switches={switchRows}
                 notes={notes}
                 checks={inspector?.checks ?? null}
                 checksBadge={inspector?.checksBadge ?? null}

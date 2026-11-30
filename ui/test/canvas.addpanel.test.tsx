@@ -218,6 +218,27 @@ describe("the Add panel (phase 1, §10)", () => {
     expect(te.links).toEqual([]);
   });
 
+  it("round 6 item 9: the Hosts tab lists a switch with its kind and centres on it; Find matches a piece of its name", async () => {
+    const { api } = bare();
+    renderAt(api, "/twins/bare/canvas");
+    await screen.findAllByTestId("canvas-router");
+    fireEvent.click(card("switch"));
+    chooseAndAdd({ prefix: "telstar-switch" });
+    await waitFor(() => expect(screen.getAllByTestId("canvas-device").some((d) => d.dataset["nodeId"] === "telstar-switch")).toBe(true));
+    fireEvent.keyDown(window.document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("tab", { name: /^Hosts/ }));
+    const row = screen.getAllByTestId("hosts-row").find((r) => r.dataset["id"] === "telstar-switch")!;
+    expect(row.dataset["kind"]).toBe("switch");
+    fireEvent.click(row);
+    await waitFor(() => expect(screen.getAllByTestId("canvas-device").find((d) => d.dataset["nodeId"] === "telstar-switch")!.className).toContain("selected"));
+    fireEvent.keyDown(window.document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Find a node" }));
+    fireEvent.change(screen.getByLabelText("Find node"), { target: { value: "telstar" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(screen.getByText("switch telstar-switch (1 of 2 matches: telstar-switch, telstar-lan)")).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByTestId("canvas-device").find((d) => d.dataset["nodeId"] === "telstar-switch")!.className).toContain("selected"));
+  });
+
   it("a card dragged onto the empty pane opens the popover there; a host gets a segment of its own", async () => {
     const { api } = bare();
     renderAt(api, "/twins/bare/canvas");

@@ -67,3 +67,25 @@ function hostZoom(imprint: string, key: string, segment: string | null): Zoom {
     ? { level: "host", imprint, key, cidr: segment }
     : { level: "host", imprint, key };
 }
+
+/** A node or segment Find can land on, by name (round 6 item 9). */
+export interface NameCandidate {
+  kind: "host" | "router" | "switch" | "segment";
+  name: string;
+}
+
+/** Find by name (round 6 item 9): an exact node name, an exact segment name, then a substring of a
+ *  node name, then of a segment name, case-insensitive. Switches are nodes (they had matched
+ *  nothing: "no name, address, role or CIDR matched"). The note says how many matched. */
+export function findByName(candidates: readonly NameCandidate[], raw: string): { hit: NameCandidate | null; note: string } {
+  const q = raw.trim().toLowerCase();
+  if (!q) return { hit: null, note: "type a name, address, role or CIDR" };
+  const nodes = candidates.filter((c) => c.kind !== "segment");
+  const segs = candidates.filter((c) => c.kind === "segment");
+  const exact = nodes.find((c) => c.name.toLowerCase() === q) ?? segs.find((c) => c.name.toLowerCase() === q);
+  if (exact) return { hit: exact, note: `${exact.kind} ${exact.name}` };
+  const hits = [...nodes.filter((c) => c.name.toLowerCase().includes(q)), ...segs.filter((c) => c.name.toLowerCase().includes(q))];
+  if (!hits.length) return { hit: null, note: `no name, address, role or CIDR matched "${raw.trim()}"` };
+  const first = hits[0]!;
+  return { hit: first, note: hits.length === 1 ? `${first.kind} ${first.name}` : `${first.kind} ${first.name} (1 of ${hits.length} matches: ${hits.slice(0, 5).map((h) => h.name).join(", ")}${hits.length > 5 ? ", …" : ""})` };
+}

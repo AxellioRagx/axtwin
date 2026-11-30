@@ -148,4 +148,28 @@ describe("on the page", () => {
     fireEvent.click(more.closest("[data-testid='canvas-overflow']")!);
     await waitFor(() => expect(screen.getByText(`fold ${n} back`)).toBeTruthy());
   });
+
+  it("round 6 item 9: Find a segment behind +N more by a piece of its name opens the fold and shows it", async () => {
+    const behind = Object.entries(corp().anchorByName).filter(([, a]) => a === TREE_ID.carrierOverflow(ROUTER)).map(([n]) => n);
+    expect(behind.length).toBeGreaterThan(0);
+    const target = behind[0]!;
+    const base = seeded();
+    const id = "corp-twin";
+    const { api } = seeded({
+      twins: { ...base.state.twins, [id]: { ...base.state.twins["corp-auth"]!, id } },
+      documents: { ...base.state.documents, [id]: { id, te_file: "te.yaml", files: { "te.yaml": TE, "twin.yaml": twinYaml(id) }, skipped: [] } },
+      twinConfigs: [...base.state.twinConfigs, { id, description: null, cluster: null, parameterized: false, param_names: [], error: null }],
+    });
+    renderAt(api, `/twins/${id}/canvas`);
+    await screen.findByText(/^\+\d+ more$/);
+    const drawn = () => screen.queryAllByTestId("canvas-segment").some((el) => el.dataset["name"] === target);
+    expect(drawn()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Find a node" }));
+    // A substring of the segment's name, not its CIDR.
+    fireEvent.change(screen.getByLabelText("Find node"), { target: { value: target.slice(0, -1) } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(screen.getByText(new RegExp(`^segment ${target.replace(/[.]/g, "\\.")}`))).toBeTruthy();
+    await waitFor(() => expect(drawn()).toBe(true));
+  });
 });
+

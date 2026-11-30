@@ -4,6 +4,7 @@
  */
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { findByName } from "../src/features/edit-canvas/model/search";
 import { DropPopover } from "../src/features/edit-canvas/add/DropPopover";
 
 import { applyDeviceDrop } from "../src/features/edit-canvas/add/drop";
@@ -437,5 +438,25 @@ ${links}`;
     expect(onFinding).toHaveBeenCalledWith(findings[2]);
     unmount();
   });
+});
+
+describe("item 9: Find matches switch names and pieces of node and segment names", () => {
+  const cands = [
+    { kind: "router" as const, name: "hq-mx" },
+    { kind: "switch" as const, name: "sw-seg-10-80-16-0-20" },
+    { kind: "host" as const, name: "corp-workstation-10-80-16-core" },
+    { kind: "segment" as const, name: "seg-10-80-16-0-20" },
+    { kind: "segment" as const, name: "seg-10-80-32-0" },
+  ];
+  it("a switch's full name", () => expect(findByName(cands, "sw-seg-10-80-16-0-20").hit).toEqual(cands[1]));
+  it("an exact segment name beats a node that contains it", () => expect(findByName(cands, "seg-10-80-16-0-20").hit).toEqual(cands[3]));
+  it("a piece of a name: nodes first, then segments, the note counting the matches", () => {
+    const r = findByName(cands, "seg-10-80-16");
+    expect(r.hit).toEqual(cands[1]);
+    expect(r.note).toBe("switch sw-seg-10-80-16-0-20 (1 of 2 matches: sw-seg-10-80-16-0-20, seg-10-80-16-0-20)");
+    expect(findByName(cands, "80-32").hit).toEqual(cands[4]);
+    expect(findByName(cands, "HQ").hit).toEqual(cands[0]);
+  });
+  it("nothing matched says so", () => expect(findByName(cands, "zzz")).toEqual({ hit: null, note: 'no name, address, role or CIDR matched "zzz"' }));
 });
 

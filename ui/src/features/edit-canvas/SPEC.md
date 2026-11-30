@@ -1538,3 +1538,11 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       gone is greyed with no button (`data-gone`); the canvas pins resolve the same way. Before, a
       row selected `twin_config.links[N]`, so after removing link 9 the row "link 8" could select
       another link.
+- [x] 9 — **Finding and selecting devices.** The Hosts tab lists every node with its kind (routers,
+      switches with the segments they carry, hosts; "filter N nodes by name, kind, …"). Find matches
+      by name after an address, an entity key or a CIDR: an exact node name, an exact segment name,
+      then a piece of a node's name, then of a segment's, case-insensitive; the note counts the
+      matches (`model/search.ts` `findByName`). A hit, or a Hosts row, that a closed fold holds is
+      revealed: its segment's `+N more` / site fold, else its switch's host fold, opens, and the
+      view centres on it once drawn (`Canvas.tsx` `revealNode`). Live, the tab had no switches, Find
+      matched neither `sw-seg-10-80-16-0-20` nor `seg-10-80-16`, and a hit in a fold centred on nothing.
