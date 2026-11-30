@@ -1502,9 +1502,10 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       under a router gives that router a leg on the new segment (§7.1), intended: the undo label
       says so ("under n9k-tor (a new segment with n9k-tor's leg on it)") and a note names the leg
       (`document.ts` `routerLegsAdded`). A link carrying a segment its router end has no leg on is
-      **CV-049** (error, D12 decided (a)): an `up` link carrying a segment its router or host end has no
-      leg on (the engine's NSW-050 checks it on native switches only); the health line counts the
-      router gaps and **Add the missing legs** fixes them in one edit.
+      **CV-049** (a warning, D12): an `up` link carrying a segment its router or host end declares no
+      leg on. The engine's expansion gives that leg at deploy (`expand.py` `_legs_for`), unpinned and
+      on a later NIC, so the twin deploys; the warning says te.yaml does not declare it. The health
+      line counts the router gaps and **Add the missing legs** declares them in one edit.
 - [x] 3 — **A Switch dropped on a segment takes the typed name.** The popover's Name prefix shows
       `sw-<segment>` as its default ("Switch on `<segment>`"); whatever is typed is the name, the
       trunk and access links naming it (`switches.ts` `insertSwitch(..., base)`, `-2` when taken).

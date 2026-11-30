@@ -400,6 +400,8 @@ Storage and API:
   (a declared leg is required, and the implied leg becomes an accident), make
   it a **warning** ("the link gives n9k-tor a leg on c3850-lan at deploy;
   declare it" with the same fix), or drop it. Recommendation: warning.
+  **Decided 2026-11-30 by the user: warning; done the same day** (CV-049 is a
+  warning; the health line's fix is unchanged).
 - **D13 [SIGN-OFF] (round 6 item 6, 2026-11-30): one Connect drag, one
   authored link, however many segments it carries.** Live: dragging Connect
   from `hq-mx` to `telstar-switch` (5 shared segments) wrote five links,

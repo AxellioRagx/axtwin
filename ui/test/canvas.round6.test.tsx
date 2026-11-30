@@ -236,22 +236,24 @@ describe("D12 / CV-049: a link carrying a segment its router end has no leg on",
 `;
   const gap: WorkingDoc = { id: "gap", teFile: "te.yaml", files: { "te.yaml": te } };
 
-  it("is an error naming the router, the segment and the fix", () => {
-    const f = errors(gap).filter((x) => x.rule_id === "CV-049");
+  it("is a warning (the engine gives the leg at deploy) naming the router, the segment and the fix", () => {
+    expect(errors(gap)).toEqual([]);
+    const f = validateTe(readDoc(gap).te).filter((x) => x.rule_id === "CV-049");
     expect(f).toHaveLength(1);
-    expect(f[0]!.message).toBe("link 0: 'n9k-tor' carries 'c3850-lan' but has no leg on it (give n9k-tor a leg on c3850-lan, or take c3850-lan off the link)");
+    expect(f[0]!.severity).toBe("warning");
+    expect(f[0]!.message).toBe("link 0: 'n9k-tor' carries 'c3850-lan' but declares no leg on it; the link gives it one at deploy (unpinned, on a later NIC): declare it (Add the missing legs) or take c3850-lan off the link");
     expect(f[0]!.location).toBe("twin_config.links[0]");
   });
 
   it("a down or blocked link deploys nothing and is not flagged", () => {
     const down = { ...gap, files: { "te.yaml": te.replace("      vlans: [c3850-lan]\n", "      vlans: [c3850-lan]\n      state: down\n") } };
-    expect(errors(down).filter((x) => x.rule_id === "CV-049")).toEqual([]);
+    expect(validateTe(readDoc(down).te).filter((x) => x.rule_id === "CV-049")).toEqual([]);
   });
 
   it("the one-click fix gives the router the leg, one edit, and Check is clean", () => {
     const fixed = step(gap, (x) => addMissingLegs(x, readDoc(x)));
     expect(readDoc(fixed).te.nodes.find((n) => n.name === "n9k-tor")!.nets).toEqual([{ segment: "seg-34", ip: null }, { segment: "c3850-lan", ip: null }]);
-    expect(errors(fixed)).toEqual([]);
+    expect(validateTe(readDoc(fixed).te).filter((x) => x.rule_id === "CV-049")).toEqual([]);
   });
 });
 
