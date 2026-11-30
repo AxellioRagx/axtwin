@@ -698,12 +698,24 @@ def render_playbook(
         name = str(action["pkg"])
         if action.get("version"):
             name = f"{name}={action['version']}"
-        tasks.append(
-            {
-                "name": f"install {name}",
-                module: {"name": name, "state": "present"},
-            }
-        )
+        task: dict[str, Any] = {
+            "name": f"install {name}",
+            module: {"name": name, "state": "present"},
+        }
+        if package_manager == "apt":
+            # new-corp-v3, dev45 2026-11-30: the quiesce above waits 5 min for
+            # apt-daily-upgrade, and an Ubuntu guest's boot-time unattended upgrade outlasted
+            # it -- "Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 910
+            # (unattended-upgr)" failed all three attempts. Retry for up to 15 min more on a
+            # held lock only; any other failure (a bad package name, a 404) still fails at once.
+            # `until` rather than the apt module's `lock_timeout` (ansible >= 2.12 only).
+            task["register"] = "axr_pkg"
+            task["retries"] = 45
+            task["delay"] = 20
+            task["until"] = ("axr_pkg is succeeded or "
+                             "'Could not get lock' not in (axr_pkg.msg | default('')) ~ "
+                             "(axr_pkg.stderr | default(''))")
+        tasks.append(task)
 
     play: dict[str, Any] = {
         "name": "axRange provision-app",

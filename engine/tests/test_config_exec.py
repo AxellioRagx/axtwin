@@ -117,6 +117,24 @@ def test_render_apt_quiesces_apt_daily_before_the_refresh():
     assert tasks[1]["name"] == "refresh apt cache"
 
 
+def test_render_apt_install_retries_only_on_a_held_dpkg_lock():
+    """dev45 2026-11-30, new-corp-v3: an Ubuntu guest's boot-time unattended upgrade outlasted
+    the 5-minute quiesce wait and held /var/lib/dpkg/lock-frontend through all three attempts.
+    The install now retries on that lock -- and on nothing else."""
+    jinja2 = pytest.importorskip("jinja2")
+    task = _parse_yaml(render_playbook([{"pkg": "bind9"}]))[0]["tasks"][2]
+    assert task["name"] == "install bind9" and task["retries"] * task["delay"] >= 600
+    env = jinja2.Environment()
+    env.tests["succeeded"] = lambda r: not r.get("failed")
+    stop = env.compile_expression(task["until"].replace("axr_pkg", "r"))
+    locked = {"failed": True, "msg": "", "stderr": "E: Could not get lock /var/lib/dpkg/lock-frontend"}
+    assert stop(r=locked) is False                                  # keep retrying
+    assert stop(r={"failed": True, "msg": "No package matching 'bindd'"}) is True
+    assert stop(r={"failed": False}) is True
+    assert "retries" not in _parse_yaml(render_playbook([{"pkg": "x"}], package_manager="yum")
+                                        )[0]["tasks"][0]
+
+
 def test_render_non_apt_gets_no_cache_refresh():
     """`ansible.builtin.package` has no `update_cache` parameter -- emitting one
     would make the play error out on a non-apt guest."""
