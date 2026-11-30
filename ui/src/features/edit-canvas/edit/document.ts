@@ -15,7 +15,7 @@ import { authoredGraph, type AuthoredGraph } from "../canvas/authored";
 import { allocateHostAddresses, takenAddresses } from "./allocate";
 import type { Files } from "./commands";
 import { isTierFile, MANIFEST, readManifest, retargetTierFile, setManifestCluster, setManifestDescription, setManifestId, unwireTierDefault, wireTapDefault, wireTfcDefault, type Manifest } from "./manifest";
-import { addTapBinding, emptyTap, moveTapBinding, readTap, removeTapBinding, setTapSelector, setTapSensors, type TapModel, type TapSelector, addSpanBinding, setSpanSources, type SpanSource } from "./tap";
+import { addTapBinding, renameInTap, emptyTap, moveTapBinding, readTap, removeTapBinding, setTapSelector, setTapSensors, type TapModel, type TapSelector, addSpanBinding, setSpanSources, type SpanSource } from "./tap";
 import {
   addConduit as teAddConduit,
   addLink as teAddLink,
@@ -31,6 +31,7 @@ import {
   setMemberRole as teSetMemberRole,
   type NewLink,
   linksNaming,
+  legGaps,
   nodeOfEnd,
   removeNodeAndLinks,
   unlinkSegment,
@@ -38,6 +39,7 @@ import {
   renameNode as teRenameNode,
   renameSegment as teRenameSegment,
   setNodeField as teSetNodeField,
+  setNodeListMember as teSetNodeListMember,
   setNodeNets,
   setSegmentField as teSetSegmentField,
   setTwinDescription,
@@ -173,7 +175,7 @@ export function withExternalGroups(model: DocModel): TeModel {
     ...model.te,
     nodes: [...model.te.nodes, ...ext.map((e): TeNode => ({
       name: e.group, kind: "host", role: e.role, image: "", count: e.count, countValue: e.count,
-      nets: [{ segment: e.segment!, ip: null }], requires: [], resources: null, members: [],
+      nets: [{ segment: e.segment!, ip: null }], requires: [], defaultAgentsOff: [], defaultAgentsOn: [], resources: null, members: [],
       source: EMULATED_SOURCE, confidence: null, routing: null, otherKeys: [],
     }))],
   };
@@ -219,7 +221,7 @@ export function placeNodes(doc: WorkingDoc, model: DocModel, req: PlaceRequest):
     if (!model.te.segments.some((s) => s.name === req.segment)) throw new Error(`no segment named '${req.segment}'`);
     const fanOut = req.fanOut !== undefined && req.fanOut !== 1;
     // A router placed on a segment gets that leg unpinned, as `attach` does.
-    if (!fanOut && req.kind !== "router") {
+    if (!fanOut && req.kind !== "router" && req.kind !== "switch") {
       const a = allocateHostAddresses(model.te.segments.find((s) => s.name === req.segment)!.cidr, names.length, takenAddresses(model.te, req.segment));
       if (!a.ok) throw new Error(a.error);
       addresses = a.addresses;
@@ -273,7 +275,9 @@ export function attach(doc: WorkingDoc, model: DocModel, node: string, segment: 
   // segment's gateway address (network+1), which is what the segment's hosts
   // route through. Pinning the next free host address here would park the
   // router at .10 with nothing at the gateway.
-  if (n.kind !== "router" && n.countValue === 1 && typeof n.count === "number") {
+  // A switch's leg is address-less (round 6 item 7): a switch port carries no address unless one is typed
+  // in (a management address, NSW-080); it had been given one from .10 and refused on a /29 transit.
+  if (n.kind !== "router" && n.kind !== "switch" && n.countValue === 1 && typeof n.count === "number") {
     const a = allocateHostAddresses(seg.cidr, 1, takenAddresses(model.te, segment));
     if (!a.ok) throw new Error(a.error);
     ip = a.addresses[0]!;
@@ -292,7 +296,8 @@ export function moveTo(doc: WorkingDoc, model: DocModel, node: string, segment: 
   if (!seg) throw new Error(`no segment named '${segment}'`);
   let ip: string | null = null;
   if (n.nets[0]!.ip && n.countValue === 1) {
-    const a = allocateHostAddresses(seg.cidr, 1, takenAddresses(model.te, segment));
+    // A switch keeps a management address it was given, at the next free one in the CIDR (not from .10).
+    const a = allocateHostAddresses(seg.cidr, 1, takenAddresses(model.te, segment), n.kind === "switch" ? 1 : undefined);
     if (!a.ok) throw new Error(a.error);
     ip = a.addresses[0]!;
   }
@@ -330,9 +335,25 @@ export function setNodeField(doc: WorkingDoc, node: string, key: "role" | "image
   return withTe(doc, (t) => teSetNodeField(t, node, key, value));
 }
 
+export function setNodeAgent(doc: WorkingDoc, node: string, key: "default_agents_off" | "default_agents_on", value: string, present: boolean): Files {
+  return withTe(doc, (t) => teSetNodeListMember(t, node, key, value, present));
+}
+
+/** Rename a node group and every reference to it, as ONE edit (round 6 item 1): the te (`te.ts`
+ *  `renameNode`: name, link ends, VRRP), the traffic profile (`node:` bindings, `emulated[]` groups,
+ *  `lines[]` ends) and the tap plan (port selectors, SPAN sessions). The layout's pins are the page's. */
 export function renameNode(doc: WorkingDoc, model: DocModel, from: string, to: string): Files {
-  const files = withTe(doc, (t) => teRenameNode(t, from, to));
-  if (model.tfcPath && files[model.tfcPath] !== undefined) files[model.tfcPath] = renameNodeBindings(files[model.tfcPath]!, from, to);
+  const files = withTe(doc, (t) => teRenameNode(t, from, to.trim()));
+  to = to.trim();
+  if (model.tfcPath && files[model.tfcPath] !== undefined) {
+    let tfc = renameNodeBindings(files[model.tfcPath]!, from, to);
+    const m = readTfc(tfc);
+    if (m.emulated.some((e) => e.group === from) || m.lines.some((l) => l.from === from || l.to === from)) {
+      tfc = setTrafficgen(tfc, { budget: m.budget, emulated: m.emulated.map((e) => (e.group === from ? { ...e, group: to } : e)), lines: m.lines.map((l) => ({ ...l, from: l.from === from ? to : l.from, to: l.to === from ? to : l.to })) });
+    }
+    files[model.tfcPath] = tfc;
+  }
+  if (model.tapPath && files[model.tapPath] !== undefined) files[model.tapPath] = renameInTap(files[model.tapPath]!, "node", from, to);
   return files;
 }
 
@@ -393,8 +414,18 @@ export function setSegmentField(doc: WorkingDoc, name: string, key: "cidr" | "zo
   return withTe(doc, (t) => teSetSegmentField(t, name, key, value));
 }
 
-export function renameSegment(doc: WorkingDoc, from: string, to: string): Files {
-  return withTe(doc, (t) => teRenameSegment(t, from, to));
+/** Rename a segment and every reference to it, as ONE edit (round 6 item 1): the te (`te.ts`
+ *  `renameSegment`: attachments, conduits, link `native` / `vlans`), the tap plan (segment, boundary
+ *  and port selectors, SPAN `vlans`) and the traffic profile's `emulated[].segment`. */
+export function renameSegment(doc: WorkingDoc, model: DocModel, from: string, to: string): Files {
+  to = to.trim();
+  const files = withTe(doc, (t) => teRenameSegment(t, from, to));
+  if (model.tapPath && files[model.tapPath] !== undefined) files[model.tapPath] = renameInTap(files[model.tapPath]!, "segment", from, to);
+  if (model.tfcPath && files[model.tfcPath] !== undefined) {
+    const m = readTfc(files[model.tfcPath]!);
+    if (m.emulated.some((e) => e.segment === from)) files[model.tfcPath] = setTrafficgen(files[model.tfcPath]!, { budget: m.budget, emulated: m.emulated.map((e) => (e.segment === from ? { ...e, segment: to } : e)), lines: m.lines });
+  }
+  return files;
 }
 
 /** Remove a segment and every leg on it. */
@@ -752,4 +783,31 @@ export function setTwinCluster(doc: WorkingDoc, cluster: string | null): Files {
   const m = doc.files[MANIFEST];
   if (m === undefined) throw new Error(`the design has no ${MANIFEST} to name a target in`);
   return { ...doc.files, [MANIFEST]: setManifestCluster(m, cluster) };
+}
+
+/** The router legs an edit added (round 6 item 2): a drop under a router gives it a leg on the new
+ *  segment, which the page names in the undo label and a note, so a leg never appears unannounced. */
+export function routerLegsAdded(before: Pick<TeModel, "nodes">, after: Pick<TeModel, "nodes">): Array<{ router: string; segment: string }> {
+  const out: Array<{ router: string; segment: string }> = [];
+  for (const n of after.nodes) {
+    if (n.kind !== "router") continue;
+    const was = before.nodes.find((x) => x.name === n.name);
+    if (!was) continue;
+    for (const l of n.nets) if (!was.nets.some((x) => x.segment === l.segment)) out.push({ router: n.name, segment: l.segment });
+  }
+  return out;
+}
+
+/** CV-049's one-click fix: each router a link carries a segment through gets a leg on it (unpinned,
+ *  as `attach` gives a router), as ONE edit. A host's gap is left to the user. */
+export function addMissingLegs(doc: WorkingDoc, model: DocModel): Files {
+  const gaps = legGaps(model.te).filter((g) => g.kind === "router");
+  if (!gaps.length) throw new Error("no router is missing a leg on a segment its links carry");
+  let cur: WorkingDoc = doc;
+  for (const g of gaps) {
+    const m = readDoc(cur);
+    if (m.te.nodes.find((n) => n.name === g.node)?.nets.some((l) => l.segment === g.segment)) continue;
+    cur = { ...cur, files: attach(cur, m, g.node, g.segment) };
+  }
+  return cur.files;
 }

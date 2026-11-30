@@ -90,7 +90,8 @@ export function connectIntent(te: TeModel, from: ConnectEnd, to: ConnectEnd, poo
     const [router, sw] = from.kind === "router" ? [from.name, to.name] : [to.name, from.name];
     const plan = gatewayPlan(te, router, sw);
     if (!plan.carried.length) return { kind: "refused", reason: `${sw} carries no segment yet: drop a host on it first` };
-    if (!plan.legs.length && wiredAsGateway(plan)) return { kind: "refused", reason: `${router} is already the gateway on ${plan.carried.join(", ")}` };
+    if (!plan.legs.length && wiredAsGateway(plan))
+      return { kind: "refused", reason: plan.trunk ? `${router} already has a trunk to ${sw} carrying ${plan.carried.join(", ")}; a second uplink carrying the same segments would give ${router} two interfaces in one subnet` : `${router} is already the gateway on ${plan.carried.join(", ")}` };
     return { kind: "gateway", router, switch: sw, segments: plan.carried };
   }
   if (from.kind === "switch" || to.kind === "switch") return { kind: "link", a: from.name, b: to.name };

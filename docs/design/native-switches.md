@@ -425,7 +425,7 @@ NSW-020 reports the logical case.
 | NSW-030 | error | A segment is SDN-hosted or switch-hosted, never both: a switch-hosted segment may not set `egress: true` or `transport: true`, which need an SDN vnet (every VM leg on it gets a switch port, explicit or automatic, so no leg can attach outside one) |
 | NSW-040 | error | A leg that gets an automatic port has exactly one deepest carrier. Otherwise: "ambiguous carrier for <host> on <segment>: <sw1>, <sw2>; add an explicit link" |
 | NSW-050 | error | Every `vlans[]` / `native` on an up native-switch port is a segment the switch carries; a link to a VM names a segment the VM has a leg on; one VM NIC is plugged by at most one link; an automatic port name does not collide with an authored one; a native switch links only to VMs (including imaged switches) and native switches. Span sources naming unknown ports are refused at `tap plan` (Phase 2) |
-| NSW-060 | error | A link with a VM end carries exactly one segment the VM has a leg on (access, or trunk with only `native`). v1 does no in-guest VLAN tagging (§12 S3) |
+| NSW-060 | error | A link with a VM end carries exactly one segment the VM has a leg on (access, or a trunk with one segment), except a trunk to a VyOS router on a `vm-vlan-trunk` platform (Proxmox): in-guest 802.1Q (§12 S3, D13) |
 | NSW-070 | warning | `stp: rstp` on a VM or logical switch: it has no effect (on a native switch it is OVS RSTP, Phase 3) |
 | NSW-090 | error | A loop of native switches over `up` links (parallel links count) runs `stp: rstp` on every switch in it; a `down` or `blocked` link breaks the loop. Added 2026-11-12 with RSTP: without it a looped twin deploys into a broadcast storm |
 | NSW-080 | warning | An addressed leg on a native switch: the address is not deployed (§2.5) |
@@ -561,7 +561,14 @@ S2 and S3 as proposed below):
   alternative is to resolve such a switch as logical.
 - **S3, a VM-end trunk carrying more than its native VLAN.** This needs
   in-guest 802.1Q subinterfaces, which `configure-router` does not do; NSW-060
-  refuses it in v1.
+  refuses it in v1. **Built for VyOS routers on Proxmox (D13, `canvas-add-panel.md`
+  §8, Authority: user, 2026-11-30):** the platform declares `vm-vlan-trunk`; such
+  a trunk is one switch port (`SwitchPort.trunk_nets`) and one router NIC
+  (`trunks=<tags>`, the native untagged), each carried leg a VyOS vif
+  `eth<k>.<tag>` (`planner/pass1_emit.py` `_lan_nics`), its address on `vif <tag>`;
+  OSPF, VRRP and the fabric take the vif name; a tap on a trunked leg mirrors that
+  NIC narrowed to its VLAN (`select_vlan`). Debian routers, hosts and libvirt keep
+  NSW-060.
 
 **Phase 3 items stopped for the user (2026-11-12); answered the same day:**
 

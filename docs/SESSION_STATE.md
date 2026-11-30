@@ -37,7 +37,7 @@ Also: canvas expanded-fold layout fix (`a35ccff`), deployed to the :8080 console
   local commits already there: `0a4a9a8` Caldera 5.3.0, `77de479` per-node agent controls).
   UI rebuilt to `dist.new` and swapped; previous bundle in `ui/dist.bak-202611291948`.
 
-## Work in progress
+## Work in progress / uncommitted
 
 - **Step 3 for v3, running in background** (each waits for the reader's index):
   `~/.axrange/newcorp-rt/run-step3-v3.sh v3r-h1 <20:00> <21:00>` and `v3r-h4 <20:00> <00:00>`
@@ -61,7 +61,7 @@ Also: canvas expanded-fold layout fix (`a35ccff`), deployed to the :8080 console
 4. Propagate this session's engine + discovery commits to `wip/canvas-issues` (or merge) so
    console-driven casts/deploys get them — then a user-asked serve restart.
 
-## Open questions / decisions pending
+## Gotchas
 
 - **Sink addressing:** private `10.200.254.0/24` is always rediscovered as an internal /24
   (step 3 casts move it to 10.201.254.0/24 "ANALYSIS ONLY"). (a) public stand-in addresses vs

@@ -107,6 +107,10 @@ export interface TeNode {
   countValue: number;
   nets: TeNet[];
   requires: string[];
+  /** `default_agents_off:` -- baked-in agents (`defense`, `exporter`) this host opts out of. */
+  defaultAgentsOff: string[];
+  /** `default_agents_on:` -- opt-in agents (`adversary`, the Sandcat agent) this host takes. */
+  defaultAgentsOn: string[];
   resources: Record<string, string | number> | null;
   members: TeMember[];
   source: TeSource | null;
@@ -176,8 +180,8 @@ export function nodeOfEnd(te: Pick<TeModel, "nodes">, device: string): { node: T
   return null;
 }
 
-const NODE_KEY_ORDER = ["name", "role", "kind", "stp", "image", "requires", "resources", "count", "net", "nets", "routing", "members", "source", "confidence", "vantage", "when", "install", "provides", "joins", "persona", "observation"];
-const KNOWN_NODE_KEYS = new Set(["name", "role", "kind", "image", "count", "net", "nets", "requires", "resources", "routing", "members", "source", "confidence", "vantage"]);
+const NODE_KEY_ORDER = ["name", "role", "kind", "stp", "image", "requires", "resources", "count", "net", "nets", "routing", "members", "source", "confidence", "vantage", "when", "install", "provides", "joins", "default_agents_off", "default_agents_on", "persona", "observation"];
+const KNOWN_NODE_KEYS = new Set(["name", "role", "kind", "image", "count", "net", "nets", "requires", "resources", "routing", "members", "source", "confidence", "vantage", "default_agents_off", "default_agents_on"]);
 
 function routingOf(raw: YNode | null): TeRouting | null {
   if (!raw || raw.kind !== "map") return null;
@@ -295,6 +299,8 @@ export function readTe(text: string): TeModel {
         countValue: c.value,
         nets: netsOf(it.value),
         requires: stringList(get(it.value, "requires")),
+        defaultAgentsOff: stringList(get(it.value, "default_agents_off")),
+        defaultAgentsOn: stringList(get(it.value, "default_agents_on")),
         resources: res ? resources : null,
         members,
         source: sourceOf(get(it.value, "source")),
@@ -493,10 +499,19 @@ export function removeSegment(text: string, name: string): string {
   return t.out();
 }
 
-/** Rename a segment and every attachment that names it. */
+/** Rename a segment and every te reference to it: the attachments (`net` / `nets`), the conduits,
+ *  and each link's `native` and `vlans` (round 6 item 1). The tap plan and the traffic profile are
+ *  the caller's (`document.ts` `renameSegment`). */
 export function renameSegment(text: string, from: string, to: string): string {
+  if (from === to) return text;
+  if (!NODE_NAME.test(to)) throw new Error(`'${to}' is not a name (letters, digits, '.', '_', '-')`);
+  if (readTe(text).segments.some((s) => s.name === to)) throw new Error(`a segment named '${to}' already exists`);
   let out = setSegmentField(text, from, "name", to);
   const model = readTe(out);
+  for (const l of model.links) {
+    if (l.native === from) out = setLinkField(out, l.index, "native", to);
+    if (l.vlans.includes(from)) out = setLinkField(out, l.index, "vlans", l.vlans.map((v) => (v === from ? to : v)));
+  }
   for (const n of model.nodes) {
     if (n.nets.some((x) => x.segment === from)) {
       out = setNodeNets(out, n.name, n.nets.map((x) => (x.segment === from ? { ...x, segment: to } : x)));
@@ -601,11 +616,26 @@ export function unlinkSegment(text: string, name: string): string {
 /** Set (or with `null`, remove) a scalar field of a node group, keeping the
  *  node's other lines; a new key lands at its conventional place. */
 export function setNodeField(text: string, name: string, key: "name" | "role" | "image" | "count" | "kind" | "stp", value: string | number | null): string {
+  const raw = value === null ? null : typeof value === "number" ? String(value) : key === "count" && /^\$\{.*\}$/.test(value) ? JSON.stringify(value) : encodeScalar(value);
+  return setNodeRaw(text, name, key, raw);
+}
+
+/** Add or remove one member of a node's agent list (`default_agents_off` / `default_agents_on`); the
+ *  key is created as a flow sequence on first use and removed when the list empties. */
+export function setNodeListMember(text: string, name: string, key: "default_agents_off" | "default_agents_on", value: string, present: boolean): string {
+  const node = readTe(text).nodes.find((n) => n.name === name);
+  if (!node) throw new Error(`no node group named '${name}'`);
+  const cur = key === "default_agents_off" ? node.defaultAgentsOff : node.defaultAgentsOn;
+  const next = present ? (cur.includes(value) ? cur : [...cur, value]) : cur.filter((x) => x !== value);
+  if (next.length === cur.length && next.every((x, i) => x === cur[i])) return text;
+  return setNodeRaw(text, name, key, next.length ? `[${next.map(encodeScalar).join(", ")}]` : null);
+}
+
+function setNodeRaw(text: string, name: string, key: string, raw: string | null): string {
   const t = new TeText(text);
   const it = t.node(name);
   const m = it.value as YMap;
   const e = entry(m, key);
-  const raw = value === null ? null : typeof value === "number" ? String(value) : key === "count" && /^\$\{.*\}$/.test(value) ? JSON.stringify(value) : encodeScalar(value);
   // A node written as one flow line is rewritten in place (2026-11-21: the line splices below cut it
   // apart, as `setNodeNets` once did -- an image switch on `- { name: agg-2, ... }` broke the node).
   if (m.flow && m.flowLine !== undefined) {
@@ -741,12 +771,39 @@ export function setNodeNets(text: string, name: string, nets: readonly TeNet[]):
   return t.out();
 }
 
-/** Rename a node group; traffic-profile references are the caller's (`tfc.ts`). */
+/** Rename a node group and every te reference to it (round 6 item 1): the `name:`, each link end
+ *  naming it (or one instance of it, `web01` -> `app01`), and each segment's VRRP `members` and
+ *  `priority` keys. The tap plan, the traffic profile and the layout are the callers' (`document.ts`
+ *  `renameNode`, the page's pins); all of it is one edit. */
 export function renameNode(text: string, from: string, to: string): string {
   const t = new TeText(text);
+  if (from === to) return text;
+  if (!NODE_NAME.test(to)) throw new Error(`'${to}' is not a name (letters, digits, '.', '_', '-')`);
   if (t.seq("nodes")?.items.some((i) => itemName(i) === to)) throw new Error(`a node group named '${to}' already exists`);
-  return setNodeField(text, from, "name", to);
+  const before = readTe(text);
+  const node = before.nodes.find((n) => n.name === from);
+  if (!node) throw new Error(`no node group named '${from}'`);
+  let out = setNodeField(text, from, "name", to);
+  const renamed = (device: string): string | null => {
+    if (device === from) return to;
+    const hit = nodeOfEnd(before, device);
+    return hit && hit.node.name === from && hit.member !== null ? `${to}${device.slice(from.length)}` : null;
+  };
+  for (const l of before.links) {
+    const a = renamed(l.a.device);
+    const b = renamed(l.b.device);
+    if (a) out = setLinkField(out, l.index, "a.device", a);
+    if (b) out = setLinkField(out, l.index, "b.device", b);
+  }
+  for (const s of before.segments) {
+    if (!s.vrrp || (!s.vrrp.members.includes(from) && !(s.vrrp.priority && from in s.vrrp.priority))) continue;
+    const priority = s.vrrp.priority ? Object.fromEntries(Object.entries(s.vrrp.priority).map(([k, v]) => [k === from ? to : k, v])) : null;
+    out = setSegmentVrrp(out, s.name, { ...s.vrrp, members: s.vrrp.members.map((m) => (m === from ? to : m)), priority });
+  }
+  return out;
 }
+
+const NODE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** The `twin_config.id` line, rewritten for a Save-As. */
 export function setTwinId(text: string, id: string): string {
@@ -1007,4 +1064,22 @@ export function setConduitEnd(text: string, index: number, key: "from" | "to", s
     replaceValueOnLine(t.lines, e, encodeScalar(segment));
   }
   return t.out();
+}
+
+/** The `up` links that carry a segment one of their VM ends (a router or a host) has no leg on
+ *  (CV-049, round 6 D12): the engine's NSW-050 leg clause, which it applies to native switches only,
+ *  for every switch resolution. A segment the twin lacks is CV-044's; a down or blocked link deploys nothing. */
+export function legGaps(te: Pick<TeModel, "nodes" | "links" | "segments">): Array<{ link: number; device: string; node: string; kind: TeNode["kind"]; segment: string }> {
+  const segs = new Set(te.segments.map((s) => s.name));
+  const out: Array<{ link: number; device: string; node: string; kind: TeNode["kind"]; segment: string }> = [];
+  for (const l of te.links) {
+    if (l.state !== "up") continue;
+    const carried = [...new Set([...(l.native ? [l.native] : []), ...l.vlans])].filter((s) => segs.has(s));
+    for (const end of [l.a, l.b]) {
+      const n = nodeOfEnd(te, end.device)?.node;
+      if (!n || n.kind === "switch") continue;
+      for (const s of carried) if (!n.nets.some((x) => x.segment === s)) out.push({ link: l.index, device: end.device, node: n.name, kind: n.kind, segment: s });
+    }
+  }
+  return out;
 }

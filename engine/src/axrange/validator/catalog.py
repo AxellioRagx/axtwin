@@ -337,6 +337,29 @@ _RULES_LIST: list[Rule] = [
        message_template="links[{index}].{field} names unknown network '{net_id}'",
        related=("STR-210", "REF-270", "REF-110")),
 
+    # REF-290 / REF-300: per-node default-agent controls (twin-host agent
+    # opt-out / opt-in). REF 27 -> 29.
+    _R("REF-290", RuleCategory.REFERENCE_INTEGRITY, ERR, 2,
+       "node.default_agents_off entries are recognized default agents",
+       description=(
+           "Per-node default-agent opt-out: `default_agents_off` may only list "
+           "\"defense\" or \"exporter\" (the unconditional default agents)."
+       ),
+       message_template=(
+           "node '{node_id}'.default_agents_off[{j}] '{value}' is not one of "
+           "defense, exporter"
+       )),
+    _R("REF-300", RuleCategory.REFERENCE_INTEGRITY, ERR, 2,
+       "node.default_agents_on entries are recognized opt-in agents",
+       description=(
+           "Per-node agent opt-in: `default_agents_on` may only list "
+           "\"adversary\" (the deploy-time Sandcat agent)."
+       ),
+       message_template=(
+           "node '{node_id}'.default_agents_on[{j}] '{value}' is not one of "
+           "adversary"
+       )),
+
     # -------------------------------------------------------------------
     # CAP — Capability (Pass 3, accumulate)
     # -------------------------------------------------------------------
@@ -565,7 +588,7 @@ _RULES_LIST: list[Rule] = [
        "Native-switch ports and VLANs exist; a native switch links only to VMs and native switches",
        message_template="{detail}"),
     _R("NSW-060", RuleCategory.NATIVE_SWITCH, ERR, 3,
-       "A link with a VM end carries exactly one network the VM has a leg on (no in-guest tagging in v1)",
+       "A link with a VM end carries one network the VM has a leg on, unless it is a VLAN trunk to a VyOS router on a 'vm-vlan-trunk' platform (D13)",
        message_template="{detail}"),
     _R("NSW-070", RuleCategory.NATIVE_SWITCH, WARN, 3,
        "stp: rstp on a VM or logical switch has no effect (native switches run OVS RSTP since phase 3)",
@@ -839,7 +862,7 @@ def list_rules(pass_: int | None = None, category: RuleCategory | None = None) -
 _BY_CAT = {c: sum(1 for r in RULES.values() if r.category == c) for c in RuleCategory}
 assert _BY_CAT[RuleCategory.STRUCTURAL] == 22, _BY_CAT  # -STR-190 +STR-200; +STR-210/220 device tree
 assert _BY_CAT[RuleCategory.INCLUDE_CONSISTENCY] == 5, _BY_CAT
-assert _BY_CAT[RuleCategory.REFERENCE_INTEGRITY] == 27, _BY_CAT  # -REF-200; +REF-270/280 device tree
+assert _BY_CAT[RuleCategory.REFERENCE_INTEGRITY] == 29, _BY_CAT  # -REF-200; +REF-270/280 device tree; +REF-290/300 default-agent controls
 assert _BY_CAT[RuleCategory.CAPABILITY] == 6, _BY_CAT
 assert _BY_CAT[RuleCategory.LIFECYCLE] == 6, _BY_CAT
 assert _BY_CAT[RuleCategory.NETWORK_SANITY] == 14, _BY_CAT  # -NET-110; +NET-120/130/140 device tree; +NET-150 vrrp (D5)
@@ -853,4 +876,4 @@ assert _BY_CAT[RuleCategory.NATIVE_SWITCH] == 8, _BY_CAT  # NSW-020..090, 2026-1
 # peer_scope enums) with the high-volume persona wave, 2026-07-28; +PSN-120..140
 # (app mixes) and TGN-010..070 (traffic lines), trafficgen T1/T2, 2026-11-24.
 assert _BY_CAT[RuleCategory.PERSONA] == 21, _BY_CAT
-assert sum(_BY_CAT.values()) == 141  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24)
+assert sum(_BY_CAT.values()) == 143  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24)

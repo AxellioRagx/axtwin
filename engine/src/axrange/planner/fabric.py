@@ -43,8 +43,12 @@ def build_fabric_inputs(
     nodes: list[Node],
     networks: list[Network],
     fabric: Any | None,
+    *,
+    iface_of: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Build the per-router fabric context for configure-routing.inputs_resolved['fabric']."""
+    """Build the per-router fabric context for configure-routing.inputs_resolved['fabric'].
+    `iface_of` (D13): each leg's interface name, a VLAN trunk's legs `eth<k>.<tag>`;
+    absent, leg i is `eth<i+1>` as before."""
     r = node.routing
     assert r is not None  # caller gates on node.routing is not None
 
@@ -89,7 +93,7 @@ def build_fabric_inputs(
         cidr = getattr(net, "cidr", None) if net else None
         prefix = str(cidr).split("/", 1)[1] if cidr and "/" in str(cidr) else None
         interfaces.append({
-            "eth": f"eth{i + 1}",
+            "eth": (iface_of or {}).get(nid, f"eth{i + 1}"),
             "net": nid,
             "p2p": _p2p(nid),
             "ospf_area": getattr(net, "ospf_area", None) if net else None,

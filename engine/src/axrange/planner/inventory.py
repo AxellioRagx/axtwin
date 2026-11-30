@@ -576,15 +576,19 @@ def build_twin_inventory(
             except (TypeError, ValueError):
                 nic_index = None
             on_switch = op_name == "attach-vm-to-switch-port"
-            host_nets.setdefault(host, []).append(
-                HostNet(
-                    net_id=str(net_id), ip=ip, nic_index=nic_index,
-                    external=is_external,
-                    switch=str(inp["switch_id"]) if on_switch and inp.get("switch_id") else None,
-                    port=str(inp["port"]) if on_switch and inp.get("port") else None,
-                    ovs_port=str(out["ovs_port"]) if on_switch and out.get("ovs_port") else None,
+            # D13: a VLAN trunk's one NIC carries several legs -- one HostNet each,
+            # all on that NIC and switch port, so every (host, net) reader still finds its leg.
+            legs = [(str(t.get("net_id")), t.get("ip")) for t in (inp.get("trunk_nets") or []) if isinstance(t, dict) and t.get("net_id")] if on_switch else []
+            for leg_net, leg_ip in (legs or [(str(net_id), ip)]):
+                host_nets.setdefault(host, []).append(
+                    HostNet(
+                        net_id=leg_net, ip=leg_ip, nic_index=nic_index,
+                        external=is_external,
+                        switch=str(inp["switch_id"]) if on_switch and inp.get("switch_id") else None,
+                        port=str(inp["port"]) if on_switch and inp.get("port") else None,
+                        ovs_port=str(out["ovs_port"]) if on_switch and out.get("ovs_port") else None,
+                    )
                 )
-            )
             if on_switch:
                 # A switch-hosted network has no SDN bridge: never backfilled
                 # with the VLAN underlay below (design §7).

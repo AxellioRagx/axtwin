@@ -479,11 +479,13 @@ export function DeviceNode(p: P) {
   const armed = edit?.attachFrom === d.name;
   return (
     <div
-      className={`cv-router cv-device${p.selected ? " selected" : ""}${armed ? " cv-armed" : ""}${overlay ? ` cv-ov cv-ov-${d.source ?? "authored"}` : ""}${dim}`}
+      className={`cv-router cv-device${p.selected ? " selected" : ""}${armed ? " cv-armed" : ""}${d.standby ? " cv-standby" : ""}${overlay ? ` cv-ov cv-ov-${d.source ?? "authored"}` : ""}${dim}`}
       data-testid="canvas-device"
       data-node-id={d.name}
       data-label-side={d.labelSide}
       data-device-kind={d.deviceKind}
+      data-standby={d.standby ? "true" : undefined}
+      title={d.standby ? `${d.name}: reached only through a down or blocked link; nothing deploys for it` : undefined}
       data-hue={d.hue}
       data-source={d.source ?? undefined}
       {...posAttrs(p, `host:${d.name}`)}

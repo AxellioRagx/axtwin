@@ -622,6 +622,34 @@ def check_ref_260(ctx: ValidatorContext) -> list[Finding]:
     return findings
 
 
+def _agent_list_findings(ctx: ValidatorContext, rule: str, field: str,
+                         allowed: set[str]) -> list[Finding]:
+    findings = []
+    if ctx.ir.layers is None:
+        return findings
+    for node in ctx.ir.layers.infra.nodes:
+        for j, v in enumerate(getattr(node, field, None) or []):
+            if v not in allowed:
+                findings.append(
+                    make_finding(
+                        rule, node_id=node.id, j=j, value=v,
+                        location=f"layers.infra.nodes[{node.id}].{field}[{j}]",
+                    )
+                )
+    return findings
+
+
+def check_ref_290(ctx: ValidatorContext) -> list[Finding]:
+    """node.default_agents_off entries must be in {defense, exporter}."""
+    return _agent_list_findings(ctx, "REF-290", "default_agents_off",
+                                {"defense", "exporter"})
+
+
+def check_ref_300(ctx: ValidatorContext) -> list[Finding]:
+    """node.default_agents_on entries must be in {adversary}."""
+    return _agent_list_findings(ctx, "REF-300", "default_agents_on", {"adversary"})
+
+
 def _link_ends(ctx: ValidatorContext):
     for i, link in enumerate(ctx.ir.layers.infra.links):
         for side, end in (("a", link.a), ("b", link.b)):
@@ -692,4 +720,6 @@ CHECKS: list[Check] = [
     check_ref_260,
     check_ref_270,
     check_ref_280,
+    check_ref_290,
+    check_ref_300,
 ]

@@ -78,7 +78,7 @@ export function newSegmentOnRouter(doc: WorkingDoc, model: DocModel, router: str
  *  is the segment. A `count > 1` group cannot be named by a link (the twin config refuses it,
  *  §5); it stays on its `net:` and still draws under the switch, which now carries its segment.
  *  The implied switch is gone: the real one carries the segment. One command, one undo step. */
-export function insertSwitch(doc: WorkingDoc, model: DocModel, segment: string): { files: Files; name: string; skipped: string[] } {
+export function insertSwitch(doc: WorkingDoc, model: DocModel, segment: string, base: string | null = null): { files: Files; name: string; skipped: string[] } {
   const te = model.te;
   if (!te.segments.some((s) => s.name === segment)) throw new Error(`no segment named '${segment}'`);
   const carrier = te.nodes.find((n) => n.kind === "switch" && carriedBy(te, n.name).includes(segment));
@@ -88,7 +88,8 @@ export function insertSwitch(doc: WorkingDoc, model: DocModel, segment: string):
   const singles = onIt.filter((n) => n.countValue === 1 && typeof n.count === "number");
   const skipped = onIt.filter((n) => !singles.includes(n)).map((n) => n.name);
   if (!router && singles.length === 0) throw new Error(`nothing to wire a switch on ${segment} to: no router has a leg on it and no single host is on it`);
-  const name = freeName(`sw-${segment}`, new Set(te.nodes.map((n) => n.name)));
+  // The name the drop's popover typed (round 6 item 3), else `sw-<segment>`; `-2`, `-3` when taken.
+  const name = freeName(base?.trim() || `sw-${segment}`, new Set(te.nodes.map((n) => n.name)));
   let cur: WorkingDoc = doc;
   const text = cur.files[cur.teFile];
   if (text === undefined) throw new Error(`the document has no '${cur.teFile}' to edit`);

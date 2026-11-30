@@ -270,7 +270,7 @@ describe("the design canvas (C2, read-only)", () => {
     expect(shell().dataset["detail"]).toBe("full");
     expect(screen.getAllByTestId("canvas-host").length).toBe(4);
     // The keyboard does the same.
-    fireEvent.keyDown(window, { key: "d" });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "d" });
     expect(shell().dataset["detailMode"]).toBe("full");
   });
 

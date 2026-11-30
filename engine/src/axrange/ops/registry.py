@@ -565,6 +565,10 @@ _OPS: list[OpDefinition] = [
             "mode": "str",
             "vlan_tag": "int",
             "link_down": "bool",
+            # OPTIONAL (D13, in-guest 802.1Q, 2026-11-30): a VLAN trunk to a VyOS
+            # router -- the tags the NIC carries and the legs riding them.
+            "trunk_tags": "list",
+            "trunk_nets": "list",
         },
         outputs={"nic_attached": "bool", "ovs_port": "ovs-port-name:str"},
         after=("configure-cloud-init[$host]",),  # + create-switch / link-switches: pass3

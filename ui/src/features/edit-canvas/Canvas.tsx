@@ -53,11 +53,12 @@ import { connectIntent, intentHint, type ConnectEnd, type ConnectIntent } from "
 import { LabOverlay, type LabSource } from "./canvas/LabOverlay";
 import { MEMBERS_ZOOM, invZoom, nextLevel, nextMode, zoomBucket, type DetailLevel, type DetailMode } from "./model/detail";
 import type { ConsoleGraph, GraphNode } from "./model/graph";
-import { resolveSearch } from "./model/search";
+import { findByName, resolveSearch, type NameCandidate } from "./model/search";
+import { TREE_ID } from "./canvas/tree";
 import { AddContext, PALETTE_MIME } from "./add/AddContext";
 import type { Selection } from "./SidePanel";
 import type { FindingPin } from "./edit/check";
-import { marqueeSubtree, subtreeCount, subtreeOrNull, subtreePrefixes, uplinksOf } from "./edit/subtree";
+import { carriedBy, marqueeSubtree, subtreeCount, subtreeOrNull, subtreePrefixes, uplinksOf } from "./edit/subtree";
 import { DEVICE_H, DEVICE_W } from "./layout/geometry";
 import { twoOctetPrefix } from "./model/keys";
 import { crossingText, DetailContext, edgeTypes, FindingsContext, FoldFindingsContext, GlowContext, LABELS_MODES, LabelsContext, legParts, NO_GLOW, nodeTypes, OverlayContext, ProvFilterContext, type Glow, type LabelsMode } from "./nodes";
@@ -336,6 +337,62 @@ export function selectionSavable(sel: Selection): boolean {
   return (sel.kind === "node" && sel.names.length > 0) || (sel.kind === "segment" && sel.names.length > 0) || sel.kind === "subtree";
 }
 
+/** Whether a key belongs to the canvas (round 6 item 10): its target is inside the canvas shell, not
+ *  in a panel (the rails, a popover, the Add panel, Find, the inspector are React Flow panels), a
+ *  dialog, a field or a button. Single-key shortcuts, Space-pan, Delete and Ctrl+A act only then:
+ *  typing with the focus elsewhere had toggled labels and tools, and Ctrl+A selected the page. */
+export function keyOnCanvas(target: EventTarget | null, shell: HTMLElement | null): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el || !shell || !shell.contains(el)) return false;
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(el.tagName) || (el as HTMLElement).isContentEditable) return false;
+  return !el.closest(".react-flow__panel, [role=dialog], [data-testid=drop-popover], [data-testid=context-menu]");
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/** Where a card clicked with nothing selected lands (round 6 item 4): the centre of a `w` x `h` box
+ *  at `at` when that box is clear of every box in `boxes` (with `gap` around it), else the nearest
+ *  clear spot on rings of grid steps around it. Never a hit-test: a click with no selection always
+ *  places on the pane. */
+export function freeSpotNear(boxes: readonly Box[], at: { x: number; y: number }, w: number, h: number, gap = 24): { x: number; y: number } {
+  const clear = (c: { x: number; y: number }) => boxes.every((b) => c.x + w / 2 + gap <= b.x || c.x - w / 2 - gap >= b.x + b.w || c.y + h / 2 + gap <= b.y || c.y - h / 2 - gap >= b.y + b.h);
+  if (clear(at)) return { x: Math.round(at.x), y: Math.round(at.y) };
+  const sx = w + gap;
+  const sy = h + gap;
+  for (let r = 1; r <= 40; r++) {
+    const ring: Array<{ x: number; y: number }> = [];
+    for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) if (Math.max(Math.abs(i), Math.abs(j)) === r) ring.push({ x: at.x + i * sx, y: at.y + j * sy });
+    ring.sort((a, b) => Math.hypot(a.x - at.x, a.y - at.y) - Math.hypot(b.x - at.x, b.y - at.y));
+    const hit = ring.find(clear);
+    if (hit) return { x: Math.round(hit.x), y: Math.round(hit.y) };
+  }
+  return { x: Math.round(at.x), y: Math.round(at.y) };
+}
+
+/** The boxes a free spot must clear: every leaf node on the canvas (a site fold that holds others is not one), in flow coordinates. */
+function leafBoxes(nodes: readonly CanvasNode[]): Box[] {
+  const parents = new Set(nodes.map((n) => n.parentId).filter(Boolean));
+  return nodes.flatMap((n) => {
+    if (parents.has(n.id) || n.hidden) return [];
+    const at = absolutePosition(nodes as CanvasNode[], n.id) ?? n.position;
+    const w = n.measured?.width ?? n.width ?? 0;
+    const h = n.measured?.height ?? n.height ?? 0;
+    return w && h ? [{ x: at.x, y: at.y, w, h }] : [];
+  });
+}
+
+/** How far (screen px) a router's drop line must be dragged before its release re-homes the leg. */
+export const REHOME_MIN_DRAG = 8;
+
+/** The segment a released leg drag re-homes to, or null (round 6 item 2): only a real drag -- the
+ *  pointer moved REHOME_MIN_DRAG or more since the press -- onto another segment. A click on a drop
+ *  line where it crosses another segment's box had re-homed the leg (live: n9k-tor's c3850-lan leg
+ *  moved onto a new switch's eng-lan, which a Remove segment then took with it). */
+export function rehomeOnRelease(d: { segment: string; down: { x: number; y: number } }, up: { x: number; y: number }, over: string | null): string | null {
+  if (!over || over === d.segment) return null;
+  return Math.hypot(up.x - d.down.x, up.y - d.down.y) >= REHOME_MIN_DRAG ? over : null;
+}
+
 export function segmentAt(nodes: ReadonlyArray<Pick<CanvasNode, "id" | "position" | "parentId" | "data" | "width" | "height" | "measured">>, at: { x: number; y: number }): string | null {
   for (const n of nodes) {
     if (n.data.kind !== "segment") continue;
@@ -439,7 +496,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable));
     };
     const down = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !isField(e.target) && !e.repeat) {
+      if (e.code === "Space" && !isField(e.target) && keyOnCanvas(e.target, shellRef.current) && !e.repeat) {
         e.preventDefault();
         setSpaceHeld(true);
       }
@@ -776,8 +833,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       // Delete removes the selection (nodes, segments, a leg, an annotation)
       // -- never from inside a field, never while the deploy locks the canvas.
       if (e.key === "Delete" || e.key === "Backspace") {
-        const t = e.target as HTMLElement | null;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+        if (!keyOnCanvas(e.target, shellRef.current)) return;
         const sel = edit.selection;
         if (sel.kind === "annotation") {
           e.preventDefault();
@@ -856,7 +912,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
   // pane's hit-test), follows the pointer with a rubber line, highlights the bus under
   // it, and on release asks the page to move the attachment. The press is kept from
   // React Flow (no marquee, no pan) by stopping the native mousedown in the capture phase.
-  const [legDrag, setLegDrag] = useState<{ node: string; segment: string; hue: string; from: { x: number; y: number }; to: { x: number; y: number }; over: string | null } | null>(null);
+  const [legDrag, setLegDrag] = useState<{ node: string; segment: string; hue: string; from: { x: number; y: number }; to: { x: number; y: number }; over: string | null; down: { x: number; y: number } } | null>(null);
   const legDragRef = useRef<typeof legDrag>(null);
   // ---- the connect drag (2026-11-20, round 2): a press on a device's connect zone -- a router's or
   // switch's ring, a host's dots -- or anywhere on a device while the Connect tool is on, draws a
@@ -931,6 +987,9 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
   legDragRef.current = legDrag;
   const onShellPointerDownCapture = useCallback(
     (e: React.PointerEvent) => {
+      // A press on the canvas gives it the keyboard (round 6 item 10); one in a panel or a field does not.
+      const shellEl = shellRef.current;
+      if (shellEl && e.target instanceof Element && keyOnCanvas(e.target, shellEl) && document.activeElement !== shellEl) shellEl.focus({ preventScroll: true });
       if (carryRef.current) {
         // The press drops (or, with any other button, cancels) the carried copy, and nothing under it reacts.
         e.stopPropagation();
@@ -969,7 +1028,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       const port = router ? rf.flowToScreenPosition({ x: router.position.x + (router.measured?.width ?? router.width ?? 0) / 2, y: router.position.y + (router.measured?.height ?? router.height ?? 0) }) : { x: e.clientX, y: e.clientY };
       const from = { x: port.x - (shell?.left ?? 0), y: port.y - (shell?.top ?? 0) };
       const to = { x: e.clientX - (shell?.left ?? 0), y: e.clientY - (shell?.top ?? 0) };
-      setLegDrag({ node: parts.node, segment: parts.segment, hue, from, to, over: null });
+      setLegDrag({ node: parts.node, segment: parts.segment, hue, from, to, over: null, down: { x: e.clientX, y: e.clientY } });
       e.preventDefault();
     },
     [editing, edit, legUnder, rf, dropCarry, tool, spaceHeld],
@@ -1048,8 +1107,8 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       setLegDrag(null);
       if (!d || !edit) return;
       const at = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }, { snapToGrid: false });
-      const over = segmentAt(rf.getNodes(), at);
-      if (over && over !== d.segment) edit.onRehome(d.node, d.segment, over);
+      const to = rehomeOnRelease(d, { x: e.clientX, y: e.clientY }, segmentAt(rf.getNodes(), at));
+      if (to) edit.onRehome(d.node, d.segment, to);
     };
     const cancel = (e: KeyboardEvent) => {
       if (e.key === "Escape") setLegDrag(null);
@@ -1245,7 +1304,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     },
     [edit, editing, rf],
   );
-  /** A card's click (§3): onto the selected segment, else at the centre of the view. */
+  /** A card's click (§3): onto the selected segment or device, else on the pane near the centre of the view (never a hit-test). */
   const addHere = useCallback(
     (item: PaletteItem) => {
       if (!edit || !editing) return;
@@ -1267,9 +1326,12 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
         else edit.onPlace(item, null, item.count ?? 1, centre, on, screen);
         return;
       }
-      dropItem(item, centre, screen);
+      // Nothing selected (round 6 item 4): never a hit-test of whatever is under the view's centre (a
+      // segment there had made it "Switch on c3850-lan", refused; a router, a leg under it). The pane,
+      // at a clear spot near the centre, so six clicks make six switches side by side.
+      edit.onPlace(item, null, item.count ?? 1, freeSpotNear(leafBoxes(rf.getNodes() as CanvasNode[]), centre, DEVICE_W, DEVICE_H), undefined, screen);
     },
-    [edit, editing, rf, dropItem],
+    [edit, editing, rf],
   );
   const addContext = useMemo(() => ({ addHere }), [addHere]);
   // The double-click quick-add (§3): the Add panel's search, at the pointer on the empty canvas.
@@ -1534,16 +1596,80 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusN]);
 
+  // Round 6 item 9: every node and segment Find (and the Hosts tab) can land on, by name -- the design's
+  // te when editing (switches included), else the drawn graph's routers, hosts, devices and segments.
+  const candidates = useMemo<NameCandidate[]>(() => {
+    if (edit) return [...edit.model.te.nodes.map((n): NameCandidate => ({ kind: n.kind === "router" ? "router" : n.kind === "switch" ? "switch" : "host", name: n.name })), ...edit.model.te.segments.map((s): NameCandidate => ({ kind: "segment", name: s.name }))];
+    const devices = placement.nodes.flatMap((n): NameCandidate[] => (n.data.kind === "device" && n.data.deviceKind === "switch" ? [{ kind: "switch", name: n.data.name }] : []));
+    return [...graph.routers.map((r): NameCandidate => ({ kind: "router", name: r.name })), ...devices, ...graph.nodes.map((n): NameCandidate => ({ kind: "host", name: n.id })), ...graph.segments.map((s): NameCandidate => ({ kind: "segment", name: s.name }))];
+  }, [edit, graph, placement.nodes]);
+  const switchRows = useMemo(() => (edit ? edit.model.te.nodes.filter((n) => n.kind === "switch").map((n) => ({ name: n.name, where: carriedBy(edit.model.te, n.name).join(", ") })) : candidates.filter((c) => c.kind === "switch").map((c) => ({ name: c.name, where: "" }))), [edit, candidates]);
+
+  /** Centre on a node or segment by name (round 6 item 9); one a closed fold holds is revealed first --
+   *  its segment's `+N more` / site fold, else its switch's host fold opens -- and centred once drawn. */
+  const pendingReveal = useRef<{ target: NameCandidate; tries: number } | null>(null);
+  const revealNode = useCallback(
+    (target: NameCandidate, tries = 0): void => {
+      const ids = new Map(placement.nodes.map((n) => [n.id, n]));
+      const anchorOf = (seg: string) => placement.anchorByName[seg] ?? null;
+      const segOf = (): string | null => {
+        if (target.kind === "segment") return target.name;
+        const te = edit?.model.te;
+        const own = te?.nodes.find((n) => n.name === target.name);
+        if (own) return own.nets[0]?.segment ?? (target.kind === "switch" ? (carriedBy(te!, target.name)[0] ?? null) : null);
+        const g = graph.nodes.find((n) => n.id === target.name);
+        return g?.segment ? (graph.segmentByCidr.get(g.segment)?.name ?? null) : null;
+      };
+      const seg = segOf();
+      const id = target.kind === "router" ? ID.router(target.name) : target.kind === "switch" ? TREE_ID.device(target.name) : target.kind === "host" ? ID.host(target.name) : seg ? (anchorOf(seg) === seg ? ID.segment(seg) : (anchorOf(seg) ?? ID.segment(seg))) : null;
+      const drawn = id ? ids.get(id) : undefined;
+      if (drawn && drawn.data.kind !== "overflow" && drawn.data.kind !== "hostfold") {
+        pendingReveal.current = null;
+        centreOn(drawn.id);
+        return;
+      }
+      // Hidden: open what holds it, then try again when the tree is laid out anew.
+      const anchor = seg ? anchorOf(seg) : null;
+      const fold = anchor ? ids.get(anchor) : undefined;
+      const swNode = seg ? (anchor === seg ? ID.segment(seg) : anchor) : null;
+      const hostFold = swNode ? ids.get(`hostfold:${swNode}`) : undefined;
+      if (tries < 4 && fold?.data.kind === "overflow") {
+        pendingReveal.current = { target, tries: tries + 1 };
+        onToggleSite(fold.data.siteKey);
+      } else if (tries < 4 && target.kind === "host" && hostFold?.data.kind === "hostfold" && !hostFold.data.open) {
+        pendingReveal.current = { target, tries: tries + 1 };
+        onToggleSite(hostFold.data.key);
+      } else {
+        pendingReveal.current = null;
+        if (drawn) centreOn(drawn.id);
+        else if (fold) centreOn(fold.id);
+      }
+    },
+    [placement, edit, graph, centreOn, onToggleSite],
+  );
+  useEffect(() => {
+    const p = pendingReveal.current;
+    if (p) revealNode(p.target, p.tries);
+  }, [placement, revealNode]);
+
   const find = useCallback(() => {
     const r = resolveSearch(graph, query);
-    setFindNote(r.note);
-    if (!r.zoom) return;
-    if (r.zoom.level === "host") centreOn(ID.host(r.zoom.key));
-    else if (r.zoom.level === "segment") {
-      const seg = graph.segmentByCidr.get(r.zoom.cidr);
-      if (seg) centreOn(placement.anchorByName[seg.name] === seg.name ? ID.segment(seg.name) : (placement.anchorByName[seg.name] ?? ID.segment(seg.name)));
+    if (r.zoom?.level === "host") {
+      setFindNote(r.note);
+      revealNode({ kind: "host", name: r.zoom.key });
+      return;
     }
-  }, [graph, query, centreOn, placement]);
+    if (r.zoom?.level === "segment") {
+      setFindNote(r.note);
+      const seg = graph.segmentByCidr.get(r.zoom.cidr);
+      if (seg) revealNode({ kind: "segment", name: seg.name });
+      return;
+    }
+    // A name, or a piece of one (a switch, a segment): round 6 item 9.
+    const byName = findByName(candidates, query);
+    setFindNote(byName.hit ? byName.note : r.note);
+    if (byName.hit) revealNode(byName.hit);
+  }, [graph, query, candidates, revealNode]);
 
   const applyOverlay = useCallback(() => {
     if (glowTimer.current) clearTimeout(glowTimer.current);
@@ -1593,11 +1719,19 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     [rf],
   );
 
-  // The rail's shortcuts: only when the keyboard is on the canvas, never in a field.
+  // The rail's shortcuts: only when the keyboard is on the canvas itself (round 6 item 10), never in a
+  // field, a popover, the Add panel, Find or the inspector.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (!keyOnCanvas(e.target, shellRef.current)) return;
+      // Ctrl+A on the canvas selects its devices and hosts, never the page's text.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const picked = rf.getNodes().filter((n) => n.data.kind === "router" || n.data.kind === "device" || n.data.kind === "host");
+        const names = [...new Set(picked.map((n) => (n.data.kind === "host" ? n.data.nodeId : (n.data as { name: string }).name)))];
+        if (edit && names.length) select({ kind: "node", names }, picked.map((n) => n.id));
+        return;
+      }
       // Ctrl+D duplicates the selected subtree (or the selected device's), parked (§6.2).
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && edit?.onDuplicateSubtree && !edit.locked) {
         const sel = selectionRef.current;
@@ -1628,9 +1762,9 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
     };
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
-  }, [rf, edit, locked, togglePopover, provenanceOverlay, startCarry, fitAll]);
+  }, [rf, edit, locked, togglePopover, provenanceOverlay, startCarry, fitAll, select]);
 
-  const centreOnListed = useCallback((id: string, kind: "host" | "router") => centreOn(kind === "router" ? ID.router(id) : ID.host(id)), [centreOn]);
+  const centreOnListed = useCallback((id: string, kind: "host" | "router" | "switch") => revealNode({ kind, name: id }), [revealNode]);
 
   const viewTools: RailButton[] = [
     { name: "Select", key: "V", icon: <Icon.select />, pressed: tool === "select", onClick: () => setTool("select") },
@@ -1758,6 +1892,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
       <ProvFilterContext.Provider value={provFilter}>
         <div
           ref={shellRef}
+          tabIndex={-1}
           onMouseMove={onShellMouseMove}
           onPointerDownCapture={onShellPointerDownCapture}
           onMouseDownCapture={onShellMouseDownCapture}
@@ -1924,6 +2059,7 @@ function CanvasInner({ graph, exportData, placement, onPin, onPinMany, onToggleS
                 selection={inspector ? inspector.selection : <ReadOnlySelection graph={graph} sel={roSel} placement={placement} />}
                 graph={graph}
                 onCentre={centreOnListed}
+                switches={switchRows}
                 notes={notes}
                 checks={inspector?.checks ?? null}
                 checksBadge={inspector?.checksBadge ?? null}

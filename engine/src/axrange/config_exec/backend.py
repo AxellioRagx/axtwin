@@ -975,10 +975,10 @@ class ConfigBackend:
         Sandcat/Caldera adversary agent) on one host. Mirrors
         `_install_defense_agent`'s structure with an `agent_kind` branch in
         place of the defense tool registry, so `install-defense-agent` stays
-        defense-only. `agent_kind=adversary` REQUIRES `server` (the Caldera
-        server this agent beacons to -- resolved by the planner from the
-        overlay entry's `server:` field at emit time; the O2 Caldera server
-        itself is Stage B, not yet stood up)."""
+        defense-only. `agent_kind=adversary` REQUIRES a Caldera server this
+        agent beacons to -- resolved from the overlay entry's `server:` (set
+        by the planner at emit time) OR, when empty, the adapter's caldera
+        endpoint (`config.resolve_o2_endpoints()["caldera"]`)."""
         vmid = int(inp["vmid"])
         agent_id = str(inp["agent_id"])
         kind = str(inp.get("agent_kind") or "")
@@ -993,6 +993,10 @@ class ConfigBackend:
             )
         elif kind == "adversary":
             server = str(inp.get("server") or "")
+            if not server:
+                server = str(self.config.resolve_o2_endpoints().get("caldera") or "")
+                if not server.startswith(("http://", "https://")):
+                    server = ""  # unresolved "(not configured ...)" sentinel
             if not server:
                 raise AdapterError(
                     f"install-agent[{agent_id}] (adversary): no Caldera server "

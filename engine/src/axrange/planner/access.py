@@ -152,6 +152,10 @@ def te_info_from_ops(ops: Any, *, scenario_id: str, plan_id: Optional[str]) -> T
                 ip = inputs.get("ip")
                 if net_id and ip:
                     hi.ips[str(net_id)] = str(ip)
+                # D13: a VLAN trunk's one attach op carries every leg riding it.
+                for t in inputs.get("trunk_nets") or []:
+                    if isinstance(t, dict) and t.get("net_id") and t.get("ip"):
+                        hi.ips[str(t["net_id"])] = str(t["ip"])
         elif name == "configure-router":
             h = scope.get("host")
             if h:

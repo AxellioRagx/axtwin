@@ -479,16 +479,28 @@ function readDocTe(text: string, doc: WorkingDoc): TeModel {
 
 /** What wiring router `router` to switch `sw` does (A5, 2026-11-21): the segments the switch carries,
  *  those the router still needs a leg on, and the links between the two already there. */
-export function gatewayPlan(te: TeModel, router: string, sw: string): { carried: string[]; legs: string[]; links: TeLink[] } {
+export function gatewayPlan(te: TeModel, router: string, sw: string): { carried: string[]; legs: string[]; links: TeLink[]; trunk: boolean } {
   const r = te.nodes.find((n) => n.name === router);
+  const pairLink = (l: TeLink) => (l.a.device === router && l.b.device === sw) || (l.b.device === router && l.a.device === sw);
   const carried = carriedBy(te, sw).filter((s) => te.segments.some((x) => x.name === s));
   const legs = carried.filter((s) => !r?.nets.some((l) => l.segment === s));
-  const links = te.links.filter((l) => (l.a.device === router && l.b.device === sw) || (l.b.device === router && l.a.device === sw));
-  return { carried, legs, links };
+  const links = te.links.filter(pairLink);
+  return { carried, legs, links, trunk: vlanTrunkRouter(r) };
 }
 
-/** Whether the pair's links are already the gateway's wiring: one single-segment link per carried segment. */
+/** A router that takes several VLANs on one trunk (D13, in-guest 802.1Q): a VyOS router. A Debian
+ *  router keeps one single-segment link per segment (the engine's NSW-060). */
+export function vlanTrunkRouter(r: Pick<TeNode, "image" | "kind"> | undefined): boolean {
+  return Boolean(r && r.kind === "router" && r.image.toLowerCase().startsWith("vyos"));
+}
+
+/** Whether the pair's links are already the gateway's wiring: one trunk carrying every carried segment
+ *  (a VyOS router, D13), else one single-segment link per carried segment. */
 export function wiredAsGateway(plan: ReturnType<typeof gatewayPlan>): boolean {
+  if (plan.trunk) {
+    const l = plan.links[0];
+    return plan.links.length === 1 && !!l && l.mode === "trunk" && plan.carried.length === new Set([...(l.native ? [l.native] : []), ...l.vlans]).size && plan.carried.every((s) => l.vlans.includes(s) || l.native === s);
+  }
   const single = (l: TeLink) => (l.mode === "access" ? l.vlans : l.native && l.vlans.every((v) => v === l.native) ? [l.native] : []);
   const got = plan.links.flatMap(single);
   return plan.links.length === plan.carried.length && plan.carried.every((s) => got.includes(s));
@@ -527,6 +539,12 @@ export function gatewayOnSwitch(doc: WorkingDoc, model: DocModel, router: string
   // `gateway:` none) or, with a VRRP group, takes the router in (D5).
   for (const seg of plan.legs) text = joinGateway(text, router, seg);
   cur = readDocTe(text, doc);
+  if (plan.trunk) {
+    // D13 (round 6 item 6): a VyOS router takes ONE trunk carrying every segment, `native` empty
+    // (set it in the Link panel); the engine gives it one NIC whose legs are VLAN subinterfaces.
+    text = addLink(text, { a: { device: router, port: freePort(cur, router) }, b: { device: sw, port: freePort(cur, sw) }, mode: "trunk", native: null, vlans: plan.carried });
+    return { ...doc.files, [doc.teFile]: text };
+  }
   for (const seg of plan.carried) {
     text = addLink(text, { a: { device: router, port: freePort(cur, router) }, b: { device: sw, port: freePort(cur, sw) }, mode: "trunk", native: seg, vlans: [seg] });
     cur = readDocTe(text, doc);
@@ -576,13 +594,33 @@ export function attachDevices(doc: WorkingDoc, model: DocModel, from: string, to
  * no working-copy sync, every exit blocked with the reason.
  */
 export function parkedDevices(te: TeModel): string[] {
+  const reached = reachedNodes(te, false);
+  if (!reached) return [];
+  // A switch reached only through a down or blocked link is standby, not parked (round 6 item 5).
+  const standby = reachedNodes(te, true)!;
+  return te.nodes.filter((n) => n.kind === "switch" && !reached.has(n.name) && !standby.has(n.name)).map((n) => n.name);
+}
+
+/** The switches reached only through a `down` or `blocked` link (round 6 item 5): IT's access switch
+ *  that is down, a second uplink STP-blocked. Not parked -- no CV-PARK, no hold on the page -- but
+ *  drawn dashed, and nothing deploys for them (a down or blocked link deploys nothing, §2.5); the
+ *  design-health line names them. */
+export function standbyDevices(te: TeModel): string[] {
+  const reached = reachedNodes(te, false);
+  if (!reached) return [];
+  const all = reachedNodes(te, true)!;
+  return te.nodes.filter((n) => n.kind === "switch" && !reached.has(n.name) && all.has(n.name)).map((n) => n.name);
+}
+
+/** The node names a router reaches (`parkedDevices`' walk); `anyState` lets down and blocked links
+ *  join too. Null for a twin with no router (nothing to reach from). */
+function reachedNodes(te: TeModel, anyState: boolean): Set<string> | null {
   const routers = te.nodes.filter((n) => n.kind === "router");
-  if (!routers.length) return [];
-  const switches = te.nodes.filter((n) => n.kind === "switch");
+  if (!routers.length) return null;
   const reached = new Set(routers.map((r) => r.name));
   const routed = new Set(routers.flatMap((r) => r.nets.map((l) => l.segment)));
   // A down or blocked link deploys nothing (topology-layers §2.5): it carries no segment and joins nothing here either.
-  const up = te.links.filter((l) => l.state === "up").map((l) => ({ a: nodeOfEnd(te, l.a.device)?.node.name ?? l.a.device, b: nodeOfEnd(te, l.b.device)?.node.name ?? l.b.device, segs: [...(l.native ? [l.native] : []), ...l.vlans] }));
+  const up = te.links.filter((l) => anyState || l.state === "up").map((l) => ({ a: nodeOfEnd(te, l.a.device)?.node.name ?? l.a.device, b: nodeOfEnd(te, l.b.device)?.node.name ?? l.b.device, segs: [...(l.native ? [l.native] : []), ...l.vlans] }));
   const segsOf = (n: TeNode): string[] => [...n.nets.map((l) => l.segment), ...(n.kind === "switch" ? up.filter((l) => l.a === n.name || l.b === n.name).flatMap((l) => l.segs) : [])];
   const candidates = te.nodes.filter((n) => n.kind !== "router");
   for (let changed = true; changed; ) {
@@ -596,5 +634,5 @@ export function parkedDevices(te: TeModel): string[] {
       changed = true;
     }
   }
-  return switches.filter((s) => !reached.has(s.name)).map((s) => s.name);
+  return reached;
 }

@@ -87,6 +87,8 @@ export interface TreeOptions {
    *  the "not attached" badge, so the badge and the page's parked hold never disagree; absent (a
    *  read-only cast view) the tree falls back to its own router-reach test. */
   parked?: readonly string[];
+  /** The switches reached only through a down or blocked link (`edit/subtree.ts` `standbyDevices`): drawn dashed. */
+  standby?: readonly string[];
 }
 
 export interface TreeTap {
@@ -747,6 +749,7 @@ export function placeTree(graph: ConsoleGraph, pins: Pins = NO_PINS, options: Tr
       confidence: confidence(d.name),
       // No router reaches it -- by links, or by a segment it shares with a router's legs (`edit/subtree.ts` `parkedDevices`).
       parked: options.parked ? d.kind === "switch" && options.parked.includes(d.name) : d.kind === "switch" && graph.routers.length > 0 && depths.get(d.name)?.root == null && ![...d.legs, ...carriedBy(d.name)].some((seg) => graph.routers.some((r) => r.segments.includes(seg))),
+      standby: Boolean(options.standby?.includes(d.name)),
     };
     // R3-7: a switch is its own node type, so the DOM (and a test) can tell it from any other device.
     nodes.push({ id, type: d.kind === "switch" ? "switch" : "device", position: abs, width: DEVICE_W, height: DEVICE_H, zIndex: 2, ...common, data });

@@ -154,7 +154,7 @@ describe("the inspector's offer", () => {
     expect(te.nodes.find((n) => n.name === "ws")!.nets).toEqual([{ segment: "lan", ip: null }]);
     expect(te.links).toHaveLength(1);
     expect((await screen.findByTestId("convert-fabric-notes")).textContent).toContain("a note from the engine");
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("canvas"), { key: "z", ctrlKey: true });
     await settle();
     await waitFor(async () => expect((await lastTe(state)).nodes.find((n) => n.name === "sw1")?.kind).toBe("host"));
     expect((await lastTe(state)).segments.map((s) => s.name)).toEqual(["lan", "lan-access"]);

@@ -208,6 +208,11 @@ class Node(IRBase):
                                  # opted IN per node via overlays.adversary[].targets:),
                                  # so listing "adversary" here simply drops the node from
                                  # target processing if it's also listed there.
+    default_agents_on: Optional[list[str]] = None  # per-node OPT-IN (symmetric to
+                                 # default_agents_off): allowed value "adversary" -- install
+                                 # the Sandcat agent on THIS node at twin-deploy time. The
+                                 # Caldera server is resolved at exec from the adapter's
+                                 # o2_endpoints["caldera"]. Never a blanket default.
     role: Optional[str] = None  # NEW (docs/WORK_ORDER_traffic_tier.md,
                                  # docs/design/02-twin-model.md; Authority: user,
                                  # 2026-07-24; scenario_schema_version 1->2): a

@@ -14,7 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { PendingChange, Persona, ValidationFinding } from "../../api/types";
 import { errorText } from "../../areas/shell/parts";
 import type { Annotation } from "./edit/annotations";
-import { checkBadge, checkStatus, findingTarget, targetKey, type CheckRecord } from "./edit/check";
+import { checkBadge, checkStatus, resolveFinding, targetKey, type CheckRecord } from "./edit/check";
 import {
   conduitImplemented,
   removeConduit,
@@ -39,6 +39,7 @@ import {
   setLinkField,
   setMemberRole,
   setNodeField,
+  setNodeAgent,
   setPersona,
   setSegmentField,
   setSensorsOnTaps,
@@ -264,10 +265,10 @@ function UncarriedNote(p: { names: string[]; onSelect?: SidePanelProps["onSelect
  *  on a deployed twin the pending changes. `onDiscard(path)` puts one file back to the
  *  baseline's text (a pending change is one file's delta), when the page has the baseline and
  *  the canvas is not locked. */
-export function Checks(p: Pick<SidePanelProps, "model" | "changes"> & { check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined; onDiscard?: ((path: string) => void) | undefined; provenance?: { filter: string | null; onFilter(source: string | null): void; fallback?: "discovered" | "authored" } | undefined; taps?: TapSensorProps | undefined }) {
+export function Checks(p: Pick<SidePanelProps, "model" | "changes"> & { judged?: DocModel | null | undefined; check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined; onDiscard?: ((path: string) => void) | undefined; provenance?: { filter: string | null; onFilter(source: string | null): void; fallback?: "discovered" | "authored" } | undefined; taps?: TapSensorProps | undefined }) {
   return (
     <div className="cv-side cv-checks" data-testid="checks">
-      <Validation model={p.model} check={p.check} files={p.files} checking={p.checking} onCheck={p.onCheck} onFinding={p.onFinding} />
+      <Validation model={p.model} judged={p.judged ?? null} check={p.check} files={p.files} checking={p.checking} onCheck={p.onCheck} onFinding={p.onFinding} />
       {p.taps ? <TapsNeedSensor model={p.model} {...p.taps} /> : null}
       {p.changes ? <Changes changes={p.changes} onDiscard={p.onDiscard} /> : null}
       {p.provenance ? <ProvenanceSummary model={p.model} filter={p.provenance.filter} onFilter={p.provenance.onFilter} fallback={p.provenance.fallback ?? "authored"} /> : null}
@@ -401,7 +402,7 @@ function Text({ value, onCommit, disabled, ariaLabel, placeholder, mono, list }:
 
 /** The last Check: its state word, the Check button (Ctrl+Enter), and every finding with its rule
  *  and place; a finding that names an element is a button that selects and zooms to it. */
-function Validation({ model, check, files, checking, onCheck, onFinding }: { model: DocModel; check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined }) {
+function Validation({ model, judged, check, files, checking, onCheck, onFinding }: { model: DocModel; judged: DocModel | null; check: CheckRecord | null; files: Files | null; checking: boolean; onCheck(): void; onFinding?: ((f: ValidationFinding) => void) | undefined }) {
   const status = checkStatus(check, files);
   const word = checking ? "checking…" : checkBadge(check, files);
   const findings = check?.result?.findings ?? [];
@@ -426,7 +427,7 @@ function Validation({ model, check, files, checking, onCheck, onFinding }: { mod
       ) : null}
       <ul className="cv-findings" data-testid="findings">
         {findings.map((f, i) => {
-          const target = findingTarget(f, model);
+          const { target, gone } = resolveFinding(f, model, judged);
           const body = (
             <>
               <span className="mono">{f.rule_id}</span> <span className={`badge${f.severity === "error" ? " bad" : ""}`}>{f.severity}</span> {f.message}
@@ -434,7 +435,7 @@ function Validation({ model, check, files, checking, onCheck, onFinding }: { mod
             </>
           );
           return (
-            <li key={i} data-testid="finding" data-rule={f.rule_id} data-severity={f.severity} data-target={target ? targetKey(target) : undefined}>
+            <li key={i} data-testid="finding" data-rule={f.rule_id} data-severity={f.severity} data-target={target ? targetKey(target) : undefined} data-gone={gone ? "true" : undefined} className={gone ? "cv-finding-gone" : undefined} title={gone ? "what this finding named is gone from the files on screen" : undefined}>
               {target && onFinding ? (
                 <button type="button" className="cv-link-row cv-finding-row" onClick={() => onFinding(f)} title="select it on the canvas and zoom to it">
                   {body}
@@ -906,7 +907,7 @@ function TeNodePanel(p: SidePanelProps & { name: string }) {
       </h3>
       <h4>Identity &amp; placement <span className="muted">· topology</span></h4>
       <Field label="Name">
-        <Text ariaLabel="Node name" value={n.name} disabled={ro} mono onCommit={(v) => { if (p.apply(`rename ${n.name} → ${v}`, (d, m) => renameNode(d, m, n.name, v)) === null) p.onRenamed?.("node", n.name, v); }} />
+        <Text ariaLabel="Node name" value={n.name} disabled={ro} mono onCommit={(v) => { const to = v.trim(); if (to === n.name) return; if (p.apply(`rename ${n.name} → ${to}`, (d, m) => renameNode(d, m, n.name, to)) === null) p.onRenamed?.("node", n.name, to); }} />
       </Field>
       <Field label="Kind" hint={kindHint}>
         <select aria-label="Kind" value={n.kind} disabled={ro} onChange={(e) => p.apply(`kind of ${n.name}`, (d) => setNodeField(d, n.name, "kind", e.target.value === "host" ? null : e.target.value))}>
@@ -951,7 +952,7 @@ function TeNodePanel(p: SidePanelProps & { name: string }) {
         {n.nets.map((l) => (
           <li key={l.segment} data-testid="attachment" data-segment={l.segment}>
             <span className="mono">{l.segment}</span>{" "}
-            <Text ariaLabel={`Address on ${l.segment}`} value={l.ip ?? ""} placeholder="allocated at deploy" disabled={ro} mono onCommit={(v) => p.apply(`address of ${n.name} on ${l.segment}`, (d, m) => setAttachmentAddress(d, m, n.name, l.segment, v.trim() || null))} />
+            <Text ariaLabel={`Address on ${l.segment}`} value={l.ip ?? ""} placeholder={isSwitch ? "none (optional management address)" : "allocated at deploy"} disabled={ro} mono onCommit={(v) => p.apply(`address of ${n.name} on ${l.segment}`, (d, m) => setAttachmentAddress(d, m, n.name, l.segment, v.trim() || null))} />
             <button type="button" disabled={ro} onClick={() => p.apply(`detach ${n.name} from ${l.segment}`, (d, m) => detach(d, m, n.name, l.segment))}>
               Detach
             </button>
@@ -1073,6 +1074,20 @@ function TeNodePanel(p: SidePanelProps & { name: string }) {
           </Field>
         );
       })()}
+      {n.kind === "host" ? (
+        <>
+          <h5>Agents</h5>
+          {([
+            { id: "exporter", label: "Prometheus exporter", key: "default_agents_off" as const, value: "exporter", on: !n.defaultAgentsOff.includes("exporter"), invert: true, hint: undefined },
+            { id: "defense", label: "Wazuh (defense)", key: "default_agents_off" as const, value: "defense", on: !n.defaultAgentsOff.includes("defense"), invert: true, hint: undefined },
+            { id: "sandcat", label: "Sandcat (Caldera attack agent)", key: "default_agents_on" as const, value: "adversary", on: n.defaultAgentsOn.includes("adversary"), invert: false, hint: "installs at deploy, beacons to the O2 Caldera server" },
+          ]).map((a) => (
+            <Field key={a.id} label={a.label} hint={a.hint}>
+              <input type="checkbox" aria-label={a.label} data-testid={`agent-${a.id}`} checked={a.on} disabled={ro} onChange={() => p.apply(`agents of ${n.name}`, (d) => setNodeAgent(d, n.name, a.key, a.value, a.invert ? a.on : !a.on))} />
+            </Field>
+          ))}
+        </>
+      ) : null}
       {n.kind === "host" ? <TrafficLines {...p} group={n.name} /> : null}
       {bound ? (
         <>
@@ -1296,7 +1311,7 @@ function SegmentPanel(p: SidePanelProps & { name: string }) {
         </div>
       )}
       <Field label="Name">
-        <Text ariaLabel="Segment name" value={s.name} disabled={ro} mono onCommit={(v) => { if (p.apply(`rename segment ${s.name} → ${v}`, (d) => renameSegment(d, s.name, v)) === null) p.onRenamed?.("segment", s.name, v); }} />
+        <Text ariaLabel="Segment name" value={s.name} disabled={ro} mono onCommit={(v) => { const to = v.trim(); if (to === s.name) return; if (p.apply(`rename segment ${s.name} → ${to}`, (d, m) => renameSegment(d, m, s.name, to)) === null) p.onRenamed?.("segment", s.name, to); }} />
       </Field>
       <Field label="CIDR" hint="the deployed network, as its network address">
         <Text ariaLabel="CIDR" value={s.cidr} disabled={ro} mono onCommit={(v) => p.apply(`cidr of ${s.name}`, (d) => setSegmentField(d, s.name, "cidr", v.trim()))} />

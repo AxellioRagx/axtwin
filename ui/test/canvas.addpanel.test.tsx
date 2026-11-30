@@ -200,6 +200,69 @@ describe("the Add panel (phase 1, §10)", () => {
     expect(screen.queryByTestId("drop-popover")).toBeNull();
   });
 
+  it("round 6 item 4: six Switch clicks with nothing selected make six switches, each on a new segment, none on an existing one", async () => {
+    const { api, state } = bare();
+    renderAt(api, "/twins/bare/canvas");
+    await screen.findAllByTestId("canvas-router");
+    for (let i = 0; i < 6; i++) {
+      fireEvent.keyDown(window.document, { key: "Escape" });
+      fireEvent.click(card("switch"));
+      expect(screen.getByTestId("drop-popover").textContent).toContain("on a new segment");
+      chooseAndAdd();
+    }
+    const te = readTe((await files(state)())["te.yaml"]!);
+    const sws = te.nodes.filter((n) => n.kind === "switch");
+    expect(sws).toHaveLength(6);
+    expect(sws.every((n) => n.nets.length === 1 && n.nets[0]!.segment !== "lan")).toBe(true);
+    expect(new Set(sws.map((n) => n.nets[0]!.segment)).size).toBe(6);
+    expect(te.links).toEqual([]);
+  });
+
+  it("round 6 item 9: the Hosts tab lists a switch with its kind and centres on it; Find matches a piece of its name", async () => {
+    const { api } = bare();
+    renderAt(api, "/twins/bare/canvas");
+    await screen.findAllByTestId("canvas-router");
+    fireEvent.click(card("switch"));
+    chooseAndAdd({ prefix: "telstar-switch" });
+    await waitFor(() => expect(screen.getAllByTestId("canvas-device").some((d) => d.dataset["nodeId"] === "telstar-switch")).toBe(true));
+    fireEvent.keyDown(window.document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("tab", { name: /^Hosts/ }));
+    const row = screen.getAllByTestId("hosts-row").find((r) => r.dataset["id"] === "telstar-switch")!;
+    expect(row.dataset["kind"]).toBe("switch");
+    fireEvent.click(row);
+    await waitFor(() => expect(screen.getAllByTestId("canvas-device").find((d) => d.dataset["nodeId"] === "telstar-switch")!.className).toContain("selected"));
+    fireEvent.keyDown(window.document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Find a node" }));
+    fireEvent.change(screen.getByLabelText("Find node"), { target: { value: "telstar" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(screen.getByText("switch telstar-switch (1 of 2 matches: telstar-switch, telstar-lan)")).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByTestId("canvas-device").find((d) => d.dataset["nodeId"] === "telstar-switch")!.className).toContain("selected"));
+  });
+
+  it("round 6 item 10: single keys act on the canvas only; Ctrl+A on the canvas selects its nodes, never the page", async () => {
+    const { api } = bare();
+    renderAt(api, "/twins/bare/canvas");
+    await screen.findAllByTestId("canvas-router");
+    const labels = () => screen.getByTestId("rail-labels").getAttribute("aria-label");
+    const start = labels();
+    // Typed with the focus outside the canvas: the inspector's tab strip, the open Add panel, the page.
+    fireEvent.keyDown(screen.getByRole("tab", { name: /^Hosts/ }), { key: "n" });
+    openPalette();
+    fireEvent.keyDown(screen.getByTestId("popover-palette"), { key: "n" });
+    fireEvent.keyDown(window.document.body, { key: "n" });
+    fireEvent.keyDown(window.document.body, { key: "a", ctrlKey: true });
+    expect(labels()).toBe(start);
+    expect(screen.getByTestId("popover-palette")).toBeTruthy();
+    // On the canvas it acts.
+    const canvas = screen.getByTestId("canvas");
+    fireEvent.keyDown(canvas, { key: "n" });
+    expect(labels()).not.toBe(start);
+    const ev = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true });
+    canvas.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    await waitFor(() => expect(screen.getAllByTestId("canvas-router").every((r) => r.className.includes("selected"))).toBe(true));
+  });
+
   it("a card dragged onto the empty pane opens the popover there; a host gets a segment of its own", async () => {
     const { api } = bare();
     renderAt(api, "/twins/bare/canvas");
@@ -321,8 +384,8 @@ describe("the Add panel's pure pieces", () => {
     expect(sw.segments.map((s) => `${s.name}:${s.cidr}`)).toEqual(["lan:10.9.0.0/24", "sw-lan:10.9.1.0/24"]);
     expect(sw.nodes.find((n) => n.name === "sw")).toMatchObject({ kind: "switch", image: "", nets: [{ segment: "sw-lan", ip: null }] });
     expect(applyDeviceDrop(doc, m, { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "sw", target: { pane: true }, image: null, switchType: "managed" }).files["te.yaml"]).toContain("stp: rstp");
-    // A plain switch on a segment: the segment's implied switch made real.
-    const ins = readTe(applyDeviceDrop(doc, m, { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "sw", target: { segment: "lan" }, image: null, switchType: "plain" }).files["te.yaml"]!);
+    // A plain switch on a segment: the segment's implied switch made real, under the popover's default name (round 6 item 3).
+    const ins = readTe(applyDeviceDrop(doc, m, { card: "switch", os: null, role: null, persona: null, count: 1, prefix: "sw-lan", target: { segment: "lan" }, image: null, switchType: "plain" }).files["te.yaml"]!);
     expect(ins.links.map((l) => `${l.a.device}>${l.b.device}:${l.mode}`)).toEqual(["gw>sw-lan:trunk"]);
     // An edge firewall: the internet segment and its sink made, the firewall uplinked to it.
     const fw = readTe(applyDeviceDrop(doc, m, { card: "router", os: null, role: null, persona: null, count: 1, prefix: "edge", target: { pane: true }, image: "debian-12-cloud@v1", routerType: "firewall", placement: "edge" }).files["te.yaml"]!);

@@ -50,7 +50,7 @@ import type { CastRoster, DeployConfig, DeploySummary, DraftCheck, DraftDetail, 
 import { DestroyDialog, destroyWord, standingTiers, useDestroy } from "../../areas/shell/destroy";
 import { DeployFlow } from "../../areas/shell/DeployFlow";
 import { NO_SEGMENT_REASON, UNTITLED_ID, blankDesignFiles } from "../../areas/canvas/newDesign";
-import { conduitOf, checkBadge, checkPasses, checkStatus, findingPins, findingTarget, localFindings, mergeFindings, refusalAsCheck, targetKey, type CheckRecord } from "./edit/check";
+import { conduitOf, checkBadge, checkedModel, checkPasses, checkStatus, findingPins, resolveFinding, localFindings, mergeFindings, refusalAsCheck, targetKey, type CheckRecord } from "./edit/check";
 import { OpenDesignDialog } from "../../areas/canvas/OpenDesignDialog";
 import { useLeaveGuard, type LeaveVia } from "../../areas/shell/leaveGuard";
 import { remapFiles } from "../../model/preflight";
@@ -74,7 +74,8 @@ import { insertSwitch } from "./edit/switches";
 import type { PlaceChoices, PlaceVia } from "./Canvas";
 import { type EnableOspfResult } from "./edit/ospf";
 import { applyIntent, ospfImageGaps, OSPF_PROFILE, wirePlan, wirePlanText, wireRouters, type WireShape } from "./edit/connect";
-import { addConduit, addSegment, danglingLinks, removeDanglingLinks, attach, detach, documentGraph, legacyLayout, moveTo, readDoc, rehome, removeNode, removeSegment, renamedFiles, retargetTap, saveAsFiles, setTwinCluster, type DocModel, type WorkingDoc, moveTap } from "./edit/document";
+import { addConduit, addMissingLegs, addSegment, danglingLinks, removeDanglingLinks, attach, detach, documentGraph, legacyLayout, moveTo, readDoc, rehome, removeNode, routerLegsAdded, removeSegment, renamedFiles, retargetTap, saveAsFiles, setTwinCluster, type DocModel, type WorkingDoc, moveTap } from "./edit/document";
+import { legGaps } from "./edit/te";
 import { applyFabricPlan } from "./edit/fabric";
 import { observedSegments } from "./canvas/evidence";
 import type { PaletteItem } from "./edit/EditContext";
@@ -101,7 +102,7 @@ import { SaveTemplateDialog } from "./add/SaveTemplateDialog";
 import { refOfItem } from "./add/AddPanel";
 import { SaveAsDialog } from "./SaveAsDialog";
 import { moveMember } from "./edit/members";
-import { attachDevices, copyPositions, duplicateSubtree, parkedDevices, type DuplicateResult } from "./edit/subtree";
+import { attachDevices, copyPositions, duplicateSubtree, parkedDevices, standbyDevices, vlanTrunkRouter, type DuplicateResult } from "./edit/subtree";
 import { Checks, SidePanel, checksBadge, knownSensors, pruneSelection, type FabricResult, type ProvenanceAction, type ProvenanceSubject, type Selection } from "./SidePanel";
 
 interface Loaded {
@@ -602,6 +603,9 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
   // "not attached" badge and reported by Check (`edit/check.ts`); it no longer holds any edit.
   const parked = useMemo(() => (editor.model ? parkedDevices(editor.model.te) : []), [editor.model]);
   const parkedKey = parked.join(",");
+  // Round 6 item 5: switches reached only through a down or blocked link, drawn dashed (not parked).
+  const standby = useMemo(() => (editor.model ? standbyDevices(editor.model.te) : []), [editor.model]);
+  const standbyKey = standby.join(",");
   // An untitled design with no segment is not yet a document the engine accepts: a Check finding.
   const emptyReason = untitled && editor.model && editor.model.te.segments.length === 0 ? NO_SEGMENT_REASON : null;
 
@@ -835,7 +839,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
     const taps = design && model?.tap ? model.tap.bindings.map((b) => ({ index: b.index, scope: b.scope, targets: b.targets, segment: b.segment, sensors: b.sensors, source: b.source })) : [];
     const free = design && layoutMode === "free";
     const known = design ? { ...settled.current, ...pins } : pins;
-    const placed = placeTree(built.graph, known, { expanded, extraLegs: built.extraLegs, uplinks: built.uplinks, tree: built.tree, fan: free ? FREE_FAN : fan, taps, defaultSource, parked: design ? parked : undefined });
+    const placed = placeTree(built.graph, known, { expanded, extraLegs: built.extraLegs, uplinks: built.uplinks, tree: built.tree, fan: free ? FREE_FAN : fan, taps, defaultSource, parked: design ? parked : undefined, standby: design ? standby : undefined });
     // Linked routers with no position yet are spread (a zig-zag row), not left in dagre's column.
     const p = free ? freeLayout(placed, new Set(Object.keys(known))) : placed;
     if (design && !p.overBudget) {
@@ -856,7 +860,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
       }
     }
     return p;
-  }, [built, pins, expanded, fan, model?.tap, defaultSource, parkedKey, layoutMode]);
+  }, [built, pins, expanded, fan, model?.tap, defaultSource, parkedKey, standbyKey, layoutMode]);
 
   const onToggleSite = useCallback((siteKey: string) => setExpanded((xs) => (xs.includes(siteKey) ? withoutFold(xs, siteKey) : [...xs, siteKey])), []);
   const onViewport = useCallback(
@@ -999,7 +1003,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
       const s = c.spec;
       let placed: string[] = [];
       let span: { before: DocModel["te"]; after: DocModel["te"] } | null = null;
-      const where = "segment" in s.target ? ` on ${s.target.segment}` : "router" in s.target ? ` under ${s.target.router}` : "";
+      const where = "segment" in s.target ? ` on ${s.target.segment}` : "router" in s.target ? ` under ${s.target.router} (a new segment with ${s.target.router}'s leg on it)` : "";
       const label = `add ${p.item.label}${s.role ? ` (${s.role})` : ""}${s.count > 1 ? ` ×${s.count}` : ""}${where}`;
       const reason = edit(label, (d, m) => {
         const r = applyDeviceDrop(d, m, s);
@@ -1008,6 +1012,10 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
         return r.files;
       });
       if (reason) return;
+      // A drop under a router gives that router a leg on the new segment (§7.1): said where it happened
+      // (round 6 item 2), as the undo label says it.
+      const legs = span ? routerLegsAdded((span as { before: DocModel["te"] }).before, (span as { after: DocModel["te"] }).after) : [];
+      if (legs.length) setExitNote(legs.map((x) => `${x.router} took a leg on ${x.segment} (the new segment it was dropped under)`).join("; "));
       // B6 (2026-11-21): N routers / L3 switches dropped stand selected (right-click -> Wire…); with
       // routers already selected, the wiring dialog opens to wire the new set to that one.
       if ((s.card === "router" || s.card === "l3switch") && placed.length) {
@@ -1530,12 +1538,14 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
 
   // The last Check's findings pinned on the elements they name, while they describe the model on
   // screen (a check of other files still pins: the badge says "changed since check").
-  const pins_ = useMemo(() => (model && check?.result ? findingPins(check.result.findings, model) : new Map()), [model, check]);
+  // Round 6 item 8: a Check of other files resolves its rows on the model it judged, then by identity.
+  const judged = useMemo(() => (check && editor.doc && editor.files && !sameFiles(check.files, editor.files) ? checkedModel(check, editor.doc.teFile) : null), [check, editor.doc, editor.files]);
+  const pins_ = useMemo(() => (model && check?.result ? findingPins(check.result.findings, model, judged) : new Map()), [model, check, judged]);
   // A finding clicked in the Checks tab: select the element it names and zoom to it.
   const onFinding = useCallback(
     (f: ValidationFinding) => {
       if (!model) return;
-      const t = findingTarget(f, model);
+      const t = resolveFinding(f, model, judged).target;
       if (!t) return;
       if (t.kind === "conduit") {
         const c = conduitOf(model, t);
@@ -1543,7 +1553,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
       } else setSelection(t.kind === "node" ? { kind: "node", names: [t.name] } : t.kind === "segment" ? { kind: "segment", names: [t.name] } : t.kind === "link" ? { kind: "link", index: t.index } : { kind: "tap", index: t.index });
       setFocus((cur) => ({ key: targetKey(t), n: (cur?.n ?? 0) + 1 }));
     },
-    [model],
+    [model, judged],
   );
 
   const editProps = useMemo<CanvasEditProps | undefined>(() => {
@@ -1579,7 +1589,11 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
         // A6: the second gateway on a LAN says so at once (the hint stays on the health line and the segment).
         if (intent.kind === "gateway" && after) {
           const two = twoGatewayLans(after).filter((g) => intent.segments.includes(g.segment) && g.routers.includes(intent.router));
-          if (two.length) setExitNote(two.map(twoGatewayText).join("; "));
+          // D13: only a VyOS router takes several VLANs on one trunk; another keeps a link per segment, and says so.
+          const r = (after as DocModel["te"]).nodes.find((n) => n.name === intent.router);
+          const perSegment = intent.segments.length > 1 && !vlanTrunkRouter(r) ? [`${intent.router} is not a VyOS router: one link per segment (${intent.segments.length}); on VyOS they are one trunk`] : [];
+          const notes = [...two.map(twoGatewayText), ...perSegment];
+          if (notes.length) setExitNote(notes.join("; "));
         }
         // A new LAN stands where it was dropped: its implied switch's pin.
         if (intent.kind === "lan" && at) onPin(`segment:${intent.cidr}`, at);
@@ -2188,7 +2202,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
             {...(editProps ? { edit: editProps } : {})}
             {...(editProps && data && model
               ? {
-                  palette: <AddPanel personas={personas} templateList={templates} health={healthHints(model.te, personas)} fixes={danglingLinks(model.te).length ? [{ label: `Remove ${danglingLinks(model.te).length === 1 ? "it" : "them"}`, run: () => void edit("remove dangling links", (d, m) => removeDanglingLinks(d, m)) }] : []} disabled={Boolean(locked)} note={paletteNote} images={{ target: profileLoad.data?.target ?? null, platform: profileLoad.data?.platform ?? null, cluster: model.manifest?.cluster ?? null, targets: (targetsLoad.data ?? []).map((t) => t.name ?? t.node), ...(model.manifest ? { onTarget: (c: string | null) => void edit(c ? `target ${c}` : "default target", (d) => setTwinCluster(d, c)) } : {}) }} templates={<TemplatesSection templates={templates} mine={readMyTemplates()} disabled={Boolean(locked)} />} />,
+                  palette: <AddPanel personas={personas} templateList={templates} health={healthHints(model.te, personas)} fixes={[...(danglingLinks(model.te).length ? [{ label: `Remove ${danglingLinks(model.te).length === 1 ? "it" : "them"}`, run: () => void edit("remove dangling links", (d, m) => removeDanglingLinks(d, m)) }] : []), ...(legGaps(model.te).some((g) => g.kind === "router") ? [{ label: "Add the missing legs", run: () => void edit("add the router legs the links carry", (d, m) => addMissingLegs(d, m)) }] : [])]} disabled={Boolean(locked)} note={paletteNote} images={{ target: profileLoad.data?.target ?? null, platform: profileLoad.data?.platform ?? null, cluster: model.manifest?.cluster ?? null, targets: (targetsLoad.data ?? []).map((t) => t.name ?? t.node), ...(model.manifest ? { onTarget: (c: string | null) => void edit(c ? `target ${c}` : "default target", (d) => setTwinCluster(d, c)) } : {}) }} templates={<TemplatesSection templates={templates} mine={readMyTemplates()} disabled={Boolean(locked)} />} />,
                   quickAdd: (pick: (item: PaletteItem) => void, close: () => void) => <QuickAdd personas={personas} templates={templates} onPick={pick} onClose={close} />,
                   ...(pendingTemplate
                     ? {
@@ -2253,7 +2267,12 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
                         }}
                         changes={deployed ? (config?.changes ?? []) : null}
                         blocked={blocked}
-                        onRenamed={(kind, from, to) => setSelection((sel) => (sel.kind === kind ? { kind, names: sel.names.map((n) => (n === from ? to : n)) } : sel))}
+                        onRenamed={(kind, from, to) => {
+                          setSelection((sel) => (sel.kind === kind ? { kind, names: sel.names.map((n) => (n === from ? to : n)) } : sel));
+                          // The position follows the name (round 6 item 1); the old pin stays dormant, so an Undo finds it.
+                          const at = kind === "node" ? pins[`host:${from}`] : undefined;
+                          if (at) onPin(`host:${to}`, at);
+                        }}
                         observedSegments={(node) => observedSegments(data?.exportData ?? null, cast, node, model.te.nodes.find((n) => n.name === node)?.nets.map((l) => l.segment) ?? [])}
                         onProvenance={pit !== null ? onProvenance : undefined}
                         provenanceBlock={provenanceBlock}
@@ -2274,6 +2293,7 @@ export function CanvasPage({ untitled = false, draft: isDraft = false }: { untit
                         checking={checking}
                         onCheck={() => void runCheck()}
                         onFinding={onFinding}
+                        judged={judged}
                         changes={deployed ? (config?.changes ?? []) : null}
                         onDiscard={deployed && baselineFiles && !locked ? onDiscardChange : undefined}
                         provenance={{ filter: provFilter, onFilter: setProvFilter, fallback: defaultSource }}

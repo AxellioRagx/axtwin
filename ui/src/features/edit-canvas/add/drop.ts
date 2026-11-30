@@ -179,7 +179,7 @@ export function applyDeviceDrop(doc: WorkingDoc, model: DocModel, spec: DeviceDr
   }
   if (spec.card === "switch") {
     if ("segment" in spec.target) {
-      const out = insertSwitch(cur, model, spec.target.segment);
+      const out = insertSwitch(cur, model, spec.target.segment, spec.prefix);
       cur = { ...cur, files: out.files };
       names.push(out.name);
       segment = spec.target.segment;

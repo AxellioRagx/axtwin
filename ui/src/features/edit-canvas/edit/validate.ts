@@ -10,7 +10,7 @@
 import type { ValidationFinding } from "../../../api/types";
 import { isIpv4 } from "../model/keys";
 import { addressInSegment, isNetworkAddress } from "./allocate";
-import { nodeOfEnd, type TeModel } from "./te";
+import { legGaps, nodeOfEnd, type TeModel } from "./te";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -92,6 +92,10 @@ export function validateTe(model: TeModel): ValidationFinding[] {
     if (l.mode === "access" && l.native) err("CV-046", `link ${i}: native is a trunk's field`, loc);
     if (l.mode === "trunk" && !l.vlans.length && !l.native) err("CV-047", `link ${i}: a trunk names the segments it carries`, loc);
   });
+  // CV-049 (round 6 D12, a warning by the user's call 2026-11-30): a link carrying a segment its router or
+  // host end declares no leg on. The engine's expansion gives it that leg at deploy (`expand.py` `_legs_for`),
+  // unpinned and on a later NIC, so it deploys; the warning says the te.yaml does not declare it.
+  for (const g of legGaps(model)) warn("CV-049", `link ${g.link}: '${g.device}' carries '${g.segment}' but declares no leg on it; the link gives it one at deploy (unpinned, on a later NIC)${g.kind === "router" ? `: declare it (Add the missing legs) or take ${g.segment} off the link` : ""}`, `twin_config.links[${g.link}]`);
   // A switch on no link and no segment is parked: a warning (NET-140), never an error, so one can be placed first and wired after.
   for (const n of model.nodes) {
     if (n.kind === "switch" && n.nets.length === 0 && !linked.has(n.name)) warn("CV-048", `switch '${n.name}' is wired to nothing yet: add a link or attach it to a segment`, `twin_config.nodes[${n.name}]`);

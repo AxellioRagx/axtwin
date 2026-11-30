@@ -87,7 +87,7 @@ describe("A3 / B6: dropping an L3 switch", () => {
 });
 
 describe("A5: router or L3 switch -> switch makes the router the LAN's gateway", () => {
-  it("the first router gets an addressed leg at .1 and one single-segment link; the second .2; one edit each", () => {
+  it("the first router gets an addressed leg at .1 and one trunk (D13: a VyOS router); the second .2; one edit each", () => {
     let d = doc(RACK);
     const intent = connectIntent(readDoc(d).te, { kind: "router", name: "agg-1" }, { kind: "switch", name: "rack1-tor" });
     expect(intent).toEqual({ kind: "gateway", router: "agg-1", switch: "rack1-tor", segments: ["rack1-srv"] });
@@ -100,22 +100,25 @@ describe("A5: router or L3 switch -> switch makes the router the LAN's gateway",
     expect(m.te.nodes.find((n) => n.name === "agg-1")!.nets).toEqual([{ segment: "rack1-srv", ip: "10.200.0.1" }]);
     expect(m.te.nodes.find((n) => n.name === "agg-2")!.nets).toEqual([{ segment: "rack1-srv", ip: "10.200.0.2" }]);
     expect(m.te.links.map((l) => ({ a: l.a.device, b: l.b.device, mode: l.mode, native: l.native, vlans: l.vlans }))).toEqual([
-      { a: "agg-1", b: "rack1-tor", mode: "trunk", native: "rack1-srv", vlans: ["rack1-srv"] },
-      { a: "agg-2", b: "rack1-tor", mode: "trunk", native: "rack1-srv", vlans: ["rack1-srv"] },
+      { a: "agg-1", b: "rack1-tor", mode: "trunk", native: null, vlans: ["rack1-srv"] },
+      { a: "agg-2", b: "rack1-tor", mode: "trunk", native: null, vlans: ["rack1-srv"] },
     ]);
     // The ports differ on the switch; the canvas's own Check finds nothing wrong.
     expect(new Set(m.te.links.map((l) => l.b.port)).size).toBe(2);
     expect(m.findings.filter((f) => f.severity === "error")).toEqual([]);
     // Again: refused, it is already the gateway.
-    expect(connectIntent(m.te, { kind: "router", name: "agg-1" }, { kind: "switch", name: "rack1-tor" })).toEqual({ kind: "refused", reason: "agg-1 is already the gateway on rack1-srv" });
+    expect(connectIntent(m.te, { kind: "router", name: "agg-1" }, { kind: "switch", name: "rack1-tor" })).toEqual({ kind: "refused", reason: "agg-1 already has a trunk to rack1-tor carrying rack1-srv; a second uplink carrying the same segments would give agg-1 two interfaces in one subnet" });
   });
 
-  it("a switch carrying two segments: a leg and a link for each", () => {
+  it("a switch carrying two segments: a leg for each, and ONE trunk carrying both (D13); a Debian router keeps a link per segment", () => {
     const te = RACK.replace("    - { name: rack1-srv, cidr: 10.200.0.0/24, zone_type: vlan }\n", "    - { name: rack1-srv, cidr: 10.200.0.0/24, zone_type: vlan }\n    - { name: rack1-mgmt, cidr: 10.200.1.0/24, zone_type: vlan }\n").replace("net: rack1-srv }", "nets: [{ segment: rack1-srv }, { segment: rack1-mgmt }] }");
     const d = doc(te);
     const out = readDoc({ ...d, files: attachDevices(d, readDoc(d), "agg-1", "rack1-tor") });
     expect(out.te.nodes.find((n) => n.name === "agg-1")!.nets).toEqual([{ segment: "rack1-srv", ip: "10.200.0.1" }, { segment: "rack1-mgmt", ip: "10.200.1.1" }]);
-    expect(out.te.links.map((l) => l.native)).toEqual(["rack1-srv", "rack1-mgmt"]);
+    expect(out.te.links.map((l) => [l.native, l.vlans])).toEqual([[null, ["rack1-srv", "rack1-mgmt"]]]);
+    const deb = doc(te.replace("- { name: agg-1, kind: router, role: l3-switch, image: vyos@2026.06 }", "- { name: agg-1, kind: router, role: gw, image: debian-12-cloud@v1 }"));
+    const out2 = readDoc({ ...deb, files: attachDevices(deb, readDoc(deb), "agg-1", "rack1-tor") });
+    expect(out2.te.links.map((l) => [l.native, l.vlans])).toEqual([["rack1-srv", ["rack1-srv"]], ["rack1-mgmt", ["rack1-mgmt"]]]);
   });
 
   it("an old bare trunk (no leg) is repaired by wiring the pair again: the leg, and the trunk replaced", () => {
@@ -126,7 +129,7 @@ describe("A5: router or L3 switch -> switch makes the router the LAN's gateway",
     const m = readDoc({ ...d, files: applyIntent(d, readDoc(d), intent) });
     expect(m.te.nodes.find((n) => n.name === "agg-1")!.nets).toEqual([{ segment: "rack1-srv", ip: "10.200.0.1" }]);
     expect(m.te.links).toHaveLength(1);
-    expect(m.te.links[0]).toMatchObject({ native: "rack1-srv", vlans: ["rack1-srv"], a: { device: "agg-1", port: "eth1" }, b: { device: "rack1-tor", port: "P1" } });
+    expect(m.te.links[0]).toMatchObject({ native: null, vlans: ["rack1-srv"], a: { device: "agg-1", port: "eth1" }, b: { device: "rack1-tor", port: "P1" } });
   });
 
   it("a switch that carries nothing is refused with the way out", () => {
@@ -337,7 +340,7 @@ describe("B3: Duplicate subtree makes the next rack", () => {
     expect(m2.te.segments.find((s) => s.name === "rack2-srv")!.cidr).toBe("10.200.1.0/24");
     expect(m2.te.nodes.find((n) => n.name === "agg-1")!.nets).toContainEqual({ segment: "rack2-srv", ip: "10.200.1.1" });
     expect(m2.te.nodes.find((n) => n.name === "agg-2")!.nets).toContainEqual({ segment: "rack2-srv", ip: "10.200.1.2" });
-    expect(m2.te.links.filter((l) => l.b.device === "rack2-tor").map((l) => [l.a.device, l.native])).toEqual([["agg-1", "rack2-srv"], ["agg-2", "rack2-srv"]]);
+    expect(m2.te.links.filter((l) => l.b.device === "rack2-tor").map((l) => [l.a.device, l.vlans])).toEqual([["agg-1", ["rack2-srv"]], ["agg-2", ["rack2-srv"]]]);
     expect(m2.findings.filter((f) => f.severity === "error")).toEqual([]);
     expect(parkedDevices(m2.te)).toEqual([]);
     // The next copy (of either rack) is rack3.

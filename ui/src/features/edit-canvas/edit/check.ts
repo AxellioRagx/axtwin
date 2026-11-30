@@ -12,7 +12,7 @@
  */
 import type { ValidateResult, ValidationFinding } from "../../../api/types";
 import { sameFiles, type Files } from "./commands";
-import type { DocModel } from "./document";
+import { readDoc, type DocModel } from "./document";
 import { nodeOfEnd } from "./te";
 
 /** The last Check: the files it ran on and the merged answer (or the error that stopped it). */
@@ -142,11 +142,57 @@ export interface FindingPin {
 }
 
 /** The pins for a Check's findings, keyed by `targetKey`. */
-export function findingPins(findings: readonly ValidationFinding[], model: DocModel): Map<string, FindingPin> {
+/** The model a Check judged (its own files), or null when there is none. Rows resolve against it, so
+ *  a finding names what it named when it was found (round 6 item 8). */
+export function checkedModel(check: CheckRecord | null, teFile: string): DocModel | null {
+  if (!check || check.files[teFile] === undefined) return null;
+  return readDoc({ id: "checked", teFile, files: check.files });
+}
+
+const linkKey = (l: { a: { device: string; port: string }; b: { device: string; port: string } }) => [`${l.a.device}#${l.a.port}`, `${l.b.device}#${l.b.port}`].sort().join(" <> ");
+const tapKey = (b: { scope: string; targets: string[]; segment: string | null; sources: unknown[] }) => JSON.stringify([b.scope, b.targets, b.segment, b.sources]);
+
+/** A finding's target on the model ON SCREEN (round 6 item 8): found on the model the Check judged
+ *  (`judged`; null when the files are unchanged), then followed by identity -- a link by its two
+ *  ends (the k-th of equal ones), a tap by its selector, a node, segment or conduit by name. `gone`
+ *  when it named something the files on screen no longer have: the row greys and does not select.
+ *  An index-addressed row had selected whatever now sat at that index. */
+export function resolveFinding(f: ValidationFinding, current: DocModel, judged: DocModel | null): { target: FindingTarget | null; gone: boolean } {
+  if (!judged) return { target: findingTarget(f, current), gone: false };
+  const t = findingTarget(f, judged);
+  if (!t) return { target: null, gone: false };
+  const gone = { target: null, gone: true };
+  switch (t.kind) {
+    case "node":
+      return current.te.nodes.some((n) => n.name === t.name) ? { target: t, gone: false } : gone;
+    case "segment":
+      return current.te.segments.some((s) => s.name === t.name) ? { target: t, gone: false } : gone;
+    case "conduit":
+      return conduitOf(current, t) ? { target: t, gone: false } : gone;
+    case "link": {
+      const was = judged.te.links[t.index];
+      if (!was) return gone;
+      const key = linkKey(was);
+      const nth = judged.te.links.slice(0, t.index).filter((l) => linkKey(l) === key).length;
+      const now = current.te.links.filter((l) => linkKey(l) === key)[nth];
+      return now ? { target: { kind: "link", index: now.index }, gone: false } : gone;
+    }
+    case "tap": {
+      const was = judged.tap?.bindings.find((b) => b.index === t.index);
+      if (!was) return gone;
+      const key = tapKey(was);
+      const nth = (judged.tap?.bindings ?? []).filter((b) => b.index < t.index && tapKey(b) === key).length;
+      const now = (current.tap?.bindings ?? []).filter((b) => tapKey(b) === key)[nth];
+      return now ? { target: { kind: "tap", index: now.index }, gone: false } : gone;
+    }
+  }
+}
+
+export function findingPins(findings: readonly ValidationFinding[], model: DocModel, judged: DocModel | null = null): Map<string, FindingPin> {
   const out = new Map<string, FindingPin>();
   for (const f of findings) {
     if (f.severity !== "error" && f.severity !== "warning") continue;
-    const t = findingTarget(f, model);
+    const t = resolveFinding(f, model, judged).target;
     if (!t) continue;
     const key = targetKey(t);
     const pin = out.get(key) ?? { severity: "warning" as const, messages: [] };

@@ -351,6 +351,11 @@ class TwinConfigNode(TwinConfigProvenance):
     resources: Optional[dict[str, Any]] = None
     joins: Optional[str] = None  # AD domain FQDN this node joins (Node.joins passthrough)
     routing: Optional[dict[str, Any]] = None  # fabric slice routing intent passthrough
+    # Per-node agent controls -> `Node.default_agents_off` / `default_agents_on`
+    # passthrough. Off: "defense" | "exporter" (opt THIS host out of a baked-in
+    # default). On: "adversary" (opt THIS host in to the deploy-time Sandcat agent).
+    default_agents_off: Optional[list[str]] = None
+    default_agents_on: Optional[list[str]] = None
     # No separate top-level `apps:` config section (brief §6.1's schema
     # doesn't have one) -- a role's install actions live directly on the
     # node; `expand.py` synthesizes one App + one app->host Binding per node

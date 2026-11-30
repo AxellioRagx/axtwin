@@ -1384,6 +1384,10 @@ def _build_ir(
             node_entry["routing"] = dict(spec.routing)
         if spec.stp is not None:
             node_entry["stp"] = spec.stp
+        if spec.default_agents_off:
+            node_entry["default_agents_off"] = list(spec.default_agents_off)
+        if spec.default_agents_on:
+            node_entry["default_agents_on"] = list(spec.default_agents_on)
         nodes_ir.append(node_entry)
 
         # An app is synthesized when the node declares install actions OR a

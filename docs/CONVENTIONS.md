@@ -143,6 +143,13 @@ test where one exists; add the test when you add the rule.
   never a backgrounded child of the exec session.
 - **Containment.** Persona clients get orchestrator-resolved literal addresses;
   a guest resolves nothing unless the persona opts in and the twin owns its DNS.
+- **`resolve_o2_endpoints()` never returns empty.** An unset service comes back as a
+  human-readable sentinel ("(not configured — …)", "(services vmid=N — IP unresolved)"),
+  not `None`/`""`. A consumer must check for an `http(s)://` scheme before using the value
+  as a URL, never bare truthiness (`config_exec/backend.py` does it right; copy it).
+- **A per-node opt-in is not suppressed by a scenario-level "disable defaults" flag.** Gate
+  only the blanket sweep on the flag; keep explicit per-node opt-ins independent
+  (`default_agents_on` vs `scenario.default_agents`, planner `pass1_emit.py`).
 - **Do not refactor the large modules for aesthetics** (`o2control/taps.py`,
   `cli/main.py`, `api/service.py`); they carry cluster fixes. Touch them only
   when a critical-path seam requires it.

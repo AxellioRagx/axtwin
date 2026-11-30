@@ -80,7 +80,9 @@ export interface InspectorProps {
   selection: ReactNode;
   /** The twin's hosts for the Hosts tab; click centres the canvas on one. */
   graph: ConsoleGraph;
-  onCentre(id: string, kind: "host" | "router"): void;
+  onCentre(id: string, kind: "host" | "router" | "switch"): void;
+  /** The switches (round 6 item 9: the tab had listed none), with the segments they are on. */
+  switches?: ReadonlyArray<{ name: string; where: string }>;
   notes: string[];
   /** The validation state and pending changes, edit mode only. */
   checks: ReactNode | null;
@@ -147,7 +149,7 @@ export function Inspector(p: InspectorProps) {
       {p.open ? (
         <div className="cv-inspector-body" role="tabpanel" data-testid={`inspector-${p.open}`}>
           {p.open === "selection" ? p.selection : null}
-          {p.open === "hosts" ? <Hosts graph={p.graph} onCentre={p.onCentre} /> : null}
+          {p.open === "hosts" ? <Hosts graph={p.graph} switches={p.switches ?? []} onCentre={p.onCentre} /> : null}
           {p.open === "notes" ? <Notes notes={p.notes} /> : null}
           {p.open === "checks" ? p.checks : null}
         </div>
@@ -156,24 +158,27 @@ export function Inspector(p: InspectorProps) {
   );
 }
 
-function Hosts({ graph, onCentre }: { graph: ConsoleGraph; onCentre: InspectorProps["onCentre"] }) {
+function Hosts({ graph, switches, onCentre }: { graph: ConsoleGraph; switches: NonNullable<InspectorProps["switches"]>; onCentre: InspectorProps["onCentre"] }) {
   const [q, setQ] = useState("");
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const hosts = graph.nodes.map((n) => ({ kind: "host" as const, id: n.id, label: n.address ?? n.id, role: n.role, where: n.segment, ghost: n.isGhost }));
     const routers = graph.routers.map((r) => ({ kind: "router" as const, id: r.name, label: r.name, role: "router", where: r.segments.join(", "), ghost: false }));
-    const all = [...routers, ...hosts];
-    return needle ? all.filter((h) => `${h.id} ${h.label} ${h.role ?? ""} ${h.where ?? ""}`.toLowerCase().includes(needle)) : all;
-  }, [graph, q]);
+    const sws = switches.map((s) => ({ kind: "switch" as const, id: s.name, label: s.name, role: "switch", where: s.where, ghost: false }));
+    const all = [...routers, ...sws, ...hosts];
+    return needle ? all.filter((h) => `${h.id} ${h.label} ${h.kind} ${h.role ?? ""} ${h.where ?? ""}`.toLowerCase().includes(needle)) : all;
+  }, [graph, switches, q]);
+  const total = graph.nodes.length + graph.routers.length + switches.length;
   return (
     <div className="cv-hosts">
-      <input type="search" aria-label="Filter hosts" placeholder={`filter ${graph.nodes.length} hosts by name, address, role or segment`} value={q} onChange={(e) => setQ(e.target.value)} />
-      {rows.length === 0 ? <p className="muted">{graph.nodes.length ? "nothing matches" : "no hosts"}</p> : null}
+      <input type="search" aria-label="Filter hosts" placeholder={`filter ${total} nodes by name, kind, address, role or segment`} value={q} onChange={(e) => setQ(e.target.value)} />
+      {rows.length === 0 ? <p className="muted">{total ? "nothing matches" : "no nodes"}</p> : null}
       <ul className="cv-hosts-list">
         {rows.map((h) => (
           <li key={`${h.kind}:${h.id}`}>
-            <button type="button" className={`cv-hosts-row${h.ghost ? " ghost" : ""}`} onClick={() => onCentre(h.id, h.kind)} title={`centre on ${h.id}`} data-testid="hosts-row" data-id={h.id}>
+            <button type="button" className={`cv-hosts-row${h.ghost ? " ghost" : ""}`} onClick={() => onCentre(h.id, h.kind)} title={`centre on ${h.id}`} data-testid="hosts-row" data-id={h.id} data-kind={h.kind}>
               <span className="mono cv-hosts-name">{h.label}</span>
+              <span className="muted cv-hosts-kind">{h.kind}</span>
               <span className="badge">{h.role ?? "no role"}</span>
               {h.where ? <span className="muted cv-hosts-where">{h.where}</span> : null}
             </button>

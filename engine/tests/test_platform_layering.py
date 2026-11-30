@@ -82,7 +82,8 @@ _LIBVIRT_TO_PROXMOX: dict[str, dict[str, tuple[str, ...]]] = {
         "egress_render": ("EGRESS_INSTALLER", "EGRESS_OK_MARKER", "EgressRenderError", "normalize_egress",
                           "render_install"),
         # render_vrrp: the VyOS high-availability vrrp sets (design D5, 2026-11-21), guest-side like render_routing
-        "fabric_render": ("render_routing", "render_vrrp"),
+        # render_lan_address: a LAN leg's VyOS address line, `ethN.V` on its vif (D13, 2026-11-30), guest-side too
+        "fabric_render": ("render_routing", "render_vrrp", "render_lan_address"),
         # router_routes_script: the tiered-routing guest installer, pure like ROUTER_NAT_SCRIPT
         "rest": ("ROUTER_NAT_SCRIPT", "WINDOWS_OSREADY_MARKER", "_render_userdata", "_render_windows_userdata",
                  "router_routes_script"),

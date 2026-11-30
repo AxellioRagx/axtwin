@@ -166,6 +166,8 @@ export type DeviceData = {
   confidence?: number | null;
   /** A switch wired to nothing (a parked duplicate): drawn with a "not attached" badge (R3-2). */
   parked?: boolean;
+  /** A switch reached only through a down or blocked link (round 6 item 5): drawn dashed; nothing deploys for it. */
+  standby?: boolean;
 };
 /** A switch's `+N` host fold (§7.6): `key` is the expand key (`hosts:<switch node id>`). */
 export type HostFoldData = { kind: "hostfold"; key: string; hidden: number; open: boolean; total: number };

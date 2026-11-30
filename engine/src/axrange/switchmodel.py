@@ -29,6 +29,12 @@ from typing import Any, Iterable, Optional
 #: The platform capability that makes an imageless switch native (D4).
 NATIVE_SWITCH_CAP = "native-switch"
 
+#: The platform capability for a VLAN trunk to a VyOS router (D13, in-guest
+#: 802.1Q, `docs/design/canvas-add-panel.md` §8, Authority: user, 2026-11-30):
+#: one NIC whose legs are VyOS `vif` subinterfaces. Proxmox declares it;
+#: libvirt does not yet (D13 Q3), so NSW-060 still refuses such a link there.
+VM_TRUNK_CAP = "vm-vlan-trunk"
+
 LINK_STATES = ("up", "down", "blocked")
 
 
@@ -82,6 +88,9 @@ class SwitchPort:
     far_leg: Optional[int] = None   # VM ends: that NIC's leg index (None: no NIC, a non-up link to a net the VM lacks)
     link_index: Optional[int] = None
     peer_switch: Optional[str] = None  # set when the far end is another native switch
+    # D13: a VLAN trunk to a VyOS router -- the networks it carries as the
+    # router's tagged subinterfaces, in link order (empty on every other port).
+    trunk_nets: tuple[str, ...] = ()
 
     @property
     def is_patch(self) -> bool:
@@ -123,6 +132,9 @@ class SwitchModel:
     vlan_tag: dict[str, int] = field(default_factory=dict)         # switch-hosted net -> VLAN id
     ports: dict[str, list[SwitchPort]] = field(default_factory=dict)  # native switch -> ports
     leg_port: dict[tuple[str, str], SwitchPort] = field(default_factory=dict)  # (vm, net) -> its port
+    # D13: (vm, net) -> the VLAN trunk port that carries that leg as a tagged
+    # subinterface (a subset of `leg_port`); the planner gives each such port one NIC.
+    trunk_leg: dict[tuple[str, str], SwitchPort] = field(default_factory=dict)
     switch_links: list[SwitchLink] = field(default_factory=list)
     depth: dict[str, Optional[int]] = field(default_factory=dict)
     problems: list[Problem] = field(default_factory=list)
@@ -281,12 +293,46 @@ def resolve_switches(ir: Any, platform_caps: Optional[Iterable[str]] = None) -> 
             continue
         far_nets = _leg_nets(far_node)
         single = (mode == "access" and len(nets) == 1) or (
-            mode == "trunk" and link.native and nets == [link.native])
+            mode == "trunk" and link.native and nets == [link.native]) or (
+            mode == "trunk" and not link.native and len(nets) == 1)
         if not single:
-            problem("NSW-060", "error",
-                    f"Link {sw_end.device}#{sw_end.port} <-> {far.device}#{far.port} is a trunk "
-                    f"to a VM carrying {nets}: v1 does no in-guest VLAN tagging -- carry one "
-                    "network (access, or a trunk with only its native)", loc)
+            # D13 (in-guest 802.1Q): a trunk to a VyOS router on a platform that
+            # declares VM_TRUNK_CAP is one NIC, each network a tagged subinterface.
+            vyos = _kind(far_node) == "router" and "vyos" in str(getattr(far_node, "image", "") or "").lower()
+            if mode != "trunk" or not vyos or VM_TRUNK_CAP not in caps:
+                why = ("only a VyOS router takes a VLAN trunk" if not vyos
+                       else "this platform does not declare 'vm-vlan-trunk'" if VM_TRUNK_CAP not in caps
+                       else "an access link carries one network")
+                problem("NSW-060", "error",
+                        f"Link {sw_end.device}#{sw_end.port} <-> {far.device}#{far.port} carries "
+                        f"{nets} to a VM: {why} -- carry one network (access, or a trunk with "
+                        "only its native), or trunk it to a VyOS router on Proxmox", loc)
+                continue
+            missing = [n for n in nets if n not in far_nets]
+            if missing and state == "up":
+                problem("NSW-050", "error",
+                        f"Link {sw_end.device}#{sw_end.port} <-> {far.device} carries "
+                        f"{missing}, on which '{far.device}' has no leg", loc)
+                continue
+            carried = tuple(n for n in nets if n in far_nets)
+            dup = [(n, taken[(far.device, n)]) for n in carried if (far.device, n) in taken]
+            if dup:
+                problem("NSW-050", "error",
+                        f"'{far.device}' on {', '.join(repr(n) for n, _ in dup)} is plugged by "
+                        f"links[{dup[0][1]}] and links[{li}]: one leg, one switch port (a second "
+                        "uplink carrying the same networks would give the router two "
+                        "interfaces in one subnet)", loc)
+                continue
+            p = SwitchPort(switch=sw_end.device, port=sw_end.port, mode="trunk", vlans=tuple(nets),
+                           native=link.native, state=state, source="link",
+                           far_kind=_kind(far_node), far_device=far.device, far_port=far.port,
+                           far_net=None, far_leg=far_nets.index(carried[0]) if carried else None,
+                           link_index=li, trunk_nets=carried)
+            model.ports.setdefault(p.switch, []).append(p)
+            for n in carried:
+                taken[(far.device, n)] = li
+                model.leg_port[(far.device, n)] = p
+                model.trunk_leg[(far.device, n)] = p
             continue
         net = nets[0]
         leg = far_nets.index(net) if net in far_nets else None

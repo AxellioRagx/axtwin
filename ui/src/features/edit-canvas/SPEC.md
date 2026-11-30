@@ -343,7 +343,7 @@ canvas — the first two are what neither incumbent documents.
 
 | Area | Items | Tag |
 |---|---|---|
-| Palette & placement | **The Add panel** (2026-11-20, replacing the palette): the spec is `docs/design/canvas-add-panel.md` (§3 panel, §4 devices and the drop popover, §6 tools). Search; six device cards (Router / firewall, **L3 switch** -- 2026-11-21: `kind: router`, `role: l3-switch` on the `l3-switch` image profile, `vyos@2026.06`; recognised on the canvas by the role; its own icon and an `L3` badge, its inspector headed "L3 switch <name>"; its popover's Tier, core or aggregation, seeds the prefix only -- Switch, Server, Workstation, OT device); a count on Router or L3 switch makes N separate named nodes (`core-1`, `core-2`), never one fanned-out group; Tools (Internet, Sensor / tap; no Attacker until an attack-framework registry exists); recent and favourites (this browser); the design-health line. A card is dragged, clicked (the selected segment, else the view's centre) or picked from the double-click quick-add; its popover (its role list scrolled to the preselected role) writes the drop and every choice as one undo step. **Names (round 3 item 5, 2026-11-21):** one device takes the bare prefix (`rack1-tor`, `core`; a taken one continues at `-2`), a count N names `{prefix}-1` .. `{prefix}-N` (`core-1`, `core-2`); a host group of count N is one node under the bare prefix (its instances `rack1-web01`..). A switch dropped on the pane stands on a LAN named after it -- its prefix without the last token, `-lan` (`rack1-tor` -> `rack1-lan`, `sw` -> `sw-lan`; `add/drop.ts` `lanStemOf`) -- so Duplicate's shared-prefix renumbering gives `rack2-lan`, `rack3-lan` as it gives `rack2-tor`; a host dropped on the pane names its segment for its role, else the card (`file-server-lan`), `-2`, `-3` when taken; a template's own segment names are unchanged. **Core uplink (5d):** the L3 switch's popover, tier core, has "uplink to internet" (on by default when the design has an `internet` segment): each core gets a leg on it pinned as a gateway (`.1`, `.2`, ... -- two unpinned router legs would share the planner's `.1`), the internet and its sink (the `linux-server` image) made when absent. Templates (§5.2, phase 2): a card with a preview and device counts; its settings form at the drop point; the fragment expanded (`add/template.ts`) and copied in by the duplicate-subtree engine (`edit/subtree.ts` `copyInto`, which Duplicate subtree also runs on), one undo step, its open ports selected. Save as template (§5.3, phase 3): a selection's menu → the dialog (`add/saveTemplate.ts` proposes the settings, clean names and ports and strips provenance, observed addresses and taps; by default it takes the segments the selected routers and switches carry and their host groups when no unselected router or switch joins them -- a checked option, "Include the segments and hosts under the selected devices (N segments, M host groups)", unchecked the bare selection -- and only links and legs leaving that set become ports; `add/SaveTemplateDialog.tsx`) → `POST /api/templates`; it lists under My templates at once. `add/` (`catalog.ts`, `drop.ts`, `template.ts`, `saveTemplate.ts`, `AddPanel.tsx`, `DropPopover.tsx`, `Templates.tsx`, `QuickAdd.tsx`) | app over RF `onDrop` |
+| Palette & placement | **The Add panel** (2026-11-20, replacing the palette): the spec is `docs/design/canvas-add-panel.md` (§3 panel, §4 devices and the drop popover, §6 tools). Search; six device cards (Router / firewall, **L3 switch** -- 2026-11-21: `kind: router`, `role: l3-switch` on the `l3-switch` image profile, `vyos@2026.06`; recognised on the canvas by the role; its own icon and an `L3` badge, its inspector headed "L3 switch <name>"; its popover's Tier, core or aggregation, seeds the prefix only -- Switch, Server, Workstation, OT device); a count on Router or L3 switch makes N separate named nodes (`core-1`, `core-2`), never one fanned-out group; Tools (Internet, Sensor / tap; no Attacker until an attack-framework registry exists); recent and favourites (this browser); the design-health line. A card is dragged, clicked (the selected segment or device; with nothing selected, the pane at a clear spot near the view's centre -- never what lies under it, round 6 item 4) or picked from the double-click quick-add; its popover (its role list scrolled to the preselected role) writes the drop and every choice as one undo step. **Names (round 3 item 5, 2026-11-21):** one device takes the bare prefix (`rack1-tor`, `core`; a taken one continues at `-2`), a count N names `{prefix}-1` .. `{prefix}-N` (`core-1`, `core-2`); a host group of count N is one node under the bare prefix (its instances `rack1-web01`..). A switch dropped on the pane stands on a LAN named after it -- its prefix without the last token, `-lan` (`rack1-tor` -> `rack1-lan`, `sw` -> `sw-lan`; `add/drop.ts` `lanStemOf`) -- so Duplicate's shared-prefix renumbering gives `rack2-lan`, `rack3-lan` as it gives `rack2-tor`; a host dropped on the pane names its segment for its role, else the card (`file-server-lan`), `-2`, `-3` when taken; a template's own segment names are unchanged. **Core uplink (5d):** the L3 switch's popover, tier core, has "uplink to internet" (on by default when the design has an `internet` segment): each core gets a leg on it pinned as a gateway (`.1`, `.2`, ... -- two unpinned router legs would share the planner's `.1`), the internet and its sink (the `linux-server` image) made when absent. Templates (§5.2, phase 2): a card with a preview and device counts; its settings form at the drop point; the fragment expanded (`add/template.ts`) and copied in by the duplicate-subtree engine (`edit/subtree.ts` `copyInto`, which Duplicate subtree also runs on), one undo step, its open ports selected. Save as template (§5.3, phase 3): a selection's menu → the dialog (`add/saveTemplate.ts` proposes the settings, clean names and ports and strips provenance, observed addresses and taps; by default it takes the segments the selected routers and switches carry and their host groups when no unselected router or switch joins them -- a checked option, "Include the segments and hosts under the selected devices (N segments, M host groups)", unchecked the bare selection -- and only links and legs leaving that set become ports; `add/SaveTemplateDialog.tsx`) → `POST /api/templates`; it lists under My templates at once. `add/` (`catalog.ts`, `drop.ts`, `template.ts`, `saveTemplate.ts`, `AddPanel.tsx`, `DropPopover.tsx`, `Templates.tsx`, `QuickAdd.tsx`) | app over RF `onDrop` |
 | | snap-to-grid with Alt bypass, grid toggle, align selection H/V, helper lines while dragging | RF, align/helpers app |
 | | layout menu: preset (the lifted tiered engine), hierarchical, force, radial | app |
 | Attaching (the twin's "linking") | drag a host onto a segment or from a host's connect ring to a segment's switch; sticky attach mode with Esc; address auto-allocated and shown as an editable end label; second leg on a router or multi-homed host | app pointer drag + state machine |
@@ -1478,3 +1478,123 @@ at :8080 (headless, 1622 × 980; shots `C*`, `D*`, `M*`, `X*` in the session scr
       `twin config · edit · undeployed`, the Twins row Deploy again; `/api/deploys` empty, the
       follow-on record gone. The catalog's switch-test is unchanged (the move lived in the copy).
       Nothing deployed on dev45.
+
+### Round 6 checklist (2026-11-30, rebuilding the corp twin by hand: `corp-hq-combined`)
+
+- [x] 1 — **Rename** rewrites every reference to the name as one edit (one undo step). A node
+      (`edit/document.ts` `renameNode` over `te.ts` `renameNode`): its `name:`, every link end naming
+      it or one instance of it (`crowd02` → `mob02`), each segment's VRRP `members` / `priority`; the
+      tap plan's port selectors and SPAN switch (`tap.ts` `renameInTap`); the traffic profile's
+      `node:` bindings, `emulated[].group` and `lines[]` ends; its layout pin follows (the old one
+      stays dormant, so Undo finds it). A segment (`renameSegment`): attachments, conduits, link
+      `native` / `vlans`, tap segment / boundary / port selectors and SPAN `vlans`, and
+      `emulated[].segment`. A name already taken, or not a name, is refused with nothing changed.
+      Live it had renamed the node only: an inserted switch renamed to `telstar-switch` left its 10
+      links on the old name (CV-040 ×10, the switch drawn parked). `canvas.round6.test.ts`.
+- [x] 2 — **Remove segment detaches only that segment** (it always did; `canvas.round6.test.ts`
+      holds it: a router on three segments keeps the other two legs). The live loss had two
+      causes upstream of it. (a) A press on a router's drop line starts a re-home drag; the release
+      re-homed the leg onto whatever segment box lay under the pointer, with no movement needed. A
+      plain click where `n9k-tor`'s `c3850-lan` line crossed a newly parked switch's `eng-lan` box
+      moved that leg to `eng-lan` (so `n9k-tor` showed "on this segment", never attached), and
+      Remove segment then took it: `net: seg-10-80-34-0`. Now a release re-homes only after a drag of
+      `REHOME_MIN_DRAG` (8 px) onto another segment (`Canvas.tsx` `rehomeOnRelease`). (b) A drop
+      under a router gives that router a leg on the new segment (§7.1), intended: the undo label
+      says so ("under n9k-tor (a new segment with n9k-tor's leg on it)") and a note names the leg
+      (`document.ts` `routerLegsAdded`). A link carrying a segment its router end has no leg on is
+      **CV-049** (a warning, D12): an `up` link carrying a segment its router or host end declares no
+      leg on. The engine's expansion gives that leg at deploy (`expand.py` `_legs_for`), unpinned and
+      on a later NIC, so the twin deploys; the warning says te.yaml does not declare it. The health
+      line counts the router gaps and **Add the missing legs** declares them in one edit.
+- [x] 3 — **A Switch dropped on a segment takes the typed name.** The popover's Name prefix shows
+      `sw-<segment>` as its default ("Switch on `<segment>`"); whatever is typed is the name, the
+      trunk and access links naming it (`switches.ts` `insertSwitch(..., base)`, `-2` when taken).
+      It had always written `sw-<segment>`. `canvas.round6.test.tsx`.
+- [x] 4 — **A card click with nothing selected never hit-tests the canvas.** It lands on the pane
+      ("on a new segment" for a switch or a host, "on its own" for a router), centred on the nearest
+      spot near the view's centre clear of every box (`Canvas.tsx` `freeSpotNear`, rings of grid steps).
+      Only a selection or a drag-drop sets a target. Live, the click took whatever was under the
+      centre ("Switch on `c3850-lan`", refused; then the switch just added). Six Switch clicks make
+      six switches on six new segments, side by side (`canvas.addpanel.test.tsx`, `canvas.round6.test.tsx`).
+- [x] 5 — **A switch reached only through a `down` or `blocked` link is standby, not parked.** No
+      CV-PARK and no parked hold on the page. It is drawn dashed (`cv-standby`, a title saying
+      nothing deploys for it) and the design-health line counts it ("N switches behind a down or
+      blocked link (deploys nothing)"), a hint, never a Check (`edit/subtree.ts` `standbyDevices`;
+      `parkedDevices` now parks only what no link of any state reaches). The engine already
+      passed it: `corp-hq-combined` with `telstar-switch#P11 ↔ hwlab2960s#P1` set to `down`
+      validates 0 errors through `POST /api/validate`; CV-PARK alone had failed Check. A switch
+      with an up uplink and a second, blocked one is simply attached. No validator contract change
+      (CV-PARK is canvas-side; NET-140 asks only whether any link names the switch).
+- [x] 7 — **A switch leg is address-less by default.** "Add a leg on…" (`document.ts` `attach`) and a
+      switch placed on a segment give it no `ip`; the address field stays, optional ("none
+      (optional management address)", NSW-080 says it is not deployed). A switch that has a
+      management address and moves to another segment takes the next free address of that CIDR from
+      `.1`, not `.10`. Hosts are numbered from `.10` as before. Live, a switch could not take a leg
+      on `transit-1` (10.254.0.0/29: "room for 0 more hosts from .10 upward").
+- [x] 8 — **Check rows resolve by identity.** After an edit the Checks tab still lists the last Check's
+      findings ("changed since check"), now resolved on the model that Check judged and followed
+      into the files on screen (`check.ts` `resolveFinding`): a link by its two ends (the k-th of
+      equal ones), a tap by its selector, a node, segment or conduit by name. A row whose object is
+      gone is greyed with no button (`data-gone`); the canvas pins resolve the same way. Before, a
+      row selected `twin_config.links[N]`, so after removing link 9 the row "link 8" could select
+      another link.
+- [x] 9 — **Finding and selecting devices.** The Hosts tab lists every node with its kind (routers,
+      switches with the segments they carry, hosts; "filter N nodes by name, kind, …"). Find matches
+      by name after an address, an entity key or a CIDR: an exact node name, an exact segment name,
+      then a piece of a node's name, then of a segment's, case-insensitive; the note counts the
+      matches (`model/search.ts` `findByName`). A hit, or a Hosts row, that a closed fold holds is
+      revealed: its segment's `+N more` / site fold, else its switch's host fold, opens, and the
+      view centres on it once drawn (`Canvas.tsx` `revealNode`). Live, the tab had no switches, Find
+      matched neither `sw-seg-10-80-16-0-20` nor `seg-10-80-16`, and a hit in a fold centred on nothing.
+- [x] 10 — **Keys act on the canvas only when it has the keyboard** (`Canvas.tsx` `keyOnCanvas`): a press
+      on the canvas focuses it; a key whose target is a panel (rails, popovers, the Add panel, Find,
+      the inspector), a dialog, a field, a button or anything outside the canvas is not the canvas's.
+      Live, typing with the focus outside a text field toggled labels and tools, and Ctrl+A selected
+      the page. Ctrl+A on the canvas selects its devices and hosts (the page's text never).
+
+      **Single-key shortcuts** (none fires off the canvas):
+
+      | Key | Does | Changes the twin-config |
+      |---|---|---|
+      | V / H | Select / Pan tool | no |
+      | Space (held) | pan while held | no |
+      | C | Connect tool (edit mode) | no (a drag with it does) |
+      | F | zoom to fit | no |
+      | + or = / - | zoom in / out | no |
+      | L | lock / unlock all positions | no |
+      | D | node detail: auto / compact / full | no |
+      | N | labels: selected / all / hidden | no |
+      | O | provenance overlay | no |
+      | / | Find a node | no |
+      | T | Light up traffic | no |
+      | A | the Add panel (edit mode) | no (a drop from it does) |
+      | Esc | close popovers and menus, leave a tool or carry, clear the selection (global: it only closes) | no |
+      | Delete / Backspace | remove the selection: nodes, segments, a leg, an annotation | **yes**, one undo step |
+      | Enter (while carrying a copy) | drop the copy parked | **yes**, one undo step |
+      | U (while carrying a copy) | toggle "same uplinks" for the copy | no |
+
+      Delete / Backspace and Enter during a carry are the single keys that write; both stay on the
+      canvas only, and Undo (Ctrl+Z) takes each back. Chords: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo /
+      redo, Ctrl+D carry a copy of the selected subtree, Ctrl+Enter Check, Ctrl+O Open, Ctrl+A select
+      all on the canvas.
+- [x] 6 — **One Connect drag, one trunk** (D13, in-guest 802.1Q, `docs/design/canvas-add-panel.md`
+      §8): router → switch gives the router its legs as before (A5) and writes ONE trunk link,
+      `vlans:` every segment the switch carries, `native` empty (set it in the Link panel; it then
+      rides untagged). The engine gives the router one NIC with a VyOS vif per segment. Re-dragging
+      over the per-segment links of before replaces them with the one trunk (one edit). A second
+      drag between the pair is refused ("a second uplink carrying the same segments would give
+      <router> two interfaces in one subnet", NSW-050). Only a VyOS router takes a VLAN trunk
+      (`subtree.ts` `vlanTrunkRouter`): another router keeps one link per segment, and a note says
+      so; switch its image to VyOS (`vyos@2026.06`) and drag again for the one trunk. Live it had
+      written `eth2..eth6 ↔ P1..P5`, one VLAN each.
+- [x] **Live (eyes), 2026-11-30**, headless on :8080 against a fresh Save as of `new-corp-v3`
+      (`corp-hq-r6`), no YAML: (1) Switch on `seg-10-80-16-0-20` named `telstar-switch` at the drop
+      (the popover showed `sw-seg-10-80-16-0-20`, took the typed name), renamed to `telstar-renamed`
+      and back: Check valid each time, nothing of the temporary name left. (2) Four address-less legs
+      on `telstar-switch`; `gw` set to `vyos@2026.06`; one Connect drag `gw` → `telstar-switch`: ONE
+      trunk `gw#eth1 ↔ telstar-switch#P1` carrying the five segments, native empty, Check valid.
+      (3) `hwlab2960s` on a new segment (card click, nothing selected), wired under `telstar-switch`
+      (`P11 ↔ P1`), set `down`: drawn dashed (`data-standby`), Check valid. (4) An empty
+      `Add a segment` removed, and a segment a `gw` → pane drag made (`gw`'s 15th leg) removed:
+      te.yaml parses equal before and after; the only byte change is `gw`'s `nets:` rewritten in
+      flow style by the add-and-remove round trip.
