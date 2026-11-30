@@ -1385,6 +1385,11 @@ function Invoke-AxrStep($Step, [int]$TimeoutS) {{
                      RedirectStandardOutput = $OutFile; RedirectStandardError = $ErrFile }}
             if ($Step.Args.Count -gt 0) {{ $sp['ArgumentList'] = $Step.Args }}
             $proc = Start-Process @sp
+            # Read the handle NOW: without it Windows PowerShell 5.1's
+            # `-PassThru -NoNewWindow` Process reports ExitCode = $null after
+            # WaitForExit(ms), and every exe step scored as failed (dev45
+            # 2026-11-30: klist purge "failed", so `klist get` never ran).
+            $null = $proc.Handle
             if (-not $proc.WaitForExit($TimeoutS * 1000)) {{
                 # `net use` prompts for credentials when Kerberos is refused and
                 # `gpupdate` can ask to log off; on a non-interactive SYSTEM task

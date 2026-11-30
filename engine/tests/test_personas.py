@@ -3247,6 +3247,16 @@ def test_windows_client_never_starts_a_line_with_an_operator():
     assert bad == []
 
 
+def test_windows_exe_steps_read_the_process_handle_before_waiting():
+    """dev45 2026-11-30: without `$proc.Handle` read right after `Start-Process -PassThru
+    -NoNewWindow`, PowerShell 5.1 reports ExitCode = $null after WaitForExit(ms) -- every exe
+    step (klist, nltest, net use, gpupdate) scored as failed and its invocation stopped."""
+    src = render_command_client_windows(_all_protos_persona(), instance_id="ws01-win",
+                                        peers=_WIN_PEERS, seed=7)
+    start = src.index("$proc = Start-Process @sp")
+    assert start < src.index("$null = $proc.Handle", start) < src.index("$proc.WaitForExit(", start)
+
+
 def test_windows_render_differs_across_seed_and_instance():
     p = _win_persona(Emit(proto="https", peer_role="web-tier"))
     a = render_command_client_windows(p, instance_id="ws01", peers={}, seed=1)
