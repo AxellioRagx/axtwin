@@ -1,8 +1,10 @@
 # A browser session on one keep-alive connection: the portal page and its CSS
 # and JS, think, a login form POST answered by a 302 and a cookie, the portal
 # again, think, then one large download (a PDF of download_bytes) with
-# Connection: close. Programmatic, so Host names the real peer; the POST
-# body is literal (its Content-Length is fixed: recompute it if it changes).
+# Connection: close. Programmatic, so Host names the real peer. Paths, names,
+# banner and headers are tunables whose defaults are the original literals
+# (design doc §14.3 T17); the POST body stays literal because its
+# Content-Length is fixed (a computed length needs a step-language form).
 app:
   id: http-session
   label: "HTTP session (keep-alive)"
@@ -13,27 +15,39 @@ app:
   real_server_ok: false          # a real server answers with its own lengths and paths
   source:
     program:
-      - { send_text: "GET / HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
-      - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx/1.22.1\r\nDate: Tue, 01 Dec 2026 09:15:02 GMT\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {page_bytes}\r\nConnection: keep-alive\r\n\r\n" }
-      - { reply: "3c21444f43545950452068746d6c3e0a3c68746d6c206c616e673d22656e223e3c686561643e3c6d65746120636861727365743d227574662d38223e3c7469746c653e436f727020506f7274616c3c2f7469746c653e3c6c696e6b2072656c3d227374796c6573686565742220687265663d222f7374617469632f6373732f736974652e637373223e3c736372697074207372633d222f7374617469632f6a732f6170702e6a73223e3c2f7363726970743e3c2f686561643e3c626f64793e0a", size: "{page_bytes}", fill: "3c703e517561727465726c7920666967757265732c20736572766963652073746174757320616e64207465616d206e6f7465732e3c2f703e0a" }
-      - { send_text: "GET /static/css/site.css HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: text/css,*/*;q=0.1\r\nReferer: http://{server_name}/\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
-      - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx/1.22.1\r\nDate: Tue, 01 Dec 2026 09:15:02 GMT\r\nContent-Type: text/css\r\nContent-Length: {css_bytes}\r\nConnection: keep-alive\r\n\r\n" }
+      - { send_text: "GET {home_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: {accept}\r\nAccept-Language: {accept_language}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
+      - { reply_text: "HTTP/1.1 200 OK\r\nServer: {server_banner}\r\nDate: Tue, 01 Dec 2026 09:15:02 GMT\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {page_bytes}\r\nConnection: keep-alive\r\n\r\n" }
+      - { reply_text: "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{page_title}</title><link rel=\"stylesheet\" href=\"{css_path}\"><script src=\"{js_path}\"></script></head><body>\n", size: "{page_bytes}", fill: "3c703e517561727465726c7920666967757265732c20736572766963652073746174757320616e64207465616d206e6f7465732e3c2f703e0a" }
+      - { send_text: "GET {css_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: text/css,*/*;q=0.1\r\nReferer: http://{server_name}{home_path}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
+      - { reply_text: "HTTP/1.1 200 OK\r\nServer: {server_banner}\r\nDate: Tue, 01 Dec 2026 09:15:02 GMT\r\nContent-Type: text/css\r\nContent-Length: {css_bytes}\r\nConnection: keep-alive\r\n\r\n" }
       - { reply: "2f2a20736974652e637373202a2f0a", size: "{css_bytes}", fill: "626f64797b6d617267696e3a303b666f6e742d66616d696c793a73616e732d73657269667d2e6e617620617b636f6c6f723a233234357d0a" }
-      - { send_text: "GET /static/js/app.js HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nReferer: http://{server_name}/\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
-      - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx/1.22.1\r\nDate: Tue, 01 Dec 2026 09:15:02 GMT\r\nContent-Type: application/javascript\r\nContent-Length: {js_bytes}\r\nConnection: keep-alive\r\n\r\n" }
+      - { send_text: "GET {js_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nReferer: http://{server_name}{home_path}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
+      - { reply_text: "HTTP/1.1 200 OK\r\nServer: {server_banner}\r\nDate: Tue, 01 Dec 2026 09:15:02 GMT\r\nContent-Type: application/javascript\r\nContent-Length: {js_bytes}\r\nConnection: keep-alive\r\n\r\n" }
       - { reply: "2f2a206170702e6a73202a2f0a", size: "{js_bytes}", fill: "66756e6374696f6e20696e697428297b646f63756d656e742e717565727953656c6563746f72416c6c28272e6e6176206127292e666f72456163682866756e6374696f6e2861297b612e6164644576656e744c697374656e65722827636c69636b272c747261636b297d297d0a" }
       - { delay_ms: "{think_ms}" }
-      - { send_text: "POST /login HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nReferer: http://{server_name}/\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 77\r\nConnection: keep-alive\r\n\r\nusername=j.doe&password=Winter2026%21&csrf_token=8c1f0e2a9b7d4f63&remember=on" }
-      - { reply_text: "HTTP/1.1 302 Found\r\nServer: nginx/1.22.1\r\nDate: Tue, 01 Dec 2026 09:15:03 GMT\r\nLocation: /portal/\r\nSet-Cookie: session=6f1c2e9a4b7d40c3a8e5f2b1d9c07e64; Path=/; HttpOnly\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n" }
-      - { send_text: "GET /portal/ HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nReferer: http://{server_name}/\r\nCookie: session=6f1c2e9a4b7d40c3a8e5f2b1d9c07e64\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
-      - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx/1.22.1\r\nDate: Tue, 01 Dec 2026 09:15:03 GMT\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {page_bytes}\r\nConnection: keep-alive\r\n\r\n" }
-      - { reply: "3c21444f43545950452068746d6c3e0a3c68746d6c206c616e673d22656e223e3c686561643e3c6d65746120636861727365743d227574662d38223e3c7469746c653e436f727020506f7274616c3c2f7469746c653e3c6c696e6b2072656c3d227374796c6573686565742220687265663d222f7374617469632f6373732f736974652e637373223e3c736372697074207372633d222f7374617469632f6a732f6170702e6a73223e3c2f7363726970743e3c2f686561643e3c626f64793e0a", size: "{page_bytes}", fill: "3c703e517561727465726c7920666967757265732c20736572766963652073746174757320616e64207465616d206e6f7465732e3c2f703e0a" }
+      - { send_text: "POST {login_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: {accept}\r\nReferer: http://{server_name}{home_path}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 77\r\nConnection: keep-alive\r\n\r\nusername=j.doe&password=Winter2026%21&csrf_token=8c1f0e2a9b7d4f63&remember=on" }
+      - { reply_text: "HTTP/1.1 302 Found\r\nServer: {server_banner}\r\nDate: Tue, 01 Dec 2026 09:15:03 GMT\r\nLocation: {portal_path}\r\nSet-Cookie: {cookie_name}=6f1c2e9a4b7d40c3a8e5f2b1d9c07e64; Path=/; HttpOnly\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n" }
+      - { send_text: "GET {portal_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: {accept}\r\nReferer: http://{server_name}{home_path}\r\nCookie: {cookie_name}=6f1c2e9a4b7d40c3a8e5f2b1d9c07e64\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n" }
+      - { reply_text: "HTTP/1.1 200 OK\r\nServer: {server_banner}\r\nDate: Tue, 01 Dec 2026 09:15:03 GMT\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {page_bytes}\r\nConnection: keep-alive\r\n\r\n" }
+      - { reply_text: "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{page_title}</title><link rel=\"stylesheet\" href=\"{css_path}\"><script src=\"{js_path}\"></script></head><body>\n", size: "{page_bytes}", fill: "3c703e517561727465726c7920666967757265732c20736572766963652073746174757320616e64207465616d206e6f7465732e3c2f703e0a" }
       - { delay_ms: "{think_ms}" }
-      - { send_text: "GET /downloads/q4-report.pdf HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nReferer: http://{server_name}/portal/\r\nCookie: session=6f1c2e9a4b7d40c3a8e5f2b1d9c07e64\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n" }
-      - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx/1.22.1\r\nDate: Tue, 01 Dec 2026 09:15:04 GMT\r\nContent-Type: application/pdf\r\nContent-Length: {download_bytes}\r\nContent-Disposition: attachment; filename=\"q4-report.pdf\"\r\nConnection: close\r\n\r\n" }
+      - { send_text: "GET {download_dir}{download_name} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nReferer: http://{server_name}{portal_path}\r\nCookie: {cookie_name}=6f1c2e9a4b7d40c3a8e5f2b1d9c07e64\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n" }
+      - { reply_text: "HTTP/1.1 200 OK\r\nServer: {server_banner}\r\nDate: Tue, 01 Dec 2026 09:15:04 GMT\r\nContent-Type: application/pdf\r\nContent-Length: {download_bytes}\r\nContent-Disposition: attachment; filename=\"{download_name}\"\r\nConnection: close\r\n\r\n" }
       - { reply: "255044462d312e370a25e2e3cfd30a", size: "{download_bytes}", fill: "30203020302052472031207720373220373230206d2035343020373230206c20530a" }
   tunables:
-    user_agent:     { default: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0" }
+    user_agent:      { default: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0" }
+    accept:          { default: "text/html,application/xhtml+xml,*/*;q=0.8" }
+    accept_language: { default: "en-US,en;q=0.5" }
+    server_banner:   { default: "nginx/1.22.1" }   # the Server: header (Zeek files it as software)
+    page_title:      { default: "Corp Portal" }
+    home_path:       { default: "/" }
+    css_path:        { default: "/static/css/site.css" }
+    js_path:         { default: "/static/js/app.js" }
+    login_path:      { default: "/login" }
+    portal_path:     { default: "/portal/" }
+    download_dir:    { default: "/downloads/" }
+    download_name:   { default: "q4-report.pdf" }
+    cookie_name:     { default: "session" }
     page_bytes:     { default: 12288, min: 512, max: 1048576 }
     css_bytes:      { default: 6144, min: 128, max: 1048576 }
     js_bytes:       { default: 24576, min: 128, max: 1048576 }
