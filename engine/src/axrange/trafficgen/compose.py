@@ -9,6 +9,7 @@ plan.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Optional
 
@@ -128,7 +129,7 @@ def compose_generator_ops(
         for ln in g.document["lines"]:
             for t in ln["templates"]:
                 if "pcap" in t:
-                    files.append({"app": t["app"], **t["pcap"]})
+                    files.append({"app": t["app"], **({"form": t["form"]} if "form" in t else {}), **t["pcap"]})
         gscope = {"generator": h}
         prov = add(_op(pid, "provision-generator", gscope, {
             "generator": h, "legs": {str(leg.index): leg.segment for leg in g.legs},
@@ -142,6 +143,28 @@ def compose_generator_ops(
             "document_sha256": g.document_sha256(),
         }, vmid), [load])
     return added
+
+
+class ReplayFileError(ValueError):
+    """A planned replay file is not installed, or changed since the plan."""
+
+
+def replay_files(entries: list[dict[str, Any]], apps: dict[str, Any]) -> dict[str, bytes]:
+    """`provision-generator`'s `files` (`{app, form?, name, sha256}` per
+    replayed template) -> {pushed name: bytes}, read from the installed apps.
+    Refuses a missing app, form or capture, and a capture whose sha256 differs
+    from the plan's."""
+    out: dict[str, bytes] = {}
+    for f in entries:
+        app = apps.get(f["app"])
+        form = (app.form(f["form"]) if "form" in f else app.forms[0]) if app is not None else None
+        if form is None or form.pcap is None:
+            raise ReplayFileError(f"replay file {f['name']!r} of app {f['app']!r} is not installed")
+        data = form.pcap.read_bytes()
+        if hashlib.sha256(data).hexdigest() != f["sha256"]:
+            raise ReplayFileError(f"app {f['app']!r}: capture {f['name']!r} changed since the plan (re-plan)")
+        out[f["name"]] = data
+    return out
 
 
 def describe(tg_plan: Any) -> str:

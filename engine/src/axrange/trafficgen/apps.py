@@ -13,8 +13,13 @@ names an installed app" are validator checks):
 
 * `app.id` equals the directory name;
 * `label`, `proto`, `transport` (`tcp` | `udp`), `port` (1-65535) present;
-* exactly one of `source.program` / `source.pcap`; a pcap file exists beside
-  `app.yaml` and stays inside the app's directory;
+* exactly one of `source.program` / `source.pcap` / `source.forms`; a pcap
+  file exists beside `app.yaml` and stays inside the app's directory;
+* `forms` (several variants of one conversation, each played as its own
+  template with a share of the app's rate): a non-empty list of `{name,
+  weight, program | pcap}`, names unique, weights > 0; with two or more forms
+  each must open with a client message and the forms must differ in its
+  first bytes (the server tells them apart by those bytes, `trafficgen.l7`);
 * every program step has exactly one action key (`send`, `reply`,
   `send_text`, `reply_text`, `recv`, `delay_ms`), hex is hex, `size` / `fill`
   only on send/reply steps, `fill` given whenever `size` is;
@@ -47,10 +52,23 @@ _APP_KEYS = {"id", "label", "blurb", "proto", "transport", "port", "real_server_
              "source", "tunables", "provenance"}
 _HEX = re.compile(r"^(?:[0-9a-fA-F]{2})*$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_FORM = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 
 
 class AppSchemaError(ValueError):
     """One app file breaks a shape rule; the message names the file."""
+
+
+@dataclass(frozen=True)
+class Form:
+    """One variant of an app's conversation: a program or a one-flow capture.
+    A single-source app (`source.program` / `source.pcap`) has one form named
+    after the app."""
+    name: str
+    weight: float
+    kind: str                                # "program" | "pcap"
+    program: tuple[dict[str, Any], ...] = ()
+    pcap: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -71,22 +89,67 @@ class TrafficApp:
     transport: str
     port: int
     real_server_ok: bool
-    source_kind: str                         # "program" | "pcap"
-    program: tuple[dict[str, Any], ...] = ()
-    pcap: Optional[Path] = None
+    source_kind: str                         # "program" | "pcap" | "forms"
+    program: tuple[dict[str, Any], ...] = ()  # single-source program apps only
+    pcap: Optional[Path] = None              # single-source pcap apps only
     tunables: dict[str, Tunable] = field(default_factory=dict)
     provenance: str = ""
     path: Optional[Path] = None              # the app.yaml
+    forms: tuple[Form, ...] = ()             # always >= 1 (a single source is one form)
 
     def placeholders(self) -> set[str]:
-        """Every `{name}` the program's text steps and sizes use."""
+        """Every `{name}` the programs' text steps, sizes and delays use."""
         out: set[str] = set()
-        for st in self.program:
-            for k in ("send_text", "reply_text", "size", "delay_ms"):
-                v = st.get(k)
-                if isinstance(v, str):
-                    out |= _fields(v)
+        for f in self.forms:
+            for st in f.program:
+                for k in ("send_text", "reply_text", "size", "recv", "delay_ms"):
+                    v = st.get(k)
+                    if isinstance(v, str):
+                        out |= _fields(v)
         return out
+
+    def form(self, name: str) -> Optional[Form]:
+        return next((f for f in self.forms if f.name == name), None)
+
+    def default_values(self, peer: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Tunable defaults plus the peer placeholders (`peer`, or stand-ins)."""
+        vals: dict[str, Any] = {k: t.default for k, t in self.tunables.items()}
+        vals.update(peer or {"server_name": "server", "server_ip": "192.0.2.2", "client_ip": "192.0.2.1"})
+        return vals
+
+
+def render_steps(program: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+                 values: dict[str, Any]) -> list[dict[str, Any]]:
+    """A program with every placeholder filled: text steps become hex, sizes,
+    receives and delays become integers. The generic profile sees only `send` /
+    `reply` (hex, optional `size` + `fill`), `recv` and `delay_ms`."""
+    out = []
+    for st in program:
+        st = dict(st)
+        r: dict[str, Any] = {}
+        for k in ("send_text", "reply_text"):
+            if k in st:
+                r[k.split("_")[0]] = st.pop(k).format(**values).encode().hex()
+        for k in ("send", "reply"):
+            if k in st:
+                r[k] = st.pop(k)
+        for k in ("size", "recv", "delay_ms"):
+            if k in st:
+                r[k] = int(str(st.pop(k)).format(**values))
+        if "fill" in st:
+            r["fill"] = st.pop("fill")
+        out.append(r)
+    return out
+
+
+def form_first_message(app: TrafficApp, form: Form, values: Optional[dict[str, Any]] = None) -> Optional[bytes]:
+    """The client's first message in `form` (rendered with `values`, default
+    the app's defaults); None when the server speaks first."""
+    from axrange.trafficgen.l7 import first_client_message, pcap_first_client_payload
+
+    if form.kind == "pcap":
+        return pcap_first_client_payload(form.pcap) if form.pcap else None
+    return first_client_message(render_steps(form.program, values or app.default_values()))
 
 
 def _fields(text: str) -> set[str]:
@@ -212,36 +275,78 @@ def load_app(path: str | Path) -> TrafficApp:
         raise AppSchemaError(f"tunables {clash} shadow peer placeholders {sorted(PEER_PLACEHOLDERS)}")
     src = body.get("source")
     if not isinstance(src, dict):
-        raise AppSchemaError("app.source is required (a mapping with program or pcap)")
-    kinds = [k for k in ("program", "pcap") if k in src]
-    if len(kinds) != 1 or set(src) - {"program", "pcap"}:
-        raise AppSchemaError(f"app.source needs exactly one of program / pcap, got {sorted(src)}")
-    program: tuple[dict[str, Any], ...] = ()
-    pcap: Optional[Path] = None
-    if kinds[0] == "program":
-        steps = src["program"]
-        if not isinstance(steps, list) or not steps:
-            raise AppSchemaError("app.source.program must be a non-empty list of steps")
-        program = tuple(_load_step(i, st, transport) for i, st in enumerate(steps))
+        raise AppSchemaError("app.source is required (a mapping with program, pcap or forms)")
+    kinds = [k for k in ("program", "pcap", "forms") if k in src]
+    if len(kinds) != 1 or set(src) - {"program", "pcap", "forms"}:
+        raise AppSchemaError(f"app.source needs exactly one of program / pcap / forms, got {sorted(src)}")
+    if kinds[0] == "forms":
+        raw_forms = src["forms"]
+        if not isinstance(raw_forms, list) or not raw_forms:
+            raise AppSchemaError("app.source.forms must be a non-empty list of {name, weight, program | pcap}")
+        forms = tuple(_load_form(i, f, path, transport) for i, f in enumerate(raw_forms))
+        dup = sorted({f.name for f in forms if sum(g.name == f.name for g in forms) > 1})
+        if dup:
+            raise AppSchemaError(f"app.source.forms: name(s) {dup} appear more than once")
     else:
-        name = src["pcap"]
-        if not isinstance(name, str) or not name:
-            raise AppSchemaError("app.source.pcap must be a file name")
-        pcap = (path.parent / name).resolve()
-        if path.parent.resolve() not in pcap.parents:
-            raise AppSchemaError(f"app.source.pcap {name!r} must stay inside the app's directory")
-        if not pcap.is_file():
-            raise AppSchemaError(f"app.source.pcap {name!r} does not exist beside app.yaml")
+        forms = (_load_source(f"app.source.{kinds[0]}", kinds[0], src[kinds[0]], aid, 1.0, path, transport),)
+    single = forms[0] if kinds[0] != "forms" else None
     app = TrafficApp(
         id=aid, label=body["label"].strip(), blurb=str(body.get("blurb") or "").strip(),
         proto=body["proto"].strip(), transport=transport, port=port, real_server_ok=rso,
-        source_kind=kinds[0], program=program, pcap=pcap, tunables=tunables,
-        provenance=str(body.get("provenance") or "").strip(), path=path,
+        source_kind=kinds[0], program=single.program if single else (),
+        pcap=single.pcap if single else None, tunables=tunables,
+        provenance=str(body.get("provenance") or "").strip(), path=path, forms=forms,
     )
     missing = sorted(app.placeholders() - set(tunables) - PEER_PLACEHOLDERS)
     if missing:
         raise AppSchemaError(f"placeholder(s) {missing} are neither tunables nor peer placeholders")
+    if len(forms) > 1:
+        from axrange.trafficgen.l7 import l7_offsets
+
+        firsts = [form_first_message(app, f) for f in forms]
+        late = [f.name for f, m in zip(forms, firsts) if m is None]
+        if late:
+            raise AppSchemaError(f"app.source.forms {late}: with several forms every form must open with a "
+                                 "client message (the server tells forms apart by its first bytes)")
+        if l7_offsets(firsts) is None:
+            raise AppSchemaError("app.source.forms: two forms open with the same bytes; the server could not "
+                                 "tell them apart")
     return app
+
+
+def _load_source(what: str, kind: str, raw: Any, name: str, weight: float, path: Path, transport: str) -> Form:
+    if kind == "program":
+        if not isinstance(raw, list) or not raw:
+            raise AppSchemaError(f"{what} must be a non-empty list of steps")
+        return Form(name=name, weight=weight, kind="program",
+                    program=tuple(_load_step(i, st, transport) for i, st in enumerate(raw)))
+    if not isinstance(raw, str) or not raw:
+        raise AppSchemaError(f"{what} must be a file name")
+    pcap = (path.parent / raw).resolve()
+    if path.parent.resolve() not in pcap.parents:
+        raise AppSchemaError(f"{what} {raw!r} must stay inside the app's directory")
+    if not pcap.is_file():
+        raise AppSchemaError(f"{what} {raw!r} does not exist beside app.yaml")
+    return Form(name=name, weight=weight, kind="pcap", pcap=pcap)
+
+
+def _load_form(i: int, raw: Any, path: Path, transport: str) -> Form:
+    w = f"app.source.forms[{i}]"
+    if not isinstance(raw, dict):
+        raise AppSchemaError(f"{w} must be a mapping {{name, weight, program | pcap}}")
+    unknown = sorted(set(raw) - {"name", "weight", "program", "pcap"})
+    if unknown:
+        raise AppSchemaError(f"{w} has unknown key(s) {unknown}")
+    name = raw.get("name")
+    if not isinstance(name, str) or not _FORM.match(name):
+        raise AppSchemaError(f"{w}.name {name!r} must be lowercase letters, digits, '.' and '-'")
+    weight = raw.get("weight", 1)
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight <= 0:
+        raise AppSchemaError(f"{w}.weight must be a number > 0, got {weight!r}")
+    kinds = [k for k in ("program", "pcap") if k in raw]
+    if len(kinds) != 1:
+        raise AppSchemaError(f"{w} needs exactly one of program / pcap")
+    return _load_source(f"{w}.{kinds[0]}", kinds[0], raw[kinds[0]], name, float(weight), path, transport)
 
 
 def app_dirs() -> list[Path]:

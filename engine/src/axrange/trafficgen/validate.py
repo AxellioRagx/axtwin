@@ -19,16 +19,16 @@ from axrange.validator.finding import Finding
 _WIRE_OVERHEAD = 1.15
 
 
-def app_bytes(app: Any) -> int:
-    """Payload bytes one connection of `app` carries, with tunable defaults:
-    every send/reply step (padded size when larger) and every recv; for a
-    replayed capture, the capture file's size (an upper bound)."""
-    if app.source_kind == "pcap":
-        return app.pcap.stat().st_size if app.pcap else 0
-    vals = {k: t.default for k, t in app.tunables.items()}
-    vals.update(server_name="x" * 24, server_ip="255.255.255.255", client_ip="255.255.255.255")
+def form_bytes(app: Any, form: Any) -> int:
+    """Payload bytes one connection of one form carries, with tunable
+    defaults: every send/reply step (padded size when larger) and every recv;
+    for a replayed capture, the capture file's size (an upper bound)."""
+    if form.kind == "pcap":
+        return form.pcap.stat().st_size if form.pcap else 0
+    vals = app.default_values({"server_name": "x" * 24, "server_ip": "255.255.255.255",
+                               "client_ip": "255.255.255.255"})
     total = 0
-    for st in app.program:
+    for st in form.program:
         n = 0
         if "send" in st or "reply" in st:
             n = len(st.get("send") or st.get("reply")) // 2
@@ -40,6 +40,13 @@ def app_bytes(app: Any) -> int:
             n = max(n, int(str(st["size"]).format(**vals)))
         total += n
     return total
+
+
+def app_bytes(app: Any) -> int:
+    """Payload bytes of one connection of `app`: its forms' bytes weighted by
+    their share of the app's rate."""
+    total_w = sum(f.weight for f in app.forms) or 1.0
+    return int(round(sum(form_bytes(app, f) * f.weight for f in app.forms) / total_w))
 
 
 def mix_shares(persona: Any) -> list[tuple[str, float]]:

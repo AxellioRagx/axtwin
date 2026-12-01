@@ -178,7 +178,7 @@ def validate_persona(
 
 
 def _mix_findings(persona: Any, apps: dict[str, Any] | None) -> list[Finding]:
-    """PSN-120..140 (2026-11-24, T1, `trafficgen/SPEC.md`): the app-mix shape
+    """PSN-120..150 (2026-11-24, T1, `trafficgen/SPEC.md`): the app-mix shape
     of a `trex-astf` persona. `apps` defaults to the installed traffic apps."""
     pid = persona.id
     mix = getattr(persona, "mix", ())
@@ -205,6 +205,40 @@ def _mix_findings(persona: Any, apps: dict[str, Any] | None) -> list[Finding]:
         if (app.proto, app.port) not in emitted:
             out.append(make_finding("PSN-140", persona_id=pid, index=i, app=e.app,
                                     proto=app.proto, port=app.port))
+    out.extend(_shared_port_findings(pid, mix, apps))
+    return out
+
+
+def _shared_port_findings(pid: str, mix: Any, apps: dict[str, Any]) -> list[Finding]:
+    """PSN-150 (2026-12-01, `trafficgen/SPEC.md`): every template a mix puts on
+    one (transport, port) -- each form of each app there -- opens with a
+    client message, and the messages differ in their first bytes, so the
+    generator's server can associate each by `l7_map` (`trafficgen.l7`)."""
+    from axrange.trafficgen.apps import form_first_message  # noqa: PLC0415 -- lazy, like list_apps
+    from axrange.trafficgen.l7 import l7_offsets  # noqa: PLC0415
+
+    by_port: dict[tuple[str, int], list[tuple[str, bytes | None]]] = {}
+    for e in mix:
+        app = apps.get(e.app)
+        if app is None or e.weight <= 0:
+            continue                         # PSN-130 already says so
+        for f in app.forms:
+            name = app.id if len(app.forms) == 1 else f"{app.id}/{f.name}"
+            by_port.setdefault((app.transport, app.port), []).append((name, form_first_message(app, f)))
+    out: list[Finding] = []
+    for (transport, port), group in sorted(by_port.items()):
+        if len(group) < 2:
+            continue
+        names = ", ".join(n for n, _ in group)
+        late = [n for n, m in group if m is None]
+        if late:
+            why = f"{', '.join(late)} open(s) with a server message, so the server cannot tell the templates apart"
+        elif l7_offsets([m for _, m in group]) is None:
+            why = "two of them open with the same bytes"
+        else:
+            continue
+        out.append(make_finding("PSN-150", persona_id=pid, transport=transport, port=port,
+                                templates=names, why=why))
     return out
 
 

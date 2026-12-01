@@ -2465,7 +2465,8 @@ class TrafficAppDTO(BaseModel):
     transport: str
     port: int
     real_server_ok: bool
-    source_kind: str  # program | pcap
+    source_kind: str  # program | pcap | forms
+    forms: list[str] = []  # form names (a single-source app has one, named after it)
     tunables: dict[str, dict[str, Any]] = {}
     provenance: str = ""
     used_by: list[str] = []  # app-mix persona ids that name it

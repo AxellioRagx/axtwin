@@ -766,6 +766,12 @@ _RULES_LIST: list[Rule] = [
        "Every mix[] app's (proto, port) appears in the persona's emits",
        description="The canvas filters mixes by `emits` against a peer's role; an app the emits do not name would be invisible to that filter.",
        message_template="Persona '{persona_id}' mix[{index}] app '{app}' sends {proto}/{port}, which no emits[] entry names"),
+    _R("PSN-150", RuleCategory.PERSONA, ERR, 4,
+       "Templates of a mix that share a port open with a client message whose first bytes differ",
+       description="TRex refuses two server templates on one port and address range unless it can tell them apart "
+                   "by the client's first bytes (`l7_map`, trafficgen/l7.py). Every form of every mix app on one "
+                   "(transport, port) must open with a client message, and those messages must differ.",
+       message_template="Persona '{persona_id}': {transport}/{port} carries {templates}; {why}"),
     _R("TGN-010", RuleCategory.PERSONA, ERR, 4,
        "A traffic line's from group has emulated instances",
        description="TRex sends only from emulated addresses; it cannot send from a real VM's address.",
@@ -874,6 +880,7 @@ assert _BY_CAT[RuleCategory.CLUSTER] == 8, _BY_CAT  # +CLU-080 native switches
 assert _BY_CAT[RuleCategory.NATIVE_SWITCH] == 8, _BY_CAT  # NSW-020..090, 2026-11-12
 # PSN-010..090 persona library 2026-07-24; +PSN-100/110 (transport +
 # peer_scope enums) with the high-volume persona wave, 2026-07-28; +PSN-120..140
-# (app mixes) and TGN-010..070 (traffic lines), trafficgen T1/T2, 2026-11-24.
-assert _BY_CAT[RuleCategory.PERSONA] == 21, _BY_CAT
-assert sum(_BY_CAT.values()) == 143  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24)
+# (app mixes) and TGN-010..070 (traffic lines), trafficgen T1/T2, 2026-11-24; +PSN-150
+# (templates sharing a port), 2026-12-01.
+assert _BY_CAT[RuleCategory.PERSONA] == 22, _BY_CAT
+assert sum(_BY_CAT.values()) == 144  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01)

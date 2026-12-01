@@ -67,7 +67,7 @@ app:
   transport: tcp                 # tcp | udp
   port: 80                       # default server port; a line may override
   real_server_ok: true           # the client end works against a real server
-  source:                        # exactly one of program | pcap
+  source:                        # exactly one of program | pcap | forms
     program:
       - { send_text: "GET {path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nConnection: close\r\n\r\n" }
       - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: {resp_bytes}\r\n\r\n" }
@@ -79,6 +79,28 @@ app:
     think_ms:   { default: 0, min: 0, max: 60000 }
   provenance: "Hand-written request/response, nginx-shaped."
 ```
+
+**Forms.** `source.forms` (instead of `program` / `pcap`) lists several
+variants of one conversation: `[{name, weight (default 1), program | pcap}]`.
+Each form is planned as its own template with `weight / sum(weights)` of the
+app's share of the line's rate (so every flow of a form is still
+byte-identical, but a line plays several). A single-source app is one form
+named after the app. With two or more forms every form opens with a client
+message and the forms differ in its first bytes (below); the loader refuses
+anything else.
+
+**Several templates on one port.** TRex v3.08 refuses two server templates on
+one port and address range ("Server for UDP port 53: new IP range ...
+overlaps"). When a line carries several templates on one (transport, port),
+the planner gives them `l7_offsets` and the generic profile associates each
+by the client's first message at those bytes (`ASTFAssociationRule(l7_map=
+{"offset": [...]})`; `trafficgen/l7.py`). The offsets are the fewest (greedy,
+at most 8) at which every template's first message differs; the release
+refuses a collision ("already registered"). This needs the client to speak
+first, so a server-first app (a banner: SMTP, MySQL) must have its port to
+itself within a mix (PSN-150). Verified with `astf-sim --full` and Zeek
+2026-12-01: 3 UDP templates on 53, 8 replayed TLS captures on 443 and 2 HTTP
+programs on 80, every reply from its own server template, every flow `SF`.
 
 Program steps (the driver's step language): `send` / `reply` (hex),
 `recv: <n>`, `size` / `fill` padding, `send_text` / `reply_text` (UTF-8 with
@@ -103,6 +125,7 @@ tfc plan), against the twin's te file read through `trafficgen.twin.TwinView`.
 | PSN-120 | a `trex-astf` persona has exactly one of `mix` / `knobs.side`; `mix` only on `trex-astf` |
 | PSN-130 | every `mix[].app` is installed; weights > 0 |
 | PSN-140 | every app's (proto, port) appears in the mix's `emits` |
+| PSN-150 | every template the mix puts on one (transport, port) (each form of each app there) opens with a client message, and those messages differ in their first bytes |
 | TGN-010 | a line's `from` group has emulated instances |
 | TGN-020 | a line's `to` group has emulated instances (no line to a real server in this phase) |
 | TGN-030 | every emulated group, line end, external segment and mix resolves |

@@ -27,6 +27,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 from axrange.trafficgen.addresses import Allocator, Instance, allocate, group_segment
+from axrange.trafficgen.apps import render_steps
+from axrange.trafficgen.l7 import first_client_message, l7_offsets, pcap_first_client_payload
 from axrange.trafficgen.twin import TwinView
 from axrange.trafficgen.validate import mix_shares
 
@@ -94,40 +96,53 @@ def sizing(pairs: int, legs: int) -> tuple[int, int]:
     return 1 + math.ceil(pairs / 4), math.ceil((2 + 0.1 * legs) * 1024)
 
 
-def _render_steps(app: Any, values: dict[str, Any]) -> list[dict[str, Any]]:
-    """An app's program with every placeholder filled: text steps become hex,
-    sizes and delays become integers. The generic profile sees only `send` /
-    `reply` (hex, optional `size` + `fill`), `recv` and `delay_ms`."""
-    out = []
-    for st in app.program:
-        st = dict(st)
-        r: dict[str, Any] = {}
-        for k in ("send_text", "reply_text"):
-            if k in st:
-                r[k.split("_")[0]] = st.pop(k).format(**values).encode().hex()
-        for k in ("send", "reply"):
-            if k in st:
-                r[k] = st.pop(k)
-        for k in ("size", "recv", "delay_ms"):
-            if k in st:
-                r[k] = int(str(st.pop(k)).format(**values))
-        if "fill" in st:
-            r["fill"] = st.pop("fill")
-        out.append(r)
-    return out
-
-
-def _template(app: Any, share: float, line: Any, values: dict[str, Any]) -> dict[str, Any]:
+def _template(app: Any, form: Any, share: float, line: Any, values: dict[str, Any]) -> dict[str, Any]:
     t: dict[str, Any] = {
         "app": app.id, "proto": app.proto, "transport": app.transport, "port": app.port,
         "share": round(share, 6), "cps": round(line.rate_cps * share, 6),
     }
-    if app.source_kind == "pcap":
-        data = app.pcap.read_bytes()
-        t["pcap"] = {"name": f"{app.id}--{app.pcap.name}", "sha256": hashlib.sha256(data).hexdigest()}
+    if app.source_kind == "forms":
+        t["form"] = form.name
+    if form.kind == "pcap":
+        data = form.pcap.read_bytes()
+        name = f"{app.id}--{form.name}.pcap" if app.source_kind == "forms" else f"{app.id}--{form.pcap.name}"
+        t["pcap"] = {"name": name, "sha256": hashlib.sha256(data).hexdigest()}
     else:
-        t["program"] = _render_steps(app, values)
+        t["program"] = render_steps(form.program, values)
     return t
+
+
+def _associate_by_content(line_id: str, templates: list[dict[str, Any]], apps: dict[str, Any]) -> None:
+    """Templates of one line sharing a (transport, port) get `l7_offsets`: the
+    server associates each by the client's first bytes there (`trafficgen.l7`;
+    TRex refuses two templates on one port and address range otherwise)."""
+    by_port: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for t in templates:
+        by_port.setdefault((t["transport"], t["port"]), []).append(t)
+    for (transport, port), group in by_port.items():
+        if len(group) < 2:
+            continue
+        firsts = []
+        for t in group:
+            if "pcap" in t:
+                app = apps[t["app"]]
+                form = app.form(t["form"]) if "form" in t else app.forms[0]
+                firsts.append(pcap_first_client_payload(form.pcap))
+            else:
+                firsts.append(first_client_message(t["program"]))
+        names = [t["app"] + (f"/{t['form']}" if "form" in t else "") for t in group]
+        late = [n for n, m in zip(names, firsts) if m is None]
+        if late:
+            raise TrafficGenPlanError(
+                f"line {line_id!r}: {len(group)} templates share {transport}/{port} but {late} open with a "
+                "server message; the server can only tell templates on one port apart by the client's first "
+                "bytes (PSN-150)")
+        offs = l7_offsets(firsts)
+        if offs is None:
+            raise TrafficGenPlanError(
+                f"line {line_id!r}: templates {names} on {transport}/{port} open with the same bytes (PSN-150)")
+        for t in group:
+            t["l7_offsets"] = offs
 
 
 def _ip_range(insts: list[Instance]) -> list[str]:
@@ -193,9 +208,11 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
             templates = []
             for app_id, share in mix_shares(p):
                 app = apps[app_id]
-                vals = {k: t.default for k, t in app.tunables.items()}
-                vals.update(values_base)
-                templates.append(_template(app, share, ln, vals))
+                vals = app.default_values(values_base)
+                total_w = sum(f.weight for f in app.forms)
+                for form in app.forms:
+                    templates.append(_template(app, form, share * form.weight / total_w, ln, vals))
+            _associate_by_content(ln.id, templates, apps)
             doc_lines.append({
                 "id": ln.id, "from": ln.from_group, "to": ln.to_group, "mix": ln.mix,
                 "rate_cps": ln.rate_cps, "max_concurrent": ln.max_concurrent,

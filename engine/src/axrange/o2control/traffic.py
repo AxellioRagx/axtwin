@@ -1581,18 +1581,12 @@ class PersonaBackend:
         try:
             if name == "provision-generator":
                 from axrange.trafficgen.apps import list_apps
+                from axrange.trafficgen.compose import ReplayFileError, replay_files
 
-                apps = list_apps()[0]
-                files = {}
-                for f in inp.get("files") or []:
-                    app = apps.get(f["app"])
-                    if app is None or app.pcap is None:
-                        raise PersonaDriverError(f"replay file for app {f['app']!r} is not installed")
-                    data = app.pcap.read_bytes()
-                    import hashlib as _h
-                    if _h.sha256(data).hexdigest() != f["sha256"]:
-                        raise PersonaDriverError(f"app {f['app']!r}: capture changed since the plan (re-plan)")
-                    files[f["name"]] = data
+                try:
+                    files = replay_files(inp.get("files") or [], list_apps()[0])
+                except ReplayFileError as e:
+                    raise PersonaDriverError(str(e)) from e
                 doc = _json.dumps(inp["document"], sort_keys=True, indent=1)
                 res = drv.provision(ga, vmid, document_json=doc, legs=self._leg_macs(node, vmid, inp["legs"]),
                                     files=files)

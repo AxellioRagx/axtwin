@@ -12,7 +12,9 @@ so it imports nothing from axrange. Loaded per line by the in-VM wrapper:
 with a fake `api`.
 
 Caps enforced here (T2): each template's `cps` is the line's `rate_cps` times
-the app's share, and TRex's scheduler holds it. Concurrency and Mbps have no
+the app's share (an app's forms split its share), and TRex's scheduler holds
+it. Templates sharing a port carry `l7_offsets` and are associated by the
+client's first bytes (`l7_map`). Concurrency and Mbps have no
 per-profile knob in ASTF; the wrapper's controller enforces them by lowering
 the line's multiplier (`update`).
 """
@@ -87,7 +89,12 @@ def build(doc, line_id, api, files_dir):
         # trex_astf driver); a distinct ~1e-6 relative nudge per template
         # avoids it. The rate effect is under 1e-5.
         cps = float(t["cps"]) * (1 + 1e-6 * (i + 1))
-        assoc = api.ASTFAssociationRule(port=int(t["port"]), ip_start=ln["servers"][0], ip_end=ln["servers"][1])
+        rule = {"port": int(t["port"]), "ip_start": ln["servers"][0], "ip_end": ln["servers"][1]}
+        if t.get("l7_offsets"):
+            # Several templates on this port: the server picks one by the
+            # client's first bytes at these offsets (planner, trafficgen.l7).
+            rule["l7_map"] = {"offset": [int(o) for o in t["l7_offsets"]]}
+        assoc = api.ASTFAssociationRule(**rule)
         if "pcap" in t:
             caps.append(api.ASTFCapInfo(file=os.path.join(files_dir, t["pcap"]["name"]), cps=cps,
                                         assoc=assoc, ip_gen=gen))

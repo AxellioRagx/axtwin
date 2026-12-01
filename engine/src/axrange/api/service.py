@@ -6702,6 +6702,7 @@ def _traffic_app_dto(a: Any, used_by: list[str]) -> dtos.TrafficAppDTO:
     return dtos.TrafficAppDTO(
         id=a.id, label=a.label, blurb=a.blurb, proto=a.proto, transport=a.transport,
         port=a.port, real_server_ok=a.real_server_ok, source_kind=a.source_kind,
+        forms=[f.name for f in a.forms],
         tunables=tun, provenance=a.provenance, used_by=used_by,
     )
 
