@@ -1,6 +1,8 @@
 # App mix (engine/src/axrange/trafficgen/SPEC.md): emulated users browsing a
-# web tier, 70 % plain HTTP pages, 30 % HTTPS sessions. Played by a generator
-# for a tfc traffic line (`lines[].mix`), never assigned to a VM.
+# web tier: single-page HTTP fetches, keep-alive HTTP sessions (page, assets,
+# a login, a download) and replayed HTTPS sessions, 7 / 1 / 3 of the line's
+# connections. Played by a generator for a tfc traffic line (`lines[].mix`),
+# never assigned to a VM.
 persona:
   id: web-browse
   category: traffic
@@ -14,4 +16,5 @@ persona:
   requires: [web-tier]
   mix:
     - { app: http-browse, weight: 7 }
+    - { app: http-session, weight: 1 }
     - { app: tls-session, weight: 3 }

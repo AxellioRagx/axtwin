@@ -72,9 +72,9 @@ def test_a_mixed_line_builds_a_replay_and_a_padded_program():
     prof = _build("gen-internet--rack2-lan", "internet-users--rack2-web--web-browse")
     caps = prof.kw["cap_list"]
     assert len(caps) == 8 and caps[0].kw["file"] == "/files/tls-session--portal.corp.example--tls12.pcap"
-    assert sum(c.kw["cps"] for c in caps) == pytest.approx(9.0, rel=1e-5)
+    assert sum(c.kw["cps"] for c in caps) == pytest.approx(30 * 3 / 11, rel=1e-5)
     assert {tuple(c.kw["assoc"].kw["l7_map"]["offset"]) for c in caps} == {(12,)}   # 8 captures share 443
-    (tpl,) = prof.kw["templates"]
+    tpl, _session = prof.kw["templates"]
     ps = tpl.kw["server_template"].kw["program"]
     body = [c for c in ps.calls if c[0] == "send"][1]
     assert body[2]["size"] == 8192 and body[2]["fill"]
@@ -86,8 +86,8 @@ def test_cps_ratios_are_nudged_apart():
     prof = _build("gen-internet--rack2-lan", "internet-users--rack2-web--web-browse")
     http = prof.kw["templates"][0].kw["client_template"].kw["cps"]
     tls = prof.kw["cap_list"][0].kw["cps"]
-    assert http / tls != pytest.approx(21.0 / 1.125, rel=1e-9)
-    assert http / tls == pytest.approx(21.0 / 1.125, rel=1e-5)
+    assert http / tls != pytest.approx(7 / (3 / 8), rel=1e-9)
+    assert http / tls == pytest.approx(7 / (3 / 8), rel=1e-5)
     caps = [c.kw["cps"] for c in prof.kw["cap_list"]]
     assert len(set(caps)) == len(caps)                       # equal shares, each nudged apart
 

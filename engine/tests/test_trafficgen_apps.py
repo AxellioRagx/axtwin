@@ -19,8 +19,10 @@ from tests.test_api_edit_model import _client, env  # noqa: F401 -- env is a fix
 CATALOG_APPS = {"http-browse", "rest-api-call", "dns-lookup", "tls-session", "sql-query",
                 "smtp-send", "syslog-msg", "snmp-poll", "ntp-sync",
                 "http-session", "ldap-search"}
-CATALOG_MIXES = {"web-browse": {"http-browse", "tls-session"},
-                 "api-east-west": {"rest-api-call"}, "sql-oltp": {"sql-query"}}
+CATALOG_MIXES = {"web-browse": {"http-browse", "http-session", "tls-session"},
+                 "api-east-west": {"rest-api-call"}, "sql-oltp": {"sql-query"},
+                 "mail": {"smtp-send"}, "infra-telemetry": {"syslog-msg", "snmp-poll", "ntp-sync"},
+                 "name-resolution": {"dns-lookup"}, "directory-lookup": {"ldap-search"}}
 
 GOOD = """app:
   id: {id}
@@ -203,7 +205,7 @@ def test_get_traffic_apps_lists_what_is_installed(env):  # noqa: F811
     by = {a["id"]: a for a in j["apps"]}
     assert set(by) == CATALOG_APPS and j["warnings"] == []
     assert by["sql-query"]["used_by"] == ["sql-oltp"]
-    assert by["dns-lookup"]["used_by"] == []
+    assert by["dns-lookup"]["used_by"] == ["name-resolution"]
     assert by["http-browse"]["tunables"]["resp_bytes"] == {"default": 8192, "min": 128, "max": 1048576}
     one = c.get("/api/traffic-apps/tls-session").json()
     assert one["source_kind"] == "forms" and one["port"] == 443 and len(one["forms"]) == 8
@@ -218,6 +220,6 @@ def test_get_personas_carries_the_mix(env):  # noqa: F811
     by = {p["id"]: p for p in c.get("/api/personas").json()["personas"]}
     wb = by["web-browse"]
     assert [(m["app"], m["share"], m["proto"], m["port"]) for m in wb["mix"]] == [
-        ("http-browse", 0.7, "http", 80), ("tls-session", 0.3, "tls", 443)]
+        ("http-browse", 0.6364, "http", 80), ("http-session", 0.0909, "http", 80), ("tls-session", 0.2727, "tls", 443)]
     assert wb["real_server_ok"] is False          # tls-session is not
     assert by["web-tier"]["mix"] == [] and by["web-tier"]["real_server_ok"] is False

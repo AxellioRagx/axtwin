@@ -46,6 +46,10 @@
  * peer_role is only the client, so a daemon serving `internet` still listens.
  * In this catalog:
  *   - 1 x app mix (api-east-west: its peers are emulated)
+ *   - 1 x app mix (directory-lookup: its peers are emulated)
+ *   - 1 x app mix (infra-telemetry: its peers are emulated)
+ *   - 1 x app mix (mail: its peers are emulated)
+ *   - 1 x app mix (name-resolution: its peers are emulated)
  *   - 1 x app mix (sql-oltp: its peers are emulated)
  *   - 1 x app mix (web-browse: its peers are emulated)
  *   - 1 x excluded persona (loadgen-corp: load-generator scaffolding)

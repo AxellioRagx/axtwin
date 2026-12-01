@@ -240,7 +240,8 @@ def _mix(**extra):
 
 
 def test_psn_rules_pass_for_the_catalog_mixes_and_the_per_vm_form(apps):
-    for pid in ("web-browse", "api-east-west", "sql-oltp"):
+    for pid in ("web-browse", "api-east-west", "sql-oltp", "mail", "infra-telemetry", "name-resolution",
+                "directory-lookup"):
         assert validate_persona(PERSONAS[pid], apps=apps) == []
     per_vm = load_persona({"persona": {"id": "s", "os_family": "linux", "drive": "trex-astf", "knobs": {"side": "server"}}})
     assert validate_persona(per_vm, apps=apps) == []

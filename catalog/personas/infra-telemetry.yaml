@@ -1,0 +1,22 @@
+# App mix (engine/src/axrange/trafficgen/SPEC.md): the background chatter
+# between hosts and a monitoring collector: syslog messages, SNMP polls and
+# NTP syncs, 60 / 20 / 20. Every app of a line goes from the `from` group to
+# the `to` group, so on a hosts -> collector line the hosts also poll the
+# collector's SNMP agent and ask it for the time (a collector that is also
+# the site's NTP server and an SNMP agent).
+persona:
+  id: infra-telemetry
+  category: traffic
+  label: "Infrastructure telemetry (emulated)"
+  blurb: "Emulated hosts send syslog to a collector, poll its SNMP agent and sync time with it."
+  os_family: linux
+  drive: trex-astf
+  emits:
+    - { proto: syslog, ports: [514], peer_role: monitoring-collector, transport: udp }
+    - { proto: snmp,   ports: [161], peer_role: monitoring-collector, transport: udp }
+    - { proto: ntp,    ports: [123], peer_role: monitoring-collector, transport: udp }
+  requires: [monitoring-collector]
+  mix:
+    - { app: syslog-msg, weight: 6 }
+    - { app: snmp-poll,  weight: 2 }
+    - { app: ntp-sync,   weight: 2 }
