@@ -1,0 +1,6 @@
+# The tls-session corpus (build_corpus.sh): one TLS 1.2 and one TLS 1.3 capture per line.
+# <sni> [page size in KB, default 16]. Names under the reserved example domain only.
+portal.corp.example   24
+intranet.corp.example 12
+sso.corp.example       4
+wiki.corp.example     16

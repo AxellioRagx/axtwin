@@ -265,7 +265,9 @@ def test_compose_adds_a_vm_and_its_generator_ops_per_generator():
     start = by[("start-traffic", '{"generator": "gen-internet--rack2-lan"}')]
     assert start.inputs_resolved["mults"] == {LINE: 2.0}
     prov = by[("provision-generator", '{"generator": "gen-internet--rack2-lan"}')]
-    assert prov.inputs_resolved["files"][0]["name"] == "tls-session--capture.pcap"
+    files = prov.inputs_resolved["files"]
+    assert len(files) == 8 and files[0]["name"] == "tls-session--portal.corp.example--tls12.pcap"
+    assert files[0]["form"] == "portal.corp.example--tls12" and files[0]["app"] == "tls-session"
     assert prov.inputs_from_outputs == {"vmid": [clone.op_id, "vmid"]}
 
 

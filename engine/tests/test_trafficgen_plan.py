@@ -54,8 +54,11 @@ def test_the_gate_profile_plans_two_single_pair_generators():
     assert line["clients"] == ["10.200.0.11", "10.200.0.30"] and line["servers"] == ["10.200.2.5", "10.200.2.5"]
     assert [(t["app"], t["cps"]) for t in line["templates"]] == [("sql-query", 20.0)]
     web = g2.document["lines"][0]
-    assert [(t["app"], t["cps"]) for t in web["templates"]] == [("http-browse", 21.0), ("tls-session", 9.0)]
-    assert web["templates"][1]["pcap"]["name"] == "tls-session--capture.pcap"
+    assert [(t["app"], t["cps"]) for t in web["templates"]] == [("http-browse", 21.0)] + [("tls-session", 1.125)] * 8
+    tls = web["templates"][1:]
+    assert tls[0]["pcap"]["name"] == "tls-session--portal.corp.example--tls12.pcap"
+    assert {t["form"].split("--")[1] for t in tls} == {"tls12", "tls13"} and len({t["form"] for t in tls}) == 8
+    assert {tuple(t["l7_offsets"]) for t in tls} == {(12,)} and "l7_offsets" not in web["templates"][0]
     assert p.routes == []
 
 

@@ -22,7 +22,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup", "http-session", "ldap-search"]
+BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup", "http-session", "ldap-search", "tls-session"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -247,3 +247,45 @@ def test_ldap_is_bind_search_unbind_in_ber_with_matching_message_ids():
     base, scope, *_rest = _ber(ops[2][3])
     assert base == (0x04, b"DC=corp,DC=example") and scope == (0x0A, b"\x02")   # wholeSubtree
     assert ops[-1][3] == b""                                            # UnbindRequest is NULL
+
+
+# --- 8. tls-session (corpus) --------------------------------------------------------------
+def _client_hello(payload: bytes) -> tuple[str, set[int]]:
+    """(SNI, supported_versions) of a TLS ClientHello record."""
+    assert payload[0] == 0x16 and payload[5] == 0x01
+    i = 5 + 4 + 2 + 32
+    i += 1 + payload[i]                                              # session id
+    i += 2 + struct.unpack(">H", payload[i:i + 2])[0]                # cipher suites
+    i += 1 + payload[i]                                              # compression methods
+    end = i + 2 + struct.unpack(">H", payload[i:i + 2])[0]
+    i += 2
+    sni, versions = "", set()
+    while i < end:
+        etype, elen = struct.unpack(">HH", payload[i:i + 4])
+        body = payload[i + 4:i + 4 + elen]
+        if etype == 0:
+            sni = body[5:5 + struct.unpack(">H", body[3:5])[0]].decode()
+        elif etype == 0x2B:
+            versions = {struct.unpack(">H", body[1 + k:3 + k])[0] for k in range(0, body[0], 2)}
+        i += 4 + elen
+    return sni, versions
+
+
+def test_the_tls_corpus_is_one_tls12_and_one_tls13_flow_per_listed_sni():
+    from axrange.trafficgen.l7 import pcap_first_client_payload
+
+    app = APPS["tls-session"]
+    snis = [ln.split()[0] for ln in (app.path.parent / "snis.txt").read_text().splitlines()
+            if ln.strip() and not ln.startswith("#")]
+    assert len(snis) >= 4 and all(n.endswith(".example") for n in snis)          # reserved names only
+    assert [f.name for f in app.forms] == [f"{n}--{v}" for n in snis for v in ("tls12", "tls13")]
+    for f in app.forms:
+        raw = f.pcap.read_bytes()
+        assert f.pcap.parent.name == "captures" and len(raw) < 64 * 1024
+        sni, versions = _client_hello(pcap_first_client_payload(f.pcap))
+        assert sni == f.name.split("--")[0]
+        assert (0x0304 in versions) == f.name.endswith("tls13")
+        if f.name.endswith("tls12"):
+            assert b"axrange lab CA" in raw                                     # the certificate is the lab CA's
+    ts = _templates("tls-session")
+    assert len(ts) == 8 and len({tuple(t["l7_offsets"]) for t in ts}) == 1 and all(t["l7_offsets"] for t in ts)

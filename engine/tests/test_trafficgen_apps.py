@@ -53,7 +53,7 @@ def test_the_catalog_apps_all_load():
     assert set(apps) == CATALOG_APPS
     assert {a.id: a.source_kind for a in apps.values()} == {
         "http-browse": "program", "rest-api-call": "program", "dns-lookup": "forms",
-        "tls-session": "pcap", "sql-query": "program", "smtp-send": "program",
+        "tls-session": "forms", "sql-query": "program", "smtp-send": "program",
         "syslog-msg": "forms", "snmp-poll": "program",
         "ntp-sync": "program", "http-session": "program",
         "ldap-search": "program"}
@@ -110,11 +110,6 @@ def test_sql_messages_are_whole_mysql_packets():
             (n,) = struct.unpack("<I", m[i:i + 3] + b"\x00")
             i += 4 + n
         assert i == len(m)
-
-
-def test_the_tls_capture_is_beside_its_app():
-    a = list_apps()[0]["tls-session"]
-    assert a.pcap.name == "capture.pcap" and a.pcap.stat().st_size > 1000
 
 
 # --- the loader's shape rules -------------------------------------------------
@@ -211,7 +206,8 @@ def test_get_traffic_apps_lists_what_is_installed(env):  # noqa: F811
     assert by["dns-lookup"]["used_by"] == []
     assert by["http-browse"]["tunables"]["resp_bytes"] == {"default": 8192, "min": 128, "max": 1048576}
     one = c.get("/api/traffic-apps/tls-session").json()
-    assert one["source_kind"] == "pcap" and one["port"] == 443
+    assert one["source_kind"] == "forms" and one["port"] == 443 and len(one["forms"]) == 8
+    assert c.get("/api/traffic-apps/sql-query").json()["forms"] == ["sql-query"]
     r = c.get("/api/traffic-apps/nope")
     assert r.status_code == 404 and "sql-query" in r.json()["detail"]["apps"]
 

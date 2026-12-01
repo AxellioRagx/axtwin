@@ -212,14 +212,130 @@
        },
        {
         "app": "tls-session",
-        "cps": 9.0,
+        "cps": 1.125,
+        "form": "portal.corp.example--tls12",
+        "l7_offsets": [
+         12
+        ],
         "pcap": {
-         "name": "tls-session--capture.pcap",
-         "sha256": "b30c27d961908227bac8ce3c1e5ebba33c08bc535ea3e90c9fab854d28707000"
+         "name": "tls-session--portal.corp.example--tls12.pcap",
+         "sha256": "f6acec99e6ad03c385a872d277791d6e1e4603eeec165b077c988383c854709a"
         },
         "port": 443,
         "proto": "tls",
-        "share": 0.3,
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "portal.corp.example--tls13",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--portal.corp.example--tls13.pcap",
+         "sha256": "cf5bf24b3de5359fdc4a843449b9c4129d0a71e1b4caea098c36d88414aee6e2"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "intranet.corp.example--tls12",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--intranet.corp.example--tls12.pcap",
+         "sha256": "d0b59f7c6ac79e78941e8c82b4b04742bbd762e4e9c4645e6d91abd0342c4190"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "intranet.corp.example--tls13",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--intranet.corp.example--tls13.pcap",
+         "sha256": "653310a4b4167583931bf67e680f3fdda69974557a0a07ae1eaea6d7f57d4b5e"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "sso.corp.example--tls12",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--sso.corp.example--tls12.pcap",
+         "sha256": "411891c29800081410cdba6aaadf42cf0571720c3ecefa03d4e134b09b418c85"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "sso.corp.example--tls13",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--sso.corp.example--tls13.pcap",
+         "sha256": "6c956fbe674c5b603ed6ffe7c3c5f6bdc310561970917aa1923e58f5bc85ef46"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "wiki.corp.example--tls12",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--wiki.corp.example--tls12.pcap",
+         "sha256": "716c06c7bec23ad3edd7b4428b63d6126af47ba83ea324233529e2c9b07dd328"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
+        "transport": "tcp"
+       },
+       {
+        "app": "tls-session",
+        "cps": 1.125,
+        "form": "wiki.corp.example--tls13",
+        "l7_offsets": [
+         12
+        ],
+        "pcap": {
+         "name": "tls-session--wiki.corp.example--tls13.pcap",
+         "sha256": "ff9d28cf155cce5a552582ca1067a7bec2355d47ff5baf79f89920be25c2b610"
+        },
+        "port": 443,
+        "proto": "tls",
+        "share": 0.0375,
         "transport": "tcp"
        }
       ],

@@ -1,15 +1,26 @@
-# A TLS 1.3 session replayed from capture.pcap (beside this file): curl to an
-# openssl s_server with SNI portal.corp.example, 27 KB of application data.
-# A sensor sees a well-formed handshake, the SNI and the certificate; nothing
-# is decryptable or verifiable, and every flow carries the same bytes.
+# TLS sessions replayed from a corpus of lab captures (captures/, built by
+# build_corpus.sh from snis.txt): curl 7.88 to openssl s_server across a veth
+# pair, one TLS 1.2 and one TLS 1.3 session per SNI, each page of its own
+# size. Certificates come from a throwaway lab CA (keys not kept). A sensor
+# sees a well-formed handshake, the SNI and, for TLS 1.2, the certificate;
+# nothing is decryptable, and every flow of a form carries the same bytes.
+# The server tells the forms apart by the ClientHello's random bytes.
 app:
   id: tls-session
   label: "TLS session (replayed)"
-  blurb: "A captured TLS 1.3 session to portal.corp.example, replayed byte for byte."
+  blurb: "Captured TLS 1.2 and 1.3 sessions to four corp.example names, replayed byte for byte."
   proto: tls
   transport: tcp
   port: 443
   real_server_ok: false          # negotiated keys: a replay cannot talk to a real server
   source:
-    pcap: capture.pcap
-  provenance: "Captured 2026-11-24 in the spike generator VM: curl 7.88 (TLS 1.3, TLS_AES_256_GCM_SHA384) to openssl s_server, self-signed certificate CN=portal.corp.example; the key is not kept."
+    forms:
+      - { name: portal.corp.example--tls12, pcap: captures/portal.corp.example--tls12.pcap }
+      - { name: portal.corp.example--tls13, pcap: captures/portal.corp.example--tls13.pcap }
+      - { name: intranet.corp.example--tls12, pcap: captures/intranet.corp.example--tls12.pcap }
+      - { name: intranet.corp.example--tls13, pcap: captures/intranet.corp.example--tls13.pcap }
+      - { name: sso.corp.example--tls12, pcap: captures/sso.corp.example--tls12.pcap }
+      - { name: sso.corp.example--tls13, pcap: captures/sso.corp.example--tls13.pcap }
+      - { name: wiki.corp.example--tls12, pcap: captures/wiki.corp.example--tls12.pcap }
+      - { name: wiki.corp.example--tls13, pcap: captures/wiki.corp.example--tls13.pcap }
+  provenance: "Built 2026-12-01 by build_corpus.sh in a trex-astf generator VM (Debian 12, OpenSSL 3.0, curl 7.88): lab CA 'axrange lab CA', one RSA-2048 server certificate per SNI, TLS 1.2 ECDHE-RSA-AES256-GCM-SHA384 / TLS 1.3 TLS_AES_256_GCM_SHA384; no key kept."
