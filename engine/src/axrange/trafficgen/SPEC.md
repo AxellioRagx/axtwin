@@ -129,7 +129,12 @@ Program steps (the driver's step language): `send` / `reply` (hex),
 tunables), `delay_ms`. Literal braces in text are doubled (`{{` `}}`, as in
 JSON bodies); hex is always quoted (an all-digit hex string is a YAML
 number). A UDP program has no `recv`. Binary protocols keep a
-`gen_program.py` beside their `app.yaml` that prints the steps. Programs are the default:
+`gen_program.py` beside their `app.yaml` that prints the steps.
+**No site value in a program** (design doc §14.3 T17): anything a site
+differs on (banner, header values, names, paths, sizes, credentials, query
+text) is a tunable whose default is the value, never a literal. Text programs
+follow it; values inside binary programs and length-stated bodies stay literal
+until byte templates (T17a, proposed) are signed off. Programs are the default:
 replayed captures carry their original Host headers, URIs and DNS answers
 (spike A4). Replay is for TLS-shaped sessions.
 
@@ -217,6 +222,19 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
 
 ## Acceptance
 
+- **Through the discovery engines** (design doc §14.4; this is the app's
+  acceptance, the Zeek-log check below is the developer pre-check): an app
+  passes when the ingest plugin that would read the twin labels its flows as
+  the intended protocol, judged by the cast's `_IR_PROTO_ALIASES` (by the
+  app's port, the cast's own join, and by its declared `proto`), with the
+  fields discovery reads. A manual twin is read through both engines on the
+  sensor the tap feeds: `aximprint ingest --plugin axquery --source
+  axquery:<reader> --from T0 --to T1 --scope <twin CIDRs>` (the reader
+  publishes each UTC hour about a minute after it closes) and `aximprint
+  ingest --plugin pcap --source pcap:<capture of the tap feeds> --scope <twin
+  CIDRs>`. 2026-12-01 (`tfc/trafficgen-batch1.yaml` plus `api-east-west`):
+  all eleven apps intended on both engines except `sql-query` on axquery
+  (`other`); fields and the engine gaps in design doc §14.7.
 - **Real release check of an app or the generic profile** (`astf_profile.py`):
   plan one line that plays it (any mix; the tests' `_plan` helper on the
   `three-tier-dc-manual` fixture), push `astf_profile.py`, the line's
@@ -241,7 +259,9 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
   (`test_trafficgen_catalog_apps.py`: SMTP replies, BER for SNMP and LDAP,
   NTP echo, every DNS form, HTTP lengths, each TLS capture's SNI and
   version); forms, `l7_offsets`, `cps_scale` and PSN-150
-  (`test_trafficgen_forms.py`); each
+  (`test_trafficgen_forms.py`); every catalog app at its defaults plans
+  byte-identically (the batch-1 golden in `test_trafficgen_plan.py`, the
+  proof for T17's tunables); each
   validator rule above has a code and a test; the planner turns a fixture of
   `three-tier-dc-manual` plus a hand-written tfc into the same generators,
   legs, addresses and profile JSON every run; the driver and ops run against a
