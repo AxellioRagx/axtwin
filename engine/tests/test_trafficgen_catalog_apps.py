@@ -22,7 +22,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync"]
+BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -156,3 +156,40 @@ def test_ntp_is_a_v4_client_request_and_a_server_reply_that_echoes_it():
     assert r[24:32] == q[40:48]                                          # origin = the request's transmit
     ref, recv, xmit = (struct.unpack(">Q", r[o:o + 8])[0] for o in (16, 32, 40))
     assert ref < recv < xmit and struct.unpack(">Q", q[40:48])[0] < recv
+
+
+# --- 5. dns-lookup (forms) ------------------------------------------------------------
+def _dns_name(m: bytes, i: int) -> tuple[str, int]:
+    labels = []
+    while m[i]:
+        if m[i] & 0xC0 == 0xC0:
+            return ".".join(labels + [_dns_name(m, struct.unpack(">H", m[i:i + 2])[0] & 0x3FFF)[0]]), i + 2
+        labels.append(m[i + 1:i + 1 + m[i]].decode())
+        i += 1 + m[i]
+    return ".".join(labels), i + 1
+
+
+def test_dns_forms_cover_each_qtype_and_nxdomain_with_one_id_each():
+    ts = _templates("dns-lookup")
+    assert len(ts) == 7 and {tuple(t["l7_offsets"]) for t in ts} == {(0,)}
+    seen = set()
+    for t in ts:
+        (_, q), (_, r) = _messages(t)
+        qid, flags, qd, an, ns, ar = struct.unpack(">HHHHHH", q[:12])
+        assert (flags, qd, an, ns, ar) == (0x0100, 1, 0, 0, 0)
+        qname, i = _dns_name(q, 12)
+        qtype = struct.unpack(">H", q[i:i + 2])[0]
+        assert i + 4 == len(q) and r[:2] == q[:2] and r[12:len(q)] == q[12:]   # the answer echoes the question
+        rflags, _, ran, rns, _ = struct.unpack(">HHHHH", r[2:12])
+        if rflags & 0xF == 3:                                                  # NXDOMAIN: no answer, the SOA
+            assert (ran, rns, rflags) == (0, 1, 0x8183)
+            _, j = _dns_name(r, len(q))
+            assert struct.unpack(">H", r[j:j + 2])[0] == 6
+            seen.add(("NXDOMAIN", qname))
+        else:
+            assert (ran, rns, rflags) == (1, 0, 0x8180)
+            assert r[len(q):len(q) + 2] == b"\xc0\x0c" and struct.unpack(">H", r[len(q) + 2:len(q) + 4])[0] == qtype
+            seen.add(({1: "A", 12: "PTR", 28: "AAAA", 33: "SRV"}[qtype], qname))
+    assert {k for k, _ in seen} == {"A", "AAAA", "PTR", "SRV", "NXDOMAIN"}
+    assert len({n for k, n in seen if k == "A"}) == 3
+    assert len({t["program"][0]["send"][:4] for t in ts}) == 7                 # one transaction id per form

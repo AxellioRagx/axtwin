@@ -51,7 +51,7 @@ def test_the_catalog_apps_all_load():
     assert warnings == []
     assert set(apps) == CATALOG_APPS
     assert {a.id: a.source_kind for a in apps.values()} == {
-        "http-browse": "program", "rest-api-call": "program", "dns-lookup": "program",
+        "http-browse": "program", "rest-api-call": "program", "dns-lookup": "forms",
         "tls-session": "pcap", "sql-query": "program", "smtp-send": "program",
         "syslog-msg": "forms", "snmp-poll": "program",
         "ntp-sync": "program"}
@@ -108,14 +108,6 @@ def test_sql_messages_are_whole_mysql_packets():
             (n,) = struct.unpack("<I", m[i:i + 3] + b"\x00")
             i += 4 + n
         assert i == len(m)
-
-
-def test_dns_messages_are_one_question_and_one_answer():
-    app = list_apps()[0]["dns-lookup"]
-    (_, q), (_, r) = _render(app)
-    assert struct.unpack(">HHHHHH", q[:12])[1:] == (0x0100, 1, 0, 0, 0)
-    assert struct.unpack(">HHHHHH", r[:12])[1:] == (0x8180, 1, 1, 0, 0)
-    assert q[:2] == r[:2]
 
 
 def test_the_tls_capture_is_beside_its_app():
