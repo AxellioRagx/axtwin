@@ -21,7 +21,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send"]
+BATCH = ["smtp-send", "syslog-msg"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -94,3 +94,17 @@ def test_smtp_is_one_plain_transaction_with_the_body_padded():
     replies = [m[:3] for d, m in msgs if d == "reply"]
     assert replies == [b"220", b"250", b"250", b"250", b"354", b"250", b"221"]
     assert all(re.fullmatch(rb"[^\r\n]*(\r\n[^\r\n]*)*\r\n", m) for d, m in msgs if d == "reply")
+
+
+# --- 2. syslog-msg ----------------------------------------------------------------
+def test_syslog_is_one_way_in_two_forms_told_apart_by_their_first_bytes():
+    ts = _templates("syslog-msg")
+    assert [(t["form"], t["share"]) for t in ts] == [("rfc3164", pytest.approx(2 / 3, abs=1e-6)),
+                                                    ("rfc5424", pytest.approx(1 / 3, abs=1e-6))]
+    assert {tuple(t["l7_offsets"]) for t in ts} == {(1,)}
+    for t in ts:
+        assert [d for d, _ in _messages(t)] == ["send"]               # one datagram, no reply
+    m3164, m5424 = (_messages(t)[0][1] for t in ts)
+    assert re.match(rb"<78>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d web01 CRON\[\d+\]: ", m3164)
+    assert re.match(rb'<134>1 \d{4}-\d\d-\d\dT[\d:.]+Z web01 app-server 1287 AUDIT \[audit@32473 user="svc-deploy" ', m5424)
+    assert max(len(m3164), len(m5424)) < 480                          # one datagram, under the RFC 3164 cap

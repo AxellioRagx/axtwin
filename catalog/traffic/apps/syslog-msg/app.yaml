@@ -1,0 +1,27 @@
+# A host sending one syslog message to a collector over UDP: no reply, the
+# flow is one datagram (a one-way UDP program: the client sends, the server
+# only counts the message). Two forms, split 2:1: the BSD format (RFC 3164,
+# a cron job, facility cron / info) and the structured one (RFC 5424, an
+# audit event, local0 / info). Text programs: the host name is a tunable.
+app:
+  id: syslog-msg
+  label: "Syslog message"
+  blurb: "One message to a collector on 514/udp, RFC 3164 or RFC 5424, no reply."
+  proto: syslog
+  transport: udp
+  port: 514
+  real_server_ok: false          # one-way, so a real collector should take it; not tried yet
+  source:
+    forms:
+      - name: rfc3164
+        weight: 2
+        program:
+          - { send_text: "<78>Dec  1 09:15:02 {hostname} CRON[24871]: (root) CMD (command -v debian-sa1 > /dev/null && debian-sa1 1 1)" }
+      - name: rfc5424
+        weight: 1
+        program:
+          - { send_text: "<134>1 2026-12-01T09:15:02.413Z {hostname} app-server 1287 AUDIT [audit@32473 user=\"{user}\" action=\"login\" result=\"success\"] User {user} logged in" }
+  tunables:
+    hostname: { default: "web01" }
+    user:     { default: "svc-deploy" }
+  provenance: "Hand-written: a Debian sysstat cron line (RFC 3164) and an RFC 5424 audit event with one structured-data element."
