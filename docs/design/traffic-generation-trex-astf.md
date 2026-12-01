@@ -1024,6 +1024,79 @@ are not split into a second file.
   `http-browse` hard-codes `Server: nginx/1.22.1` and its Accept headers.
   **Agreed 2026-12-01.**
 
+  *Built 2026-12-01 (text programs), one commit per app, byte-identical at
+  defaults (the phase-2 golden and a new golden of the batch-1 gate profile,
+  which carries every catalog app, are unchanged):* `http-browse`
+  (`server_banner`, `accept`, `accept_language`, `page_title`),
+  `http-session` (the six paths, `server_banner`, `accept`,
+  `accept_language`, `page_title`, `cookie_name`), `rest-api-call`
+  (`user_agent`, `api_path`), `smtp-send` (`mail_domain`, `server_banner`,
+  `size_limit`), `syslog-msg` (`cron_command`, `app_name`, `sd_id`).
+  `tls-session` needs no change: its site values (SNI list, page size) are
+  data in `snis.txt`; what else the build fixes is invisible inside TLS (the
+  path) or must stay (the lab CA's name, the curl/OpenSSL client).
+
+  *Not expressible today, so still literal:* values inside binary programs
+  (`dns-lookup` names, answers and SOA; `snmp-poll` community and sysDescr;
+  `ldap-search` bind DN, password, base DN, account and the returned entry;
+  `sql-query` server version, user, database, table and column names, query
+  text and rows; `ntp-sync` stratum, poll and refid), and text whose length a
+  header states (the `http-session` login body, `rest-api-call`'s JSON
+  bodies). The step language fills placeholders in text only, and a text
+  value cannot move a BER, DNS, MySQL or Content-Length length field.
+
+  **T17a (proposal, 2026-12-01; not built, for sign-off): byte templates.**
+  Two step actions, `send_bytes` and `reply_bytes`, whose value is a list of
+  parts rendered at plan time into the `send` / `reply` hex the generic
+  profile already plays (nothing changes in the generator VM, the profile or
+  the l7 association, which all see rendered bytes):
+
+  ```diff
+  --- engine/src/axrange/trafficgen/apps.py
+  -_ACTIONS = ("send", "reply", "send_text", "reply_text", "recv", "delay_ms")
+  -_PADDABLE = ("send", "reply", "send_text", "reply_text")
+  +_ACTIONS = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes",
+  +            "recv", "delay_ms")
+  +_PADDABLE = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes")
+  ```
+
+  | part | renders as | rule |
+  |---|---|---|
+  | `{hex: "<hex>"}` | the bytes | non-empty hex |
+  | `{text: "<string>"}` | UTF-8 after `{tunable}` substitution | as `send_text` |
+  | `{u8\|u16\|u32: <n or "{t}">}` | unsigned, big-endian | the value fits the width, checked at plan time |
+  | `{u16le\|u24le\|u32le: <n or "{t}">}` | unsigned, little-endian | for MySQL headers |
+  | `{ipv4\|ipv6: "<address or {t}>"}` | packed address | a valid address |
+  | `{dns_name: "<name or {t}>"}` | DNS labels, uncompressed, root-terminated | labels <= 63, name <= 255 |
+  | `{ber: "<tag hex>", parts: [...]}` | tag, BER definite length, the parts | for SNMP and LDAP; length <= 65535 |
+  | `{group: <name>, parts: [...]}` | the parts, with a name | names unique within one step |
+  | `{len: <group>, as: u8\|u16\|u24le\|u32\|lenenc\|ber\|dec}` | the named group's length in that encoding (`dec`: ASCII digits, for Content-Length) | the group is in the same step |
+
+  Example: `snmp-poll`'s GetRequest, community a tunable:
+  ```yaml
+  - send_bytes:
+      - ber: "30"
+        parts:
+          - { ber: "02", parts: [ { hex: "01" } ] }              # version 2c
+          - { ber: "04", parts: [ { text: "{community}" } ] }
+          - ber: "a0"
+            parts:
+              - { ber: "02", parts: [ { u32: "{request_id}" } ] }
+              - { ber: "02", parts: [ { hex: "00" } ] }
+              - { ber: "02", parts: [ { hex: "00" } ] }
+              - { ber: "30", parts: [ { ber: "30", parts: [ { hex: "06082b06010201010100" }, { hex: "0500" } ] } ] }
+  ```
+
+  *Loader:* the same rules as now plus the table's; every `{name}` in a part
+  must be a tunable or peer placeholder (as for text). *Planner:* renders
+  parts to hex with the rest of the program; the mirrored `recv` counts
+  follow the rendered lengths, as now. *Proof per app:* each binary app is
+  rewritten as byte templates with tunables defaulting to today's literals,
+  and both golden plans stay byte-identical; the `gen_program.py` scripts are
+  then removed (they would otherwise be the literals' second home). *Cost:*
+  about 1 day for the renderer, loader and tests; about 1 day to rewrite
+  the five binary apps and the two HTTP bodies.
+
 ### 14.4 Acceptance follows the discovery engine
 
 An app is not accepted on "a Zeek log appears". It passes when the discovery
