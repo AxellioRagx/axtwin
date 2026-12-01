@@ -2,6 +2,8 @@
 # offered, so a sensor sees the envelope and headers): banner, EHLO, MAIL,
 # RCPT, DATA with a body padded to body_bytes, QUIT. The server speaks first
 # (the banner), so this app needs port 25 to itself within a mix (PSN-150).
+# Names, domain, banner and limits are tunables whose defaults are the
+# original literals (design doc §14.3 T17).
 app:
   id: smtp-send
   label: "SMTP send"
@@ -12,9 +14,9 @@ app:
   real_server_ok: false          # a real relay answers with its own banner and queue id
   source:
     program:
-      - { reply_text: "220 {server_name}.corp.example ESMTP Postfix (Debian/GNU)\r\n" }
+      - { reply_text: "220 {server_name}.{mail_domain} {server_banner}\r\n" }
       - { send_text: "EHLO {client_name}\r\n" }
-      - { reply_text: "250-{server_name}.corp.example\r\n250-PIPELINING\r\n250-SIZE 10240000\r\n250-VRFY\r\n250-ETRN\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250 SMTPUTF8\r\n" }
+      - { reply_text: "250-{server_name}.{mail_domain}\r\n250-PIPELINING\r\n250-SIZE {size_limit}\r\n250-VRFY\r\n250-ETRN\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250 SMTPUTF8\r\n" }
       - { send_text: "MAIL FROM:<{mail_from}>\r\n" }
       - { reply_text: "250 2.1.0 Ok\r\n" }
       - { send_text: "RCPT TO:<{rcpt_to}>\r\n" }
@@ -32,4 +34,7 @@ app:
     rcpt_to:     { default: "it-reports@corp.example" }
     subject:     { default: "Weekly status" }
     body_bytes:  { default: 4096, min: 512, max: 1048576 }
+    mail_domain:   { default: "corp.example" }                 # the relay is {server_name}.{mail_domain}
+    server_banner: { default: "ESMTP Postfix (Debian/GNU)" }
+    size_limit:    { default: 10240000, min: 0, max: 2147483647 }   # the relay's advertised SIZE
   provenance: "Hand-written Postfix-shaped exchange (RFC 5321); the body is the headers padded with one repeated plain-text line."
