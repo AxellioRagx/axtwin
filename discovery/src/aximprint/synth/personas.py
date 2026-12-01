@@ -50,6 +50,7 @@ _PORT_PROTO = {
     587: "smtp", 993: "imaps", 1900: "ssdp", 1985: "hsrp", 2049: "nfs", 2055: "netflow",
     3128: "http", 3268: "ldap", 3389: "rdp", 5044: "beats", 5353: "mdns", 5355: "llmnr",
     5432: "postgres", 9090: "http", 9100: "http", 9997: "tcp", 22: "ssh", 8006: "https",
+    3306: "mysql",
 }
 # -- the emit vocabulary is not the observation vocabulary (iteration 18) -------------------
 #
@@ -97,6 +98,11 @@ _IR_PROTO_ALIASES: dict[str, tuple[str, ...]] = {
     # capture -- mapped anyway, because the table describes the sensor, not one capture.
     "smtp": ("smtp",), "rdp": ("rdp",), "snmp": ("snmp",), "syslog": ("syslog",),
     "nfs": ("nfs",),
+    # Zeek's MySQL analyzer writes `mysql` (measured on the twin's sql-query traffic,
+    # 2026-12-01). axquery's spelling is not pinned yet: it labelled the same TRex bytes
+    # `other`, and a real client session is being read to see what it calls genuine MySQL
+    # (traffic-generation design doc §14.7, G2). Zeek path only, for now.
+    "mysql": ("mysql",),
 }
 
 #: Protos left DELIBERATELY unweighted, with the reason. Absence from `_IR_PROTO_ALIASES`
