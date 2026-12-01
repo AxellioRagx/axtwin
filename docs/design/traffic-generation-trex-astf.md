@@ -1,6 +1,7 @@
 # Traffic generation with TRex ASTF: emulated instances and traffic lines
 
-**Status:** phase 2 built; phase 3 (canvas) built minimal 2026-11-24 (§4.4). What is signed off and built lives in
+**Status:** phase 2 built; phase 3 (canvas) built minimal 2026-11-24 (§4.4); the first traffic-app
+batch built 2026-12-01 (§10.3); T14, rate and cadence on lines, proposed (§9). What is signed off and built lives in
 `engine/src/axrange/trafficgen/SPEC.md`; this doc keeps the decisions still open (§9), the
 spike record (§10) and the later phases (§11). Retire it when §9 is closed
 and phases 3–5 are built or dropped.
@@ -307,6 +308,8 @@ Verified by the spikes (§10.1); the list is kept in `engine/src/axrange/traffic
 ## 9. Decisions for sign-off
 
 Outcome 2026-11-24: **T1, T2, T3, T5 signed off** and built (phase 2).
+2026-12-01: the first traffic-app batch is built (§10.3); **T14** (rate and
+cadence on lines) is proposed below, not built.
 T4 is decided for external groups only (tfc-only, part of T2); internal
 Real 0 groups stay open. **T6** is proposed (in-segment) and built that way
 for phase 2, not yet signed off on its own. **T7, T8, T9 open.**
@@ -615,6 +618,86 @@ model.
   mirror the connected-set rule; the row's reason text still comes from the
   planner at Check.
 
+- **T14 (proposal, 2026-12-01; not built, for sign-off): rate and cadence on
+  lines.** Extends T2's `lines[]`; spike S7 below (§10.3) gives the numbers it
+  rests on. Nothing here is built.
+
+  *Schema diff* (the tfc line, T2; fitted to `trafficgen/profile.py`):
+  ```diff
+  --- engine/src/axrange/trafficgen/profile.py
+  -_LINE_KEYS = {"id", "from", "to", "mix", "rate_cps", "max_concurrent"}
+  +_LINE_KEYS = {"id", "from", "to", "mix", "rate_cps", "per_host_every", "max_concurrent",
+  +              "schedule", "tunables"}
+   @dataclass(frozen=True)
+   class LineSpec:
+       id: str
+       from_group: str
+       to_group: str
+       mix: str
+  -    rate_cps: float
+  +    rate_cps: float                          # given, or count(from) / per_host_every
+       max_concurrent: int
+  +    per_host_every_s: Optional[float] = None  # as written, for the status and the canvas
+  +    schedule: tuple[dict[str, Any], ...] = () # trex_astf.normalize_schedule(raw), canonical steps
+  +    tunables: Mapping[str, Mapping[str, Any]] = {}   # {app id: {name: value}}
+  ```
+  ```yaml
+  lines:
+    - { from: internet-users, to: rack2-web, mix: web-browse,
+        per_host_every: 2m,                  # 200 users -> rate_cps 1.667
+        schedule: [ { diurnal: { peak: 1.5, trough: 0.2, peak_at: "14:00", step: 1h } } ],
+        tunables: { http-session: { download_bytes: 1048576, think_ms: 1500 } } }
+  ```
+
+  | key | type | rule |
+  |---|---|---|
+  | `rate_cps` | number > 0 | exactly one of `rate_cps` / `per_host_every` |
+  | `per_host_every` | duration (`90s`, `5m`, `1h`) | `rate_cps = emulated count of from / seconds`, computed at parse (the count is in the same profile's `emulated[]`); refused when `from` has no `emulated[]` entry |
+  | `schedule` | list | the per-VM driver's step forms unchanged (`trex_astf.normalize_schedule`): `{at: 5m, mult}`, `{every: 10m, mult: [1, .5]}`, `{daily: "14:00", mult}`, `{diurnal: {peak, trough, peak_at, step}}`; `mult` is a factor (>= 0) on the line's current rate (as last set by `update-traffic`); 0 pauses the line |
+  | `tunables` | `{app id: {name: value}}` | the app is in the line's mix; the name is one of the app's `tunables`; the value lies in `[min, max]` or is one of `choices`; peer placeholders (`server_name`, `server_ip`, `client_ip`) are not settable |
+
+  *Validator:* **TGN-080** (new) checks `tunables` as above. **TGN-040**
+  changes to the peak: the sum of `rate_cps x max(schedule factor)` against
+  `budget.cps`, and the Mbps estimate with the line's tunables (a bigger
+  `download_bytes` costs Mbps) at the peak factor. **TGN-090** (new) refuses a
+  line whose lowest rate (`rate_cps x min(non-zero factor)`) is under one flow
+  per 600 s, the slowest S7 ran (no floor showed above it; a longer run than
+  the 5-minute limit would be needed to go lower).
+
+  *Planner:* an app's values are its defaults overlaid with
+  `tunables[app]`; each document line carries `schedule` (canonical steps) and
+  keeps `cps_scale` as now (the scale depends on the profile's template rates,
+  not on the schedule).
+
+  *Line controller* (`guest_tg.py`): `mult_at` is copied in verbatim (a test
+  asserts the source equals `trex_astf.mult_at`, as `render_controller` embeds
+  it today). Per line the controller keeps `started_at` in its state directory
+  (a controller restart keeps the phase; a reload restarts it). Each pass:
+  `factor = mult_at(schedule, 1.0, now - started_at, utc_sec_of_day)`,
+  `want = desired mult x factor`; the existing `max_concurrent` / Mbps caps act
+  on `want`; TRex gets `m_eff / cps_scale` through `update` (S6: acts within
+  5 s). A factor of 0 stops the profile (it stays loaded) and a later factor
+  > 0 starts it. The status adds `schedule_factor`.
+
+  *Per-host spacing:* the line's client pool is `ASTFIPGenDist(distribution=
+  "seq")`, one cursor shared by all of a line's templates, and the scheduler's
+  inter-arrival is constant, so client k opens a flow every `count / rate_cps`
+  seconds exactly in `astf-sim` (stdev 0 over 109 flows on 7 templates, and on
+  80 replayed TLS flows). Live, the spacing moves with the controller's
+  multiplier (a cap lowering `m_eff` stretches it) and S7's measured jitter.
+
+  *Step language for in-flow cadence* (each read out of the release's
+  `trex_astf_profile.py`; checked with `astf-sim --full`, §10.3):
+  | step | maps to | rule |
+  |---|---|---|
+  | `delay_ms: {min: <ms or {t}>, max: <ms or {t}>}` | client `ASTFProgram.delay_rand(min_usec, max_usec)` (uniform) | a plain number stays `delay(usec)`; min <= max |
+  | `repeat: {times: <n or {t}>, steps: [...]}` | both programs: `set_var("rK", n)`, `set_label("rK:")`, the mirrored body, `jmp_nz("rK", "rK:")` (decrement, jump while non-zero: n passes) | one level (no repeat inside repeat); 1 <= n <= 10000; the Mbps estimate multiplies the body by n |
+  | (implicit, UDP) | `set_keepalive_msg(ms)` on both programs | a UDP program with delays gets the longest delay inside a loop pass + 5 s; without it every flow is dropped at the first long gap (astf-sim: `udps_keepdrops` 17 of 17 with 6-7 s gaps) |
+
+  *Cost:* about 1 day for the schema, TGN-080/090, the planner and the
+  controller with tests; about ½ day for the two steps and their
+  conversion tests; a live gate as in §10.3.
+
 ## 10. Spikes (before any sign-off beyond T5's image)
 
 Run on dev45 against `three-tier-dc-manual`. Each ends with numbers or a
@@ -717,6 +800,134 @@ profile, from this checkout, on `three-tier-dc-manual-e6429691`; evidence in
 - **Destroy** removed both generator VMs (0 left); the original
   `tfc/default.yaml` was re-applied (`tfc-three-tier-dc-manual-e6429691-9c32a024`).
 
+### 10.3 Traffic-app library, first batch (2026-12-01)
+
+Built (one commit each; contract and app table in `trafficgen/SPEC.md`):
+`smtp-send`, `syslog-msg` (forms RFC 3164 / 5424), `snmp-poll`, `ntp-sync`,
+`dns-lookup` (seven forms), `http-session`, `ldap-search`, `tls-session` (a
+corpus of eight captures from `build_corpus.sh`); mixes `mail`,
+`infra-telemetry`, `name-resolution`, `directory-lookup`; `web-browse` gains
+`http-session` at weight 1 (http-browse 7, tls-session 3: about 9 % of the
+line's connections, ~330 KB each). Decided 2026-12-01: `ldap-search` gets its
+own mix (`directory-lookup`); the TLS corpus stays in `web-browse`.
+
+Every TRex name below was read out of the pinned release in a linked clone of
+template 102 (scratch VM 9703: `trex_astf_profile.py`, `trex_astf_client.py`,
+`astf/shared_port.py`, `astf/http_manual_commands_loop.py`); every app was
+converted with `astf-sim --full` and read back by Zeek 8.0.
+
+- **Several templates on one port.** v3.08 refuses two server templates on
+  one port and address range ("Server for UDP port 53: new IP range ...
+  overlaps"); `ASTFAssociationRule(l7_map={"offset": [...]})` tells them apart
+  by the client's first bytes, for UDP, TCP programs and replayed captures,
+  and refuses a collision ("already registered": offset 11 alone collides on
+  the TLS corpus). Built as app forms + planner-chosen `l7_offsets`; a
+  server-first app (banner) keeps its port to itself (PSN-150).
+- **One-way UDP** (syslog) is valid in the step language as it stands and
+  converts: the client sends, the server counts the message. No step change,
+  no sign-off item. Zeek writes `syslog.log`; the conn is `S0` (no reply).
+- **A template runs at 0.5 cps or more** (schema: "Expected number greater
+  than or equal to 0.500000"). With forms, web-browse below ~14.7 cps would
+  not have loaded; fixed with a per-line `cps_scale` (SPEC "TRex
+  constraints").
+- **Template count** (one line, 20 cps, 200 s in astf-sim; one low-end
+  generator, 100 cps over a veth pair in VM 9703 for CPU):
+
+  | templates | ratio abort | worst template share error (4,000 flows) | achieved cps | TRex process CPU |
+  |---|---|---|---|---|
+  | 1 | no | 0 % | 101.2 | 24.9 % of a core |
+  | 8 | no | 4 % (6 % with weights 1..8) | 100.5 | 24.8 % |
+  | 32 | no | 22 % | 101.6 | 25.1 % |
+  | 128 | no | 22 % (scaled) | 101.1 | 24.9 % |
+
+  Idle: 1.6 %. No ratio abort up to 128 templates with equal or 1..N weights
+  (the existing per-template nudge holds). CPU is per flow, not per template.
+  Template choice is a weighted draw, so a template's share is accurate to
+  about `1 / sqrt(its flows)`: over a minute, ten templates at 30 cps are
+  each within ~15 %; the line's total is exact. One generator carries well
+  over the 10 templates `web-browse` now has; the practical bound is that
+  each template keeps >= 0.5 cps after scaling (no limit on count found).
+- **In-flow cadence (for T14), astf-sim:** a mirrored `set_var` /
+  `set_label` / `jmp_nz` loop of 3 request/response rounds with a client
+  `delay_rand(0.5 s, 1.5 s)` between them: 3 rounds per connection, gaps
+  0.59 s and 0.60 s, every flow closed. A UDP loop of 4 rounds 2-3 s apart
+  with `set_keepalive_msg(8000)` on both sides: 4 rounds, gaps 2.15-3.0 s;
+  the same with 6-7 s gaps and the default keepalive: every flow dropped
+  after its first round (`udps_keepdrops` 17 of 17).
+
+**S7 (for T14): the lowest rate a line holds.** The real line controller
+(`guest_tg.Controller` with `cps_scale`, 08a5577) and the generic profile
+over a TRex daemon in VM 9703 (two legs on a veth pair inside the VM, so no
+twin traffic), three lines planned from `three-tier-dc-manual` at one flow
+per 10 s (`web-browse`, 10 templates, `cps_scale` 256), per 60 s (`mail`,
+32) and per 600 s (`name-resolution`, 7 templates, 4096: TRex multiplier
+0.000244), 300 s:
+
+| line | expected in 300 s | opened (every 30 s) | errors |
+|---|---|---|---|
+| one per 10 s | 30 | 4, 7, 10, 13, 16, 19, 22, 25, 28 -> 30 | 0 |
+| one per 60 s | 5 | 1, 2, 2, 3, 3, 4, 4, 5, 5 -> 5 | 0 |
+| one per 600 s | 0.5 | 1 (at start) | 0 |
+
+v3.08 accepts the scaled profiles and multipliers down to 0.000244 with
+these rate ratios; each line's first flow fires at start (phase 0), then the
+interval holds to the flow. The 600 s line shows only its first flow within
+the 5-minute limit. The same through the live multiplier path on the gate
+twin (below; `update-traffic` on running lines whose templates are >= 0.5
+cps): one per 10 s 18 flows in 181 s (0.099 cps), one per 60 s 3, one per
+600 s 0 (0.3 expected). Per-host spacing live: 200 internet users at 30 cps,
+369 gaps between a client's flows in the gate capture, mean 6.667 s, stdev
+0.000 (no cap active).
+
+**Deploy gate (dev45, 2026-12-01).** Twin `three-tier-dc-manual-9ec60e20`
+(te, then tap to XPress-SW-A: the internet mirror and the three rack spans),
+then `catalog/twins/three-tier-dc-manual/tfc/trafficgen-batch1.yaml` by hand:
+the two phase-2 lines plus one line per new mix, each between external
+emulated groups on a routed path (mail-clients rack1 -> mail-relay rack3,
+dns-clients rack1 -> dns-resolvers rack3, ldap-clients rack1 -> dc rack3,
+infra-hosts rack2 -> collector rack3). Evidence in
+`~/.axrange/gate-trafficgen-batch1/`.
+
+- **Ops:** 39 of 39 tfc ops completed: 9 `drive-persona` (web-tier x6,
+  db-tier x3) and 3 generators x 10 (`gen-rack1-lan--rack3-lan` with four
+  lines, `gen-internet--rack2-lan`, `gen-rack2-lan--rack3-lan`; 2 vCPU,
+  2253 MiB). Real personas still up: nginx active on the six web hosts,
+  mariadb on the three db hosts.
+- **Counters climb** (`axrange tfc status`, 32 s apart): name-resolution
+  447 -> 1099 (20.1 cps), infra-telemetry 120 -> 606 (14.8), web-browse
+  1155 -> 2128 (30.1), directory-lookup 112 -> 275 (4.9), mail 112 -> 275
+  (4.9), sql-oltp 446 -> 1097 (19.6); errors flat (3 per line from start-up).
+- **Sensor:** XPress-SW-A's capture NIC received 39,639 packets in 21 s
+  (11 Mbit/s).
+- **Zeek 8.0 over the four tap feeds (20 s, merged)**, every row from
+  emulated addresses: `smtp.log` 95 (mail-clients 10.200.0.31-40 -> mail-relay
+  10.200.2.6, EHLO, envelope, subject, 250 queued); `syslog.log` 170 (infra-hosts
+  10.200.1.11-20 -> collector 10.200.2.11; CRON/INFO 109, LOCAL0/INFO 61);
+  `snmp.log` 58 (v2c, corp-ro, the sysDescr); `ntp.log` 114 (mode 3 and mode 4
+  stratum 2); `dns.log` 380 (dns-clients 10.200.0.41-50 -> 10.200.2.7-8: A for
+  three names, AAAA, PTR, SRV, NXDOMAIN); `http.log` 741 (internet-users
+  10.250.0.x -> rack2-web 10.200.1.5-9; 366 GET /index.html, 60 sessions with
+  6 rows each); `ldap.log` 190 + `ldap_search.log` 95 (ldap-clients
+  10.200.0.5-8 -> dc 10.200.2.9); `ssl.log` 151 (every SNI, TLS 1.2 and 1.3);
+  `mysql.log` 1,516. 254 distinct emulated clients, 11 emulated servers.
+  conn `SF` except syslog (`S0`, no reply) and 37 internet -> rack2 flows cut
+  by the capture window or the open retransmit note (§10.1).
+- **Limits:** peak 95 cps planned; host CPU peak 43.7 %, routers 5.8 % of a
+  core or less (watchdog, no trip).
+- **Fixed on the way** (one commit each): the line controller counted only
+  `tcps_closed`, so both UDP lines were throttled by `max_concurrent`
+  (name-resolution 2.45 of 20 cps) until `udps_closed` counted; and the te
+  deploy's `apply-sdn-config` timed out (its tap re-attach scan ran `qm
+  config` per running VM per bridge: 77 VMs with new-corp-v3 on dev45), now
+  read from the config files (5 s).
+- **Open (one line, not built):** `provision-generator` pushes a new
+  `tg.py` but restarts the controller only when TRex's config changed or the
+  controller is down, so a wrapper fix reaches running generators only by a
+  tfc destroy and deploy (as done here).
+- Generators destroyed after; the twin's `tfc/default.yaml` re-applied
+  (`tfc-three-tier-dc-manual-9ec60e20-54c8d66c`); the te and tap tiers left
+  up.
+
 ## 11. Phases
 
 1. **Spikes** (§10) and the generator image.
@@ -726,7 +937,7 @@ profile, from this checkout, on `three-tier-dc-manual-e6429691`; evidence in
 3. **Canvas.** Instances split, traffic lines table, badges, health line,
    Internet users / services, traffic view toggle.
 4. **Client-only and live.** `real_server_ok`, live rate edit, per-line
-   counters on the overlay, schedules.
+   counters on the overlay, schedules (rate and cadence on lines: T14, proposed 2026-12-01).
 5. **Discovery.** Real / emulated decision, line synthesis, the
    rediscover-and-diff check. Later: pcap-derived apps with payload
    scrubbing.

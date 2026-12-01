@@ -1,0 +1,34 @@
+# Traffic profile: three-tier-dc-manual / trafficgen-batch1 (written by hand;
+# the deploy gate of the first traffic-app batch, 2026-12-01,
+# engine/src/axrange/trafficgen/SPEC.md). The phase-2 gate's profile
+# (tfc/trafficgen.yaml: the real personas and two lines) plus one line per
+# new app mix, each between emulated groups on routed paths so the rack spans
+# see both directions via the router legs.
+traffic-profile:
+  target: three-tier-dc-manual
+  assignments:
+    - role: web-tier
+      persona: web-tier
+    - role: db-tier
+      persona: db-tier
+  budget: { cps: 120, mbps: 80 }
+  emulated:
+    - { group: rack1-web, count: 20 }
+    - { group: rack3-db, count: 1 }
+    - { group: rack2-web, count: 5 }
+    - { group: internet-users, external: true, segment: internet, role: internet-user, count: 200 }
+    - { group: mail-clients, external: true, segment: rack1-lan, role: corp-workstation, count: 10 }
+    - { group: mail-relay, external: true, segment: rack3-lan, role: mail-server, count: 1 }
+    - { group: dns-clients, external: true, segment: rack1-lan, role: corp-workstation, count: 10 }
+    - { group: dns-resolvers, external: true, segment: rack3-lan, role: dns-resolver, count: 2 }
+    - { group: ldap-clients, external: true, segment: rack1-lan, role: web-tier, count: 4 }
+    - { group: dc, external: true, segment: rack3-lan, role: domain-controller, count: 1 }
+    - { group: infra-hosts, external: true, segment: rack2-lan, role: generic-endpoint, count: 10 }
+    - { group: collector, external: true, segment: rack3-lan, role: monitoring-collector, count: 1 }
+  lines:
+    - { from: rack1-web, to: rack3-db, mix: sql-oltp, rate_cps: 20 }
+    - { from: internet-users, to: rack2-web, mix: web-browse, rate_cps: 30 }
+    - { from: mail-clients, to: mail-relay, mix: mail, rate_cps: 5 }
+    - { from: dns-clients, to: dns-resolvers, mix: name-resolution, rate_cps: 20 }
+    - { from: ldap-clients, to: dc, mix: directory-lookup, rate_cps: 5 }
+    - { from: infra-hosts, to: collector, mix: infra-telemetry, rate_cps: 15 }

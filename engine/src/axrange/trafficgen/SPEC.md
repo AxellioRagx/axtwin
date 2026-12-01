@@ -52,9 +52,29 @@ persona:
 ```
 
 All of a line's apps go to its one peer, so a mix is coherent per peer role.
-Built in: `web-browse` (http-browse 7, tls-session 3; web-tier),
-`api-east-west` (rest-api-call; web-tier / app), `sql-oltp` (sql-query;
-db-tier). `dns-lookup` is installed and in no mix yet.
+Built in (mix: apps and weights; peer role): `web-browse` (http-browse 7,
+http-session 1, tls-session 3; web-tier), `api-east-west` (rest-api-call;
+web-tier), `sql-oltp` (sql-query; db-tier), `mail` (smtp-send; mail-server),
+`infra-telemetry` (syslog-msg 6, snmp-poll 2, ntp-sync 2;
+monitoring-collector), `name-resolution` (dns-lookup; dns-resolver),
+`directory-lookup` (ldap-search; domain-controller).
+
+Installed apps (`catalog/traffic/apps/`; source; what one flow does; the
+Zeek log it produces, `astf-sim --full` + Zeek 8.0):
+
+| app | proto/port | source | one flow | Zeek |
+|---|---|---|---|---|
+| `http-browse` | http 80/tcp | program | GET a page, close | `http.log` |
+| `http-session` | http 80/tcp | program | keep-alive: page, CSS, JS, form POST (302), portal, 256 KiB download | `http.log`, 6 rows per connection |
+| `rest-api-call` | http 8080/tcp | program | POST JSON, think, GET it back | `http.log` |
+| `sql-query` | mysql 3306/tcp | program (`gen_program.py`) | login, SELECT, UPDATE, quit | `mysql.log` |
+| `smtp-send` | smtp 25/tcp | program | banner, EHLO, MAIL, RCPT, DATA, QUIT (server first) | `smtp.log` |
+| `syslog-msg` | syslog 514/udp | 2 forms: RFC 3164, RFC 5424 | one datagram, no reply | `syslog.log` (conn `S0`) |
+| `snmp-poll` | snmp 161/udp | program (`gen_program.py`) | v2c GET sysDescr.0, response | `snmp.log` |
+| `ntp-sync` | ntp 123/udp | program | NTPv4 mode 3, mode 4 stratum 2 | `ntp.log` |
+| `dns-lookup` | dns 53/udp | 7 forms (`gen_program.py`) | A x3 names, AAAA, PTR, SRV, NXDOMAIN | `dns.log` with each qtype |
+| `ldap-search` | ldap 389/tcp | program (`gen_program.py`) | simple bind, subtree search, unbind | `ldap.log`, `ldap_search.log` |
+| `tls-session` | tls 443/tcp | 8 forms: replayed captures (`build_corpus.sh`, `snis.txt`) | TLS 1.2 or 1.3 to one of four SNIs | `ssl.log` with each SNI, `x509.log` (lab CA) |
 
 ### Traffic app (`catalog/traffic/apps/<id>/app.yaml`, plus files it names)
 
@@ -197,18 +217,31 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
 
 ## Acceptance
 
-- **Real release check of the generic profile** (`astf_profile.py`): push it,
-  a generator document and the replay files into a `trex-astf` VM and run
-  `astf-sim -f astf_profile.py --full --pcap -o OUT -t --doc DOC --line ID
-  --files DIR`; Zeek over OUT logs the apps (2026-11-24: `mysql.log` login /
+- **Real release check of an app or the generic profile** (`astf_profile.py`):
+  plan one line that plays it (any mix; the tests' `_plan` helper on the
+  `three-tier-dc-manual` fixture), push `astf_profile.py`, the line's
+  generator document and its replay files into a `trex-astf` VM (a linked
+  clone of the template) and run
+  `astf-sim -f astf_profile.py --full --pcap -d 10 -o OUT -t --doc DOC --line ID
+  --files DIR`: it converts the program through the release (exit 0, no
+  schema error). Then the pinned Zeek over OUT
+  (`podman run --rm -v DIR:/in:ro -v OUT_DIR:/out -w /out docker.io/zeek/zeek:8.0
+  zeek -C -r /in/OUT`) must write the app's log in the table above, every
+  flow `SF` (UDP without a reply: `S0`). 2026-12-01: the batch's eight apps
+  and `http-browse` beside `http-session` pass; 2026-11-24: `mysql.log` login /
   SELECT / UPDATE / quit, `http.log` GET 200 with the peer's Host,
-  `ssl.log` TLS 1.3 with SNI, every flow `SF`). Use `--full`: the simple
+  `ssl.log` TLS 1.3 with SNI, every flow `SF`. Use `--full`: the simple
   mode segfaults on a port + address-range association (v3.08), which the
   real daemon accepts (spike A3).
 - **Automated** (beside the code, `engine/tests/test_trafficgen_*.py`): the
   apps registry lists what is installed and warns on a bad file, and the
-  shipped programs are well-formed (REST lengths, whole MySQL packets, one DNS
-  question and answer; `test_trafficgen_apps.py`); each
+  shipped programs are well-formed (REST lengths, whole MySQL packets;
+  `test_trafficgen_apps.py`); every app of the 2026-12-01 batch converts to
+  mirrored programs, plans deterministically and has its protocol's shape
+  (`test_trafficgen_catalog_apps.py`: SMTP replies, BER for SNMP and LDAP,
+  NTP echo, every DNS form, HTTP lengths, each TLS capture's SNI and
+  version); forms, `l7_offsets`, `cps_scale` and PSN-150
+  (`test_trafficgen_forms.py`); each
   validator rule above has a code and a test; the planner turns a fixture of
   `three-tier-dc-manual` plus a hand-written tfc into the same generators,
   legs, addresses and profile JSON every run; the driver and ops run against a
@@ -220,6 +253,11 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
   shows the emulated addresses in `conn.log` and `http.log`;
   `update-traffic` doubles one line's rate and the counters follow; tfc
   destroy removes the generators. The capture gate in `Claude.md` applies.
+  2026-12-01 (first app batch, `tfc/trafficgen-batch1.yaml`): one line per new
+  mix between emulated groups, 39/39 ops, counters climbing at the planned
+  rates, and Zeek over the tapped sample writes `smtp`, `syslog`, `snmp`,
+  `ntp`, `dns` (every qtype), `http`, `ldap`, `ldap_search`, `ssl` (every
+  SNI) and `mysql` logs from the emulated addresses (design doc §10.3).
 
 ## Notes
 
@@ -231,8 +269,10 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
 - No traffic from a real VM's address. Emulated → real lines need every app
   `real_server_ok` (refused in this phase). A twin's real databases may not
   listen on the LAN at all (Debian mariadb binds 127.0.0.1).
-- One MAC and one TCP/IP fingerprint per generator leg; replayed payloads are
-  byte-identical (TLS certificate included); lines are independent.
+- One MAC and one TCP/IP fingerprint per generator leg; every flow of one
+  form is byte-identical (a replayed TLS certificate included), so variety
+  comes from an app's forms (DNS names and qtypes, TLS SNIs and versions);
+  lines are independent.
 - Licence: TRex is Apache-2.0; its bundled Python (scapy 2.4.3 is GPL-2) runs
   only inside the generator VM, as separate processes.
 - Open: intermittent server retransmits on a first run after idle on a path
