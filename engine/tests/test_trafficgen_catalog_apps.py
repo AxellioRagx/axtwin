@@ -22,7 +22,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup", "http-session"]
+BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup", "http-session", "ldap-search"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -224,3 +224,26 @@ def test_http_session_is_six_requests_on_one_keep_alive_connection_with_exact_le
 def test_http_session_and_http_browse_share_port_80_by_their_first_bytes():
     ts = _templates("http-browse", "http-session")
     assert [t["l7_offsets"] for t in ts] == [[5], [5]]                    # "GET /i" vs "GET / "
+
+
+# --- 7. ldap-search -------------------------------------------------------------------
+def test_ldap_is_bind_search_unbind_in_ber_with_matching_message_ids():
+    (t,) = _templates("ldap-search")
+    msgs = _messages(t)
+    assert [d for d, _ in msgs] == ["send", "reply", "send", "reply", "send"]
+    ops = []
+    for d, m in msgs:
+        for tag, body in _ber(m):                                       # a reply may hold several messages
+            assert tag == 0x30
+            (_, mid), (op, opbody) = _ber(body)
+            ops.append((d, int.from_bytes(mid, "big"), op, opbody))
+    assert [(d, mid, op) for d, mid, op, _ in ops] == [
+        ("send", 1, 0x60), ("reply", 1, 0x61), ("send", 2, 0x63), ("reply", 2, 0x64), ("reply", 2, 0x65), ("send", 3, 0x42)]
+    version, dn, (auth_tag, _) = _ber(ops[0][3])
+    assert version == (0x02, b"\x03") and dn[1].startswith(b"CN=svc-portal,") and auth_tag == 0x80   # simple bind
+    for _, _, op, body in ops:
+        if op in (0x61, 0x65):
+            assert _ber(body)[0] == (0x0A, b"\x00")                    # success
+    base, scope, *_rest = _ber(ops[2][3])
+    assert base == (0x04, b"DC=corp,DC=example") and scope == (0x0A, b"\x02")   # wholeSubtree
+    assert ops[-1][3] == b""                                            # UnbindRequest is NULL
