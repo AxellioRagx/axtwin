@@ -1,0 +1,35 @@
+# A client handing one message to a mail relay over plain SMTP (no STARTTLS
+# offered, so a sensor sees the envelope and headers): banner, EHLO, MAIL,
+# RCPT, DATA with a body padded to body_bytes, QUIT. The server speaks first
+# (the banner), so this app needs port 25 to itself within a mix (PSN-150).
+app:
+  id: smtp-send
+  label: "SMTP send"
+  blurb: "Hand one message to a Postfix relay: EHLO, MAIL, RCPT, DATA, QUIT."
+  proto: smtp
+  transport: tcp
+  port: 25
+  real_server_ok: false          # a real relay answers with its own banner and queue id
+  source:
+    program:
+      - { reply_text: "220 {server_name}.corp.example ESMTP Postfix (Debian/GNU)\r\n" }
+      - { send_text: "EHLO {client_name}\r\n" }
+      - { reply_text: "250-{server_name}.corp.example\r\n250-PIPELINING\r\n250-SIZE 10240000\r\n250-VRFY\r\n250-ETRN\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250 SMTPUTF8\r\n" }
+      - { send_text: "MAIL FROM:<{mail_from}>\r\n" }
+      - { reply_text: "250 2.1.0 Ok\r\n" }
+      - { send_text: "RCPT TO:<{rcpt_to}>\r\n" }
+      - { reply_text: "250 2.1.5 Ok\r\n" }
+      - { send_text: "DATA\r\n" }
+      - { reply_text: "354 End data with <CR><LF>.<CR><LF>\r\n" }
+      - { send_text: "Date: Tue, 01 Dec 2026 09:15:02 +0000\r\nFrom: {mail_from}\r\nTo: {rcpt_to}\r\nSubject: {subject}\r\nMessage-ID: <20261201091502.4F2A81C0D3@{client_name}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n", size: "{body_bytes}", fill: "506c656173652066696e6420746865207765656b6c79207374617475732062656c6f772e20416c6c2073797374656d73206e6f6d696e616c2e0d0a" }
+      - { send_text: "\r\n.\r\n" }
+      - { reply_text: "250 2.0.0 Ok: queued as 4F2A81C0D3\r\n" }
+      - { send_text: "QUIT\r\n" }
+      - { reply_text: "221 2.0.0 Bye\r\n" }
+  tunables:
+    client_name: { default: "ws-0142.corp.example" }
+    mail_from:   { default: "j.doe@corp.example" }
+    rcpt_to:     { default: "it-reports@corp.example" }
+    subject:     { default: "Weekly status" }
+    body_bytes:  { default: 4096, min: 512, max: 1048576 }
+  provenance: "Hand-written Postfix-shaped exchange (RFC 5321); the body is the headers padded with one repeated plain-text line."

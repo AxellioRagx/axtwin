@@ -1,0 +1,96 @@
+"""The traffic apps of the first library batch (2026-12-01, `trafficgen/SPEC.md`):
+each converts into mirrored client/server ASTF programs (the generic profile
+with a fake TRex API; the release itself is exercised by `astf-sim --full` and
+Zeek, SPEC "Acceptance"), plans deterministically on the `three-tier-dc-manual`
+fixture, and has the protocol shape a sensor parses."""
+from __future__ import annotations
+
+import re
+
+import pytest
+from ruamel.yaml import YAML
+
+from axrange.o2control.traffic import parse_traffic_profile
+from axrange.personas.schema import load_persona
+from axrange.trafficgen import astf_profile
+from axrange.trafficgen.apps import list_apps
+from axrange.trafficgen.plan import plan_profile
+from axrange.trafficgen.twin import TwinView
+
+from tests.test_trafficgen_forms import FIX
+from tests.test_trafficgen_profile import _FakeApi
+
+APPS = list_apps()[0]
+BATCH = ["smtp-send"]
+
+
+def _plan(*app_ids: str, rate: float = 10.0):
+    """One line rack1-web -> rack3-db playing an ad-hoc mix of `app_ids`."""
+    emits = sorted({(APPS[a].proto, APPS[a].port, APPS[a].transport) for a in app_ids})
+    persona = load_persona({"persona": {
+        "id": "probe-mix", "os_family": "linux", "drive": "trex-astf", "requires": ["x"],
+        "emits": [{"proto": p, "ports": [n], "peer_role": "x", "transport": t} for p, n, t in emits],
+        "mix": [{"app": a, "weight": 1} for a in app_ids]}})
+    raw = YAML(typ="safe").load((FIX / "tfc" / "default.yaml").read_text())
+    tp = raw["traffic-profile"]
+    tp["budget"] = {"cps": 1000, "mbps": 1000}
+    tp["lines"] = [{"id": "probe", "from": "rack1-web", "to": "rack3-db", "mix": "probe-mix", "rate_cps": rate}]
+    return plan_profile(parse_traffic_profile(raw), TwinView.from_te_path(FIX / "te.yaml"),
+                        personas={"probe-mix": persona}, apps=APPS)
+
+
+def _templates(*app_ids: str) -> list[dict]:
+    return _plan(*app_ids).generators[0].document["lines"][0]["templates"]
+
+
+def _messages(t: dict) -> list[tuple[str, bytes]]:
+    """A rendered program's messages in order, padded as TRex sends them."""
+    out = []
+    for st in t["program"]:
+        for k in ("send", "reply"):
+            if k in st:
+                data = bytes.fromhex(st[k])
+                if int(st.get("size") or 0) > len(data):
+                    fill = bytes.fromhex(st["fill"])
+                    data = (data + fill * (st["size"] // len(fill) + 1))[:st["size"]]
+                out.append((k, data))
+    return out
+
+
+@pytest.mark.parametrize("app_id", BATCH)
+def test_the_app_converts_to_mirrored_programs_and_plans_deterministically(app_id):
+    first, again = _plan(app_id), _plan(app_id)
+    assert first.to_json() == again.to_json()
+    doc = first.generators[0].document
+    templates = doc["lines"][0]["templates"]
+    prof = astf_profile.build(doc, "probe", _FakeApi(), "/files")
+    built = prof.kw.get("templates", []) + prof.kw.get("cap_list", [])
+    assert len(built) == len(templates) and sum(t["share"] for t in templates) == pytest.approx(1.0)
+    for t, b in zip([t for t in templates if "program" in t], prof.kw.get("templates", [])):
+        pc = b.kw["client_template"].kw["program"].calls
+        ps = b.kw["server_template"].kw["program"].calls
+        if t["transport"] == "tcp":
+            sent_c = sum(kw.get("size") or len(a[0]) for n, a, kw in pc if n == "send")
+            sent_s = sum(kw.get("size") or len(a[0]) for n, a, kw in ps if n == "send")
+            assert sent_c == sum(a[0] for n, a, _ in ps if n == "recv")   # the server reads what the client sends
+            assert sent_s == sum(a[0] for n, a, _ in pc if n == "recv")
+        else:
+            assert sum(n == "send_msg" for n, _, _ in pc) == sum(n == "recv_msg" for n, _, _ in ps)
+            assert sum(n == "send_msg" for n, _, _ in ps) == sum(n == "recv_msg" for n, _, _ in pc)
+
+
+# --- 1. smtp-send ---------------------------------------------------------------
+def test_smtp_is_one_plain_transaction_with_the_body_padded():
+    (t,) = _templates("smtp-send")
+    msgs = _messages(t)
+    assert msgs[0][0] == "reply" and msgs[0][1].startswith(b"220 rack3-db.corp.example ESMTP")
+    sent = [m.split(b"\r\n")[0] for d, m in msgs if d == "send"]
+    assert sent[:4] == [b"EHLO ws-0142.corp.example", b"MAIL FROM:<j.doe@corp.example>",
+                        b"RCPT TO:<it-reports@corp.example>", b"DATA"]
+    assert sent[-1] == b"QUIT" and [m for d, m in msgs if d == "send"][-2] == b"\r\n.\r\n"
+    body = [m for d, m in msgs if d == "send"][4]
+    assert len(body) == 4096 and b"\r\n.\r\n" not in body and b"Subject: Weekly status\r\n" in body
+    assert b"STARTTLS" not in msgs[2][1]                  # cleartext: a sensor sees the envelope
+    replies = [m[:3] for d, m in msgs if d == "reply"]
+    assert replies == [b"220", b"250", b"250", b"250", b"354", b"250", b"221"]
+    assert all(re.fullmatch(rb"[^\r\n]*(\r\n[^\r\n]*)*\r\n", m) for d, m in msgs if d == "reply")
