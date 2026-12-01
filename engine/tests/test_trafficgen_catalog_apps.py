@@ -21,7 +21,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send", "syslog-msg"]
+BATCH = ["smtp-send", "syslog-msg", "snmp-poll"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -41,6 +41,21 @@ def _plan(*app_ids: str, rate: float = 10.0):
 
 def _templates(*app_ids: str) -> list[dict]:
     return _plan(*app_ids).generators[0].document["lines"][0]["templates"]
+
+
+def _ber(data: bytes) -> list[tuple[int, bytes]]:
+    """One level of BER TLVs (definite lengths): [(tag, value)], whole input consumed."""
+    out, i = [], 0
+    while i < len(data):
+        tag, n = data[i], data[i + 1]
+        i += 2
+        if n & 0x80:
+            k = n & 0x7F
+            n, i = int.from_bytes(data[i:i + k], "big"), i + k
+        out.append((tag, data[i:i + n]))
+        i += n
+    assert i == len(data)
+    return out
 
 
 def _messages(t: dict) -> list[tuple[str, bytes]]:
@@ -108,3 +123,23 @@ def test_syslog_is_one_way_in_two_forms_told_apart_by_their_first_bytes():
     assert re.match(rb"<78>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d web01 CRON\[\d+\]: ", m3164)
     assert re.match(rb'<134>1 \d{4}-\d\d-\d\dT[\d:.]+Z web01 app-server 1287 AUDIT \[audit@32473 user="svc-deploy" ', m5424)
     assert max(len(m3164), len(m5424)) < 480                          # one datagram, under the RFC 3164 cap
+
+
+# --- 3. snmp-poll -------------------------------------------------------------------
+def test_snmp_is_a_v2c_get_of_sysdescr_and_its_response():
+    (t,) = _templates("snmp-poll")
+    (dq, q), (dr, r) = _messages(t)
+    assert (dq, dr) == ("send", "reply")
+    parsed = []
+    for m, pdu_tag in ((q, 0xA0), (r, 0xA2)):
+        ((tag, body),) = _ber(m)
+        version, community, (ptag, pdu) = _ber(body)
+        assert tag == 0x30 and version == (0x02, b"\x01") and community == (0x04, b"corp-ro") and ptag == pdu_tag
+        reqid, err, idx, (_, vbl) = _ber(pdu)
+        assert err == idx == (0x02, b"\x00")
+        ((_, vb),) = _ber(vbl)
+        name, value = _ber(vb)
+        assert name == (0x06, bytes.fromhex("2b06010201010100"))                    # 1.3.6.1.2.1.1.1.0
+        parsed.append((reqid, value))
+    assert parsed[0][0] == parsed[1][0]                                               # the answer matches the ask
+    assert parsed[0][1] == (0x05, b"") and parsed[1][1][0] == 0x04 and parsed[1][1][1].startswith(b"Linux ")
