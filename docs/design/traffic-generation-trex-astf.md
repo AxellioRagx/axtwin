@@ -1,7 +1,8 @@
 # Traffic generation with TRex ASTF: emulated instances and traffic lines
 
 **Status:** phase 2 built; phase 3 (canvas) built minimal 2026-11-24 (§4.4); the first traffic-app
-batch built 2026-12-01 (§10.3); T14, rate and cadence on lines, proposed (§9). What is signed off and built lives in
+batch built 2026-12-01 (§10.3); T16, rate and cadence on lines, proposed (§9); traffic apps as
+templates, direction agreed 2026-12-01 (§14). What is signed off and built lives in
 `engine/src/axrange/trafficgen/SPEC.md`; this doc keeps the decisions still open (§9), the
 spike record (§10) and the later phases (§11). Retire it when §9 is closed
 and phases 3–5 are built or dropped.
@@ -308,8 +309,9 @@ Verified by the spikes (§10.1); the list is kept in `engine/src/axrange/traffic
 ## 9. Decisions for sign-off
 
 Outcome 2026-11-24: **T1, T2, T3, T5 signed off** and built (phase 2).
-2026-12-01: the first traffic-app batch is built (§10.3); **T14** (rate and
-cadence on lines) is proposed below, not built.
+2026-12-01: the first traffic-app batch is built (§10.3); **T16** (rate and
+cadence on lines) is proposed below, not built. T14–T17 are numbered as in
+§14.3 (this proposal was first written here as T14).
 T4 is decided for external groups only (tfc-only, part of T2); internal
 Real 0 groups stay open. **T6** is proposed (in-segment) and built that way
 for phase 2, not yet signed off on its own. **T7, T8, T9 open.**
@@ -618,7 +620,7 @@ model.
   mirror the connected-set rule; the row's reason text still comes from the
   planner at Check.
 
-- **T14 (proposal, 2026-12-01; not built, for sign-off): rate and cadence on
+- **T16 (proposal, 2026-12-01; not built, for sign-off): rate and cadence on
   lines.** Extends T2's `lines[]`; spike S7 below (§10.3) gives the numbers it
   rests on. Nothing here is built.
 
@@ -848,7 +850,7 @@ converted with `astf-sim --full` and read back by Zeek 8.0.
   each within ~15 %; the line's total is exact. One generator carries well
   over the 10 templates `web-browse` now has; the practical bound is that
   each template keeps >= 0.5 cps after scaling (no limit on count found).
-- **In-flow cadence (for T14), astf-sim:** a mirrored `set_var` /
+- **In-flow cadence (for T16), astf-sim:** a mirrored `set_var` /
   `set_label` / `jmp_nz` loop of 3 request/response rounds with a client
   `delay_rand(0.5 s, 1.5 s)` between them: 3 rounds per connection, gaps
   0.59 s and 0.60 s, every flow closed. A UDP loop of 4 rounds 2-3 s apart
@@ -856,7 +858,7 @@ converted with `astf-sim --full` and read back by Zeek 8.0.
   the same with 6-7 s gaps and the default keepalive: every flow dropped
   after its first round (`udps_keepdrops` 17 of 17).
 
-**S7 (for T14): the lowest rate a line holds.** The real line controller
+**S7 (for T16): the lowest rate a line holds.** The real line controller
 (`guest_tg.Controller` with `cps_scale`, 08a5577) and the generic profile
 over a TRex daemon in VM 9703 (two legs on a veth pair inside the VM, so no
 twin traffic), three lines planned from `three-tier-dc-manual` at one flow
@@ -938,7 +940,7 @@ infra-hosts rack2 -> collector rack3). Evidence in
 3. **Canvas.** Instances split, traffic lines table, badges, health line,
    Internet users / services, traffic view toggle.
 4. **Client-only and live.** `real_server_ok`, live rate edit, per-line
-   counters on the overlay, schedules (rate and cadence on lines: T14, proposed 2026-12-01).
+   counters on the overlay, schedules (rate and cadence on lines: T16, proposed 2026-12-01; §14.3).
 5. **Discovery.** Real / emulated decision, line synthesis, the
    rediscover-and-diff check. Later: pcap-derived apps with payload
    scrubbing.
