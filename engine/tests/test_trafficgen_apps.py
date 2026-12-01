@@ -17,7 +17,8 @@ from axrange.trafficgen.apps import AppSchemaError, list_apps, load_app
 from tests.test_api_edit_model import _client, env  # noqa: F401 -- env is a fixture
 
 CATALOG_APPS = {"http-browse", "rest-api-call", "dns-lookup", "tls-session", "sql-query",
-                "smtp-send", "syslog-msg", "snmp-poll", "ntp-sync"}
+                "smtp-send", "syslog-msg", "snmp-poll", "ntp-sync",
+                "http-session"}
 CATALOG_MIXES = {"web-browse": {"http-browse", "tls-session"},
                  "api-east-west": {"rest-api-call"}, "sql-oltp": {"sql-query"}}
 
@@ -54,7 +55,7 @@ def test_the_catalog_apps_all_load():
         "http-browse": "program", "rest-api-call": "program", "dns-lookup": "forms",
         "tls-session": "pcap", "sql-query": "program", "smtp-send": "program",
         "syslog-msg": "forms", "snmp-poll": "program",
-        "ntp-sync": "program"}
+        "ntp-sync": "program", "http-session": "program"}
     assert apps["dns-lookup"].transport == "udp"
     assert [a.id for a in apps.values() if a.real_server_ok] == ["http-browse"]
 

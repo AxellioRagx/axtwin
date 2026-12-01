@@ -22,7 +22,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup"]
+BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync", "dns-lookup", "http-session"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -193,3 +193,34 @@ def test_dns_forms_cover_each_qtype_and_nxdomain_with_one_id_each():
     assert {k for k, _ in seen} == {"A", "AAAA", "PTR", "SRV", "NXDOMAIN"}
     assert len({n for k, n in seen if k == "A"}) == 3
     assert len({t["program"][0]["send"][:4] for t in ts}) == 7                 # one transaction id per form
+
+
+# --- 6. http-session ----------------------------------------------------------------
+def test_http_session_is_six_requests_on_one_keep_alive_connection_with_exact_lengths():
+    (t,) = _templates("http-session")
+    msgs = _messages(t)
+    reqs = [m for d, m in msgs if d == "send"]
+    lines = [r.split(b"\r\n")[0] for r in reqs]
+    assert lines == [b"GET / HTTP/1.1", b"GET /static/css/site.css HTTP/1.1", b"GET /static/js/app.js HTTP/1.1",
+                     b"POST /login HTTP/1.1", b"GET /portal/ HTTP/1.1", b"GET /downloads/q4-report.pdf HTTP/1.1"]
+    assert all(b"Connection: keep-alive" in r for r in reqs[:-1]) and b"Connection: close" in reqs[-1]
+    head, _, body = reqs[3].partition(b"\r\n\r\n")
+    assert int(re.search(rb"Content-Length: (\d+)", head).group(1)) == len(body)      # the literal form body
+    # Responses: each header's Content-Length is the byte count the server then sends.
+    replies = [m for d, m in msgs if d == "reply"]
+    i, sizes = 0, []
+    while i < len(replies):
+        head = replies[i]
+        n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
+        body = replies[i + 1] if n else b""
+        assert len(body) == n
+        sizes.append((head.split(b"\r\n")[0], n))
+        i += 2 if n else 1
+    assert sizes == [(b"HTTP/1.1 200 OK", 12288), (b"HTTP/1.1 200 OK", 6144), (b"HTTP/1.1 200 OK", 24576),
+                     (b"HTTP/1.1 302 Found", 0), (b"HTTP/1.1 200 OK", 12288), (b"HTTP/1.1 200 OK", 262144)]
+    assert replies[-1].startswith(b"%PDF-1.7")
+
+
+def test_http_session_and_http_browse_share_port_80_by_their_first_bytes():
+    ts = _templates("http-browse", "http-session")
+    assert [t["l7_offsets"] for t in ts] == [[5], [5]]                    # "GET /i" vs "GET / "
