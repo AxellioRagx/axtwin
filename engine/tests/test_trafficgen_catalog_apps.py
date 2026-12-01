@@ -6,6 +6,7 @@ fixture, and has the protocol shape a sensor parses."""
 from __future__ import annotations
 
 import re
+import struct
 
 import pytest
 from ruamel.yaml import YAML
@@ -21,7 +22,7 @@ from tests.test_trafficgen_forms import FIX
 from tests.test_trafficgen_profile import _FakeApi
 
 APPS = list_apps()[0]
-BATCH = ["smtp-send", "syslog-msg", "snmp-poll"]
+BATCH = ["smtp-send", "syslog-msg", "snmp-poll", "ntp-sync"]
 
 
 def _plan(*app_ids: str, rate: float = 10.0):
@@ -143,3 +144,15 @@ def test_snmp_is_a_v2c_get_of_sysdescr_and_its_response():
         parsed.append((reqid, value))
     assert parsed[0][0] == parsed[1][0]                                               # the answer matches the ask
     assert parsed[0][1] == (0x05, b"") and parsed[1][1][0] == 0x04 and parsed[1][1][1].startswith(b"Linux ")
+
+
+# --- 4. ntp-sync ----------------------------------------------------------------------
+def test_ntp_is_a_v4_client_request_and_a_server_reply_that_echoes_it():
+    (t,) = _templates("ntp-sync")
+    (dq, q), (dr, r) = _messages(t)
+    assert (dq, dr, len(q), len(r)) == ("send", "reply", 48, 48)
+    assert (q[0] >> 6, (q[0] >> 3) & 7, q[0] & 7) == (0, 4, 3)          # LI 0, v4, client
+    assert (r[0] >> 6, (r[0] >> 3) & 7, r[0] & 7, r[1]) == (0, 4, 4, 2)  # LI 0, v4, server, stratum 2
+    assert r[24:32] == q[40:48]                                          # origin = the request's transmit
+    ref, recv, xmit = (struct.unpack(">Q", r[o:o + 8])[0] for o in (16, 32, 40))
+    assert ref < recv < xmit and struct.unpack(">Q", q[40:48])[0] < recv

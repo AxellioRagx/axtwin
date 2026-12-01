@@ -1,0 +1,23 @@
+# A client asking a stratum-2 server for the time: one NTPv4 client request
+# (mode 3) and the server's reply (mode 4), 48 bytes each, UDP. Hand-written
+# wire format; every flow carries the same timestamps (2026-12-01 09:15:02 UTC).
+#   request:  23 (LI 0, VN 4, mode 3)  00 stratum  06 poll  e9 precision (-23)
+#             root delay 0, root dispersion 0, refid 0, reference/origin/receive 0,
+#             transmit eeb90e96.40000000 (the client's clock)
+#   reply:    24 (LI 0, VN 4, mode 4)  02 stratum  06 poll  e9 precision
+#             root delay 00000a3d (40 ms), root dispersion 00000c4a (48 ms),
+#             refid cb00717b (upstream 203.0.113.123), reference 512 s earlier,
+#             origin = the request's transmit, receive +1.25 ms, transmit +1.30 ms
+app:
+  id: ntp-sync
+  label: "NTP sync"
+  blurb: "An NTPv4 client request and a stratum-2 server's reply, on 123/udp."
+  proto: ntp
+  transport: udp
+  port: 123
+  real_server_ok: false          # a real server answers with its own clock (the client end would take it; not tried)
+  source:
+    program:
+      - { send: "230006e9000000000000000000000000000000000000000000000000000000000000000000000000eeb90e9640000000" }
+      - { reply: "240206e900000a3d00000c4acb00717beeb90c9608000000eeb90e9640000000eeb90e964051eb85eeb90e9640553261" }
+  provenance: "Hand-written NTPv4 (RFC 5905) client/server exchange, chrony-shaped, fixed timestamps."
