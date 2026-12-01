@@ -1,8 +1,13 @@
 """trafficgen B3 (`engine/src/axrange/trafficgen/SPEC.md`; T3): the planner on
 a fixture of `three-tier-dc-manual` with the deploy gate's profile.
 
-The golden file is the reviewed plan; regenerate it only on purpose:
+The golden files are the reviewed plans; regenerate them only on purpose:
     .venv/bin/python -c "import tests.test_trafficgen_plan as t; t.regenerate()"
+
+`expected-plan-batch1.json` plans the first app batch's gate profile
+(`tfc/batch1.yaml`, a copy of the catalog's `trafficgen-batch1.yaml`): every
+catalog app at its defaults, rendered, so a change that moves one byte of any
+app's program at default values shows here (design doc §14.3 T17).
 """
 from __future__ import annotations
 
@@ -18,12 +23,13 @@ from axrange.trafficgen.twin import TwinView
 
 FIX = Path(__file__).parent / "fixtures" / "trafficgen" / "three-tier-dc-manual"
 GOLDEN = FIX / "expected-plan.json"
+GOLDEN_BATCH1 = FIX / "expected-plan-batch1.json"
 
 
-def _plan(mutate=None):
+def _plan(mutate=None, profile="default.yaml"):
     from ruamel.yaml import YAML
 
-    raw = YAML(typ="safe").load((FIX / "tfc" / "default.yaml").read_text())
+    raw = YAML(typ="safe").load((FIX / "tfc" / profile).read_text())
     if mutate:
         mutate(raw["traffic-profile"])
     return plan_profile(parse_traffic_profile(raw), TwinView.from_te_path(FIX / "te.yaml"))
@@ -31,10 +37,21 @@ def _plan(mutate=None):
 
 def regenerate() -> None:
     GOLDEN.write_text(_plan().to_json() + "\n")
+    GOLDEN_BATCH1.write_text(_plan(profile="batch1.yaml").to_json() + "\n")
 
 
 def test_the_plan_matches_the_reviewed_golden_file():
     assert _plan().to_json() + "\n" == GOLDEN.read_text()
+
+
+def test_every_catalog_app_at_its_defaults_plans_byte_identically():
+    """The batch-1 gate profile carries every catalog app; its plan (rendered
+    programs, server association, rates) is pinned."""
+    plan = _plan(profile="batch1.yaml")
+    apps = {t["app"] for g in plan.generators for ln in g.document["lines"] for t in ln["templates"]}
+    catalog = {p.parent.name for p in (Path(__file__).parents[2] / "catalog" / "traffic" / "apps").glob("*/app.yaml")}
+    assert apps == catalog
+    assert plan.to_json() + "\n" == GOLDEN_BATCH1.read_text()
 
 
 def test_the_plan_is_deterministic():
