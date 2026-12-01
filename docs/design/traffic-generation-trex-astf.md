@@ -1061,3 +1061,44 @@ First batch (task prompt `traffic-apps`, 2026-11-30): `smtp-send`,
 `postgres-query`, `imap-session`, `ssh-session` (replay), `opcua-session`,
 `dnp3-poll`, `netflow-export`. Not suited to ASTF: Kerberos, SMB/RPC/DRSUAPI,
 multicast and broadcast chatter, FTP data and TFTP.
+
+### 14.7 Acceptance record and Zeek vs axquery gaps (running list)
+
+**First engine-matched acceptance (2026-12-01, §14.4).** `three-tier-dc-manual`
+is manual, so every app was read through both engines on dev45: the
+`trafficgen-batch1` profile (plus an `api-east-west` line), about 4 minutes of
+traffic, a 30 s capture of the twin's four tap feeds read by
+`aximprint ingest --plugin pcap` (Zeek 8.0), and the same 30 s read from
+XPress-SW-Reader by `aximprint ingest --plugin axquery`, both with
+`--scope 10.200.0.0/16 --scope 10.250.0.0/16`. Intended labels come from the
+cast's `_IR_PROTO_ALIASES`, looked up by the app's port (the cast's own join)
+and by its declared `proto`. Evidence: `~/.axrange/gate-trafficgen-batch1/acceptance/`.
+
+- Intended on both engines: `dns-lookup`, `http-browse`, `http-session`,
+  `ldap-search`, `ntp-sync`, `rest-api-call` (by declared `proto: http`; the
+  cast's port table has no 8080), `smtp-send`, `snmp-poll`, `syslog-msg`,
+  `tls-session`. Flows the Zeek path leaves unlabelled are cut by the capture
+  (G11), never by the app.
+- **Open: `sql-query`.** Zeek labels it `mysql`, axquery `other`, and the
+  alias table has no `mysql` or 3306 entry. There is no genuine MySQL on the
+  twin to compare with: the real `web-tier` persona declares 3306 to `db-tier`,
+  yet axquery shows no 3306 flow in the five hours before the run.
+
+**Gaps between the two engines**, measured on the same traffic; added to as
+later steps find more:
+
+| # | What | Zeek path (`pcap` / `zeek` plugin) | axquery plugin | Consequence, status |
+|---|---|---|---|---|
+| G1 | Label spelling | TLS `ssl`, LDAP `ldap_tcp` | TLS `tls`, LDAP `ldap` | covered by `_IR_PROTO_ALIASES` |
+| G2 | MySQL | `mysql` | `other` on the TRex bytes (unidentified) | open; see `sql-query` above |
+| G3 | DNS query names | only as name -> address bindings from A/AAAA answers; PTR, SRV and NXDOMAIN carry none; dropped by `--scope` when the answer is outside the twin (`dns-lookup` answers are 203.0.113.x / 2001:db8::, so none survive) | `dns_query` on every DNS flow, every qtype | a Zeek-path imprint at twin scope learns no names from `dns-lookup`; open (answers as tunables, Step 3) |
+| G4 | HTTP fields | host, uri, method, status, user agent, referrer, body lengths, MIME types, file names; the `Server:` header as software inventory (`nginx/1.22.1`) | Host only (`http_host`) | a path, user agent or banner is visible through Zeek only; an axquery imprint can fill Host and nothing else |
+| G5 | TLS fields | SNI and version per connection; certificate subject and issuer once per server (`known_certs`), not per flow; JA3/JA3S empty | SNI per flow; certificate issuer and subject on TLS 1.2 flows only (1.3 encrypts the certificate: 129 of 243); no version | TLS version reaches discovery through Zeek only |
+| G6 | LDAP fields | base, filter, scope, result count, bind DN, operations | base DN only | filter and bind DN through Zeek only |
+| G7 | SMTP, SNMP, NTP, syslog fields | SMTP helo, from, to, subject; SNMP version, community, sysDescr; NTP version, mode, stratum; syslog facility, severity, message | none beyond label, ports, sizes | these apps' tunables are visible through Zeek only |
+| G8 | Byte counts | L4 payload (DNS 39 B out) | frame bytes (DNS 85 B out: +46 per packet); TCP likewise (http-browse 269 vs 767 B out) | size features are engine-specific; a rediscover-and-diff (§12) must not compare raw bytes across engines |
+| G9 | One-way UDP bytes | Zeek writes `orig_bytes` `-` on a single-datagram `S0` flow and the plugin reads `-` on `S0` as 0, so every syslog flow reads 0 B | 149 B out | the plugin's "S0 exchanged nothing" holds for TCP, not one-way UDP; open, discovery side |
+| G10 | Where names attach | to records keyed on the server's address and port, not to the flow: two apps on one server port (`http-browse`, `http-session` on rack2-web:80) are told apart by content (uri) only | hints ride on each flow | per-app attribution is direct on axquery, by content on Zeek |
+| G11 | Window edges | a capture loses the label on flows already open when it began; feeds merged from two vantage points lose it on flows whose SYN order is lost (27 of 830 web flows; none on the single bidirectional feed) | every flow overlapping the window, whole and labelled | capture method, not app bytes; take the pcap path from one bidirectional feed per path where possible |
+| G12 | ARP | none | ARP as flows (`arp`, port 0): 244 to emulated addresses in 20 s | edge census differs by engine |
+| G13 | Vantage | none unless `--vantage` is given | from the source (`XPress-SW-B/XPress-SW-A:12`) | — |
