@@ -3,7 +3,8 @@
 # engine/src/axrange/trafficgen/SPEC.md). The phase-2 gate's profile
 # (tfc/trafficgen.yaml: the real personas and two lines) plus one line per
 # new app mix, each between emulated groups on routed paths so the rack spans
-# see both directions via the router legs.
+# see both directions via the router legs. api-east-west (rest-api-call) added
+# 2026-12-01 for the engine-matched acceptance (design doc §14.4).
 traffic-profile:
   target: three-tier-dc-manual
   assignments:
@@ -25,6 +26,7 @@ traffic-profile:
     - { group: dc, external: true, segment: rack3-lan, role: domain-controller, count: 1 }
     - { group: infra-hosts, external: true, segment: rack2-lan, role: generic-endpoint, count: 10 }
     - { group: collector, external: true, segment: rack3-lan, role: monitoring-collector, count: 1 }
+    - { group: api-servers, external: true, segment: rack3-lan, role: web-tier, count: 2 }
   lines:
     - { from: rack1-web, to: rack3-db, mix: sql-oltp, rate_cps: 20 }
     - { from: internet-users, to: rack2-web, mix: web-browse, rate_cps: 30 }
@@ -32,3 +34,4 @@ traffic-profile:
     - { from: dns-clients, to: dns-resolvers, mix: name-resolution, rate_cps: 20 }
     - { from: ldap-clients, to: dc, mix: directory-lookup, rate_cps: 5 }
     - { from: infra-hosts, to: collector, mix: infra-telemetry, rate_cps: 15 }
+    - { from: rack1-web, to: api-servers, mix: api-east-west, rate_cps: 5 }
