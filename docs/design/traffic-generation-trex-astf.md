@@ -963,3 +963,99 @@ infra-hosts rack2 -> collector rack3). Evidence in
 TRex stateless mode, EMU, GTP-U, SIP/RTP and MQTT emulation, physical
 generators, a metrics stack, correlated multi-hop transactions, and
 impairment. Real protocol services stay real-service personas on VMs.
+
+## 14. Traffic apps as templates: parameters, override layers, acceptance (direction agreed 2026-12-01)
+
+Agreed in direction by the user on 2026-12-01 after the traffic-generation
+re-evaluation. The exact schema diffs (T14–T16) still come back for sign-off
+before code. Nothing in this section is built unless a line says so.
+
+### 14.1 The model
+
+A traffic app is a **template**: the protocol's message sequence and byte
+layout, written once, versioned in the catalog and reused by every twin. What
+differs per twin is **parameters** (names, SNI list, paths, sizes, think time,
+mix weights, rate, cadence, schedule), which are data.
+
+| Twin made by | Parameters come from | Editable before deploy |
+|---|---|---|
+| Manual design (canvas) | the app's declared defaults | yes, per line, on the canvas (after T14, T15) |
+| Cast from a discovery | the imprint, written by the cast into the same line fields (phase 5) | yes, same fields |
+
+Both paths write to the same place in the tfc profile. The same imprint cast
+twice gives the same profile.
+
+Naming is unchanged: the catalog path stays `catalog/traffic/apps/<id>/` and
+the term stays "traffic app". "Template" may be used as a UI and docs label.
+
+### 14.2 Where defaults live
+
+Unchanged: each app's `app.yaml` carries a `tunables` section, and the
+program in the same file uses the names as placeholders. A placeholder and
+its default, bounds and choices are validated together by the loader, so they
+are not split into a second file.
+
+### 14.3 Decisions
+
+- **T14 Override layers.** A tunable's value is resolved in a fixed order:
+  app default, then mix (persona knobs), then line (`tunables` on the tfc
+  line, keyed by app id). The line value is what the canvas or the cast
+  writes. Today only the first layer exists: the planner always uses the
+  default. Values are validated against the app's declaration at each layer.
+  **Direction agreed 2026-12-01; exact tfc and persona diff for sign-off.**
+- **T15 Tunable metadata.** A tunable may also declare `label`, `unit` and a
+  list type (several values for one name, such as paths, query names or an
+  SNI list), so the canvas can draw a form with no per-app UI code and the
+  planner can expand a list into template variants with the app's rate split
+  across them. Today a tunable allows only `default`, `min`, `max`,
+  `choices`. **Direction agreed 2026-12-01; exact `app.yaml` schema diff for
+  sign-off.**
+- **T16 Rate and cadence on a line.** `schedule` (the `at`, `every`, `daily`,
+  `diurnal` forms the per-VM driver already has), `per_host_every` as an
+  alternative to `rate_cps` (emulated hosts divided by the interval, at plan
+  time), and in-flow cadence through tunables plus two step-language
+  additions (a random delay, a bounded loop). Needs the low-rate spike
+  (one flow per 10 s, 60 s, 600 s) first. **Open; proposal for sign-off.**
+- **T17 No site value in a program.** Anything a site would differ on (server
+  banner, headers, names, sizes) is a declared tunable with a default, never
+  a literal in a program or a generator script. Example to fix:
+  `http-browse` hard-codes `Server: nginx/1.22.1` and its Accept headers.
+  **Agreed 2026-12-01.**
+
+### 14.4 Acceptance follows the discovery engine
+
+An app is not accepted on "a Zeek log appears". It passes when the discovery
+ingest plugin that produced the twin's imprint labels the app's flows as the
+intended protocol, with the fields discovery reads.
+
+| Imprint came from | Check the app through |
+|---|---|
+| axquery | axquery, on the sensor the tap feeds |
+| pcap | the Zeek path (`zeekrun`) |
+| SIEM | the SIEM plugin's rows, where a twin-side source exists; otherwise the nearest of the two above, stated |
+
+Zeek over a capture file may stay as a fast developer pre-check. The engines
+label protocols differently, so the check reuses the cast's sensor-label
+alias table (`_IR_PROTO_ALIASES`) rather than a second mapping. This replaces
+the per-app "Zeek log" criterion used in spike A4 and the phase 2 gate for
+all new apps; §12's rediscover-and-diff check is the same idea at twin scale.
+
+### 14.5 What tuning can and cannot do
+
+- A metadata-only source (axquery, SIEM) can fill parameters but cannot
+  yield a new app: there is no payload to learn a grammar from.
+- A pcap source may later yield site-specific apps from scrubbed flows
+  (phase 5, not started).
+- The TLS capture corpus sits between the layers: the build tool is written
+  once; the captures are rebuilt per site from the discovered SNI list,
+  signed by the lab CA. A real certificate, chain or key is never used.
+
+### 14.6 App backlog
+
+First batch (task prompt `traffic-apps`, 2026-11-30): `smtp-send`,
+`syslog-msg`, `snmp-poll`, `ntp-sync`, `dns-lookup` variants, `http-session`,
+`ldap-search`, and `tls-session` as a per-SNI corpus; mixes `mail`,
+`infra-telemetry`, `name-resolution`. Next: `modbus-poll`, `mqtt-pubsub`,
+`postgres-query`, `imap-session`, `ssh-session` (replay), `opcua-session`,
+`dnp3-poll`, `netflow-export`. Not suited to ASTF: Kerberos, SMB/RPC/DRSUAPI,
+multicast and broadcast chatter, FTP data and TFTP.
