@@ -683,8 +683,9 @@ model.
   "seq")`, one cursor shared by all of a line's templates, and the scheduler's
   inter-arrival is constant, so client k opens a flow every `count / rate_cps`
   seconds exactly in `astf-sim` (stdev 0 over 109 flows on 7 templates, and on
-  80 replayed TLS flows). Live, the spacing moves with the controller's
-  multiplier (a cap lowering `m_eff` stretches it) and S7's measured jitter.
+  80 replayed TLS flows), and live on the gate (200 users at 30 cps: 369 gaps,
+  mean 6.667 s, stdev 0.000). It moves only with the controller's multiplier:
+  a cap lowering `m_eff`, or the schedule's factor, stretches it.
 
   *Step language for in-flow cadence* (each read out of the release's
   `trex_astf_profile.py`; checked with `astf-sim --full`, §10.3):
