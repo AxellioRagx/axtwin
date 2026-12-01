@@ -1012,6 +1012,125 @@ are not split into a second file.
   across them. Today a tunable allows only `default`, `min`, `max`,
   `choices`. **Direction agreed 2026-12-01; exact `app.yaml` schema diff for
   sign-off.**
+
+  **T15 (proposal, 2026-12-01; not built, for sign-off): tunable metadata
+  and lists.**
+
+  *Schema diff* (`app.yaml` `tunables:`, fitted to `trafficgen/apps.py`):
+  ```diff
+  --- engine/src/axrange/trafficgen/apps.py
+   @dataclass(frozen=True)
+   class Tunable:
+       name: str
+       default: Any
+       min: Optional[float] = None
+       max: Optional[float] = None
+       choices: tuple[Any, ...] = ()
+  +    label: str = ""                       # for a form; "" -> derived from the name
+  +    unit: Optional[str] = None            # bytes | ms | s | count
+  +    item_type: Optional[str] = None       # set for a list: text | int
+  +    weights: tuple[float, ...] = ()       # a list's per-element weights (all 1 when not given)
+  +    max_items: int = 0                    # a list's longest allowed value
+   def _load_tunable(name: str, raw: Any) -> Tunable:
+  -    unknown = sorted(set(raw) - {"default", "min", "max", "choices"})
+  +    unknown = sorted(set(raw) - {"default", "min", "max", "choices", "label", "unit", "list", "max_items"})
+  ```
+  ```yaml
+  tunables:
+    resp_bytes: { default: 8192, min: 128, max: 1048576, label: "Response size", unit: bytes }
+    think_ms:   { default: 200, min: 0, max: 60000, label: "Think time", unit: ms }
+    path:
+      label: "Pages fetched"
+      list: text
+      max_items: 16
+      default:
+        - { value: /index.html, weight: 3 }
+        - { value: /news/, weight: 2 }
+        - /hr/benefits.html                     # weight 1
+  ```
+
+  | key | value | rule |
+  |---|---|---|
+  | `label` | text, 1..40 characters | optional; without it the API derives one (`resp_bytes` -> "Resp bytes") |
+  | `unit` | `bytes` \| `ms` \| `s` \| `count` | numeric tunables and `int` lists only |
+  | `list` | `text` \| `int` | the tunable holds several values: `default` is a non-empty list whose elements are scalars of that type or `{value, weight}` (weight > 0) |
+  | `max_items` | 1..32 | lists only, default 16; a longer default is refused |
+  | `min` / `max` | numbers | on an `int` list they bound every element |
+  | `choices` | list | on a `text` list every element is one of them |
+  | - | - | at most one list per app carries weights; a list cannot also have a T17a `draw`; a server-first app (SMTP, MySQL) declares no list (its templates cannot share a port, PSN-150) |
+
+  A program names a list like any tunable (`GET {path} HTTP/1.1`); each
+  variant fills it with one element.
+
+  *API* (`GET /api/traffic-apps[/{id}]`): the tunables map becomes typed.
+  Every key it returns today keeps its name and meaning, so readers keep
+  working (the console reads none of it yet).
+  ```diff
+  --- engine/src/axrange/api/dtos.py
+  +class TrafficTunableDTO(BaseModel):
+  +    type: str                         # int | number | text | bool | choice | list
+  +    label: str                        # as declared, or derived from the name
+  +    unit: Optional[str] = None
+  +    default: Any                      # a list: [{"value": v, "weight": w}, ...]
+  +    min: Optional[float] = None
+  +    max: Optional[float] = None
+  +    choices: Optional[list[Any]] = None
+  +    item_type: Optional[str] = None   # lists: text | int
+  +    max_items: Optional[int] = None   # lists
+  +    draw: Optional[dict[str, Any]] = None   # T17a, if signed off
+   class TrafficAppDTO(BaseModel):
+  -    tunables: dict[str, dict[str, Any]] = {}
+  +    tunables: dict[str, TrafficTunableDTO] = {}
+  +    variants: int = 1                 # T17a, if signed off
+  ```
+  `type` is `choice` when `choices` is set, `list` when `list` is, else from
+  the default (`bool`, `int`, `number`, `text`). Example:
+  `"path": {"type": "list", "item_type": "text", "label": "Pages fetched",
+  "max_items": 16, "default": [{"value": "/index.html", "weight": 3}, ...]}`.
+
+  *Planner: a list expands into variants.* For each form of an app on a
+  line, V = max(the longest list's length, the app's T17a `variants`, 1).
+  Variant i fills every list with element i mod that list's length, so every
+  element is played and lists of unequal length pair round-robin; T17a's
+  draws apply as T17a says (variant 0 is the first elements and the
+  defaults). Shares: variant i gets the form's share x w_i / sum(w), where
+  w_i is the weighted list's element weight divided by the number of
+  variants carrying that element (1 when no list is weighted), so an
+  element's share of the app is its weight's share whatever V is. Variants
+  share the form's port and server range, so they must differ in the
+  client's first message (PSN-150's rule): a list used only after the first
+  message (say a download path) cannot expand, and the plan fails naming the
+  app and the list. No shipped app declares a list, so both golden plans
+  stay byte-identical.
+
+  *Ceilings, measured on v3.08.* Rate ratios: no abort with up to 128
+  templates on one line at equal shares or 1..N (a 128:1 spread; astf-sim,
+  §10.3); the only rate floor is the schema's 0.5 cps per template, which
+  `cps_scale` lifts. Per generator (2026-12-01, a 2-vCPU, 2253 MiB VM sized
+  as a generator, TRex over a veth pair inside it, 100 cps in total):
+
+  | lines x templates | templates | loaded | achieved cps | errors | TRex process CPU | RSS |
+  |---|---|---|---|---|---|---|
+  | 1 x 128 | 128 | yes | 100.7 | 0 | 24.2 % of a core | 210 MiB |
+  | 4 x 64 | 256 | yes | 100.8 | 0 | 24.2 % | 216 MiB |
+  | 8 x 64 | 512 | yes | 97.6 | 0 | 24.0 % | 225 MiB |
+  | 4 x 128 | 512 | yes | 100.8 | 0 | 24.2 % | 225 MiB |
+  | 8 x 128 | 1024 | yes | 100.7 | 0 | 24.5 % | 229 MiB |
+
+  Idle RSS 207 MiB. Templates cost almost nothing (about 22 KiB each); the
+  generator's cost is per flow. The binding limits are cps (as now) and a
+  template's share accuracy, a weighted draw good to about `1/sqrt(its
+  flows)`. **Ceilings proposed: 32 variants per app form (`max_items`, T17a
+  `variants`), 128 templates per line, 1,024 per generator**, the measured
+  figures, refused at Check by a new rule **TGN-100** ("line L plans N
+  templates (ceiling 128)" / "generator G plans N templates (ceiling
+  1024)").
+
+  *Tests:* each loader rule; the API's types, derived labels and list
+  defaults; expansion (round-robin pairing, weighted shares summing to the
+  form's share, variant 0 the first elements); a list used after the first
+  message refused; a server-first app with a list refused; TGN-100 at both
+  ceilings; both golden plans unchanged. *Cost:* about 1 day.
 - **T16 Rate and cadence on a line.** `schedule` (the `at`, `every`, `daily`,
   `diurnal` forms the per-VM driver already has), `per_host_every` as an
   alternative to `rate_cps` (emulated hosts divided by the interval, at plan
