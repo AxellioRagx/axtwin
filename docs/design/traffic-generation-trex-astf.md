@@ -1045,11 +1045,13 @@ are not split into a second file.
   bodies). The step language fills placeholders in text only, and a text
   value cannot move a BER, DNS, MySQL or Content-Length length field.
 
-  **T17a (proposal, 2026-12-01; not built, for sign-off): byte templates.**
-  Two step actions, `send_bytes` and `reply_bytes`, whose value is a list of
-  parts rendered at plan time into the `send` / `reply` hex the generic
-  profile already plays (nothing changes in the generator VM, the profile or
-  the l7 association, which all see rendered bytes):
+  **T17a (proposal, 2026-12-01, amended the same day with variants; not
+  built, for sign-off): byte templates, and per-variant randomness.**
+
+  *Byte templates.* Two step actions, `send_bytes` and `reply_bytes`, whose
+  value is a list of parts rendered at plan time into the `send` / `reply`
+  hex the generic profile already plays (nothing changes in the generator
+  VM, the profile or the l7 association, which all see rendered bytes):
 
   ```diff
   --- engine/src/axrange/trafficgen/apps.py
@@ -1062,7 +1064,7 @@ are not split into a second file.
 
   | part | renders as | rule |
   |---|---|---|
-  | `{hex: "<hex>"}` | the bytes | non-empty hex |
+  | `{hex: "<hex or {t}>"}` | the bytes | non-empty hex; a `{t}` value must be hex |
   | `{text: "<string>"}` | UTF-8 after `{tunable}` substitution | as `send_text` |
   | `{u8\|u16\|u32: <n or "{t}">}` | unsigned, big-endian | the value fits the width, checked at plan time |
   | `{u16le\|u24le\|u32le: <n or "{t}">}` | unsigned, little-endian | for MySQL headers |
@@ -1072,7 +1074,8 @@ are not split into a second file.
   | `{group: <name>, parts: [...]}` | the parts, with a name | names unique within one step |
   | `{len: <group>, as: u8\|u16\|u24le\|u32\|lenenc\|ber\|dec}` | the named group's length in that encoding (`dec`: ASCII digits, for Content-Length) | the group is in the same step |
 
-  Example: `snmp-poll`'s GetRequest, community a tunable:
+  Example: `snmp-poll`'s GetRequest, community and request id tunables
+  (rendered at today's defaults it is byte for byte the generator's output):
   ```yaml
   - send_bytes:
       - ber: "30"
@@ -1087,15 +1090,97 @@ are not split into a second file.
               - { ber: "30", parts: [ { ber: "30", parts: [ { hex: "06082b06010201010100" }, { hex: "0500" } ] } ] }
   ```
 
-  *Loader:* the same rules as now plus the table's; every `{name}` in a part
-  must be a tunable or peer placeholder (as for text). *Planner:* renders
-  parts to hex with the rest of the program; the mirrored `recv` counts
-  follow the rendered lengths, as now. *Proof per app:* each binary app is
-  rewritten as byte templates with tunables defaulting to today's literals,
-  and both golden plans stay byte-identical; the `gen_program.py` scripts are
-  then removed (they would otherwise be the literals' second home). *Cost:*
-  about 1 day for the renderer, loader and tests; about 1 day to rewrite
-  the five binary apps and the two HTTP bodies.
+  *Variants.* TRex v3.08 plays fixed buffers per template: read from the
+  pinned release's `ASTFProgram`, no command changes payload bytes per flow.
+  Per flow only timing (`delay_rand`), the client address (`ASTFIPGenDist`
+  `seq` / `rand`) and TRex's own source port and TCP sequence number vary;
+  `set_next_template` / `exec_template` chain flows, they do not vary them.
+  So randomness is drawn at plan time: an app's form on a line is rendered
+  as V variants, each its own template with its own drawn values.
+
+  ```diff
+  --- engine/src/axrange/trafficgen/apps.py
+   @dataclass(frozen=True)
+   class Tunable:
+       name: str
+       default: Any
+       min: Optional[float] = None
+       max: Optional[float] = None
+       choices: tuple[Any, ...] = ()
+  +    draw: Optional[dict[str, Any]] = None    # a per-variant value; variant 0 keeps `default`
+   @dataclass(frozen=True)
+   class TrafficApp:
+       ...
+  +    variants: int = 1                        # variants per form on a line (a line may set its own, T14)
+  -_APP_KEYS = {..., "source", "tunables", "provenance"}
+  +_APP_KEYS = {..., "source", "tunables", "provenance", "variants"}
+  ```
+  ```yaml
+  tunables:
+    txid:       { default: 23100, min: 0, max: 65535, draw: { int: [0, 65535] } }
+    session_id: { default: "6f1c2e9a4b7d40c3a8e5f2b1d9c07e64", draw: { text: 32, chars: hex } }
+    scramble:   { default: "3a5f2c7e41316b265d2f6e4c3b7a215e56294d33", draw: { hex: 20 } }
+    page_bytes: { default: 12288, min: 512, max: 1048576, draw: { int: [4096, 65536], dist: log } }
+  variants: 1
+  ```
+
+  | `draw` | value per variant | rule |
+  |---|---|---|
+  | `{int: [lo, hi]}`, optional `dist: uniform \| log` | an integer in [lo, hi]; `log` is log-uniform, for sizes | inside the tunable's `min` / `max`; excludes `choices` |
+  | `{text: n, chars: hex \| alnum \| digits \| upper}` | n characters from the set | 1 <= n <= 256 |
+  | `{hex: n}` | n random bytes as hex, for `{hex: "{t}"}` parts | 1 <= n <= 256 |
+
+  - *Variant 0 is the defaults*, so `variants: 1` (every shipped app) plans
+    exactly today's bytes; variants 1..V-1 draw every tunable that has a
+    `draw`. A tunable the line sets (T14) is pinned: not drawn.
+  - *Deterministic:* draws come from SHA-256 over (line id, app, form,
+    variant, tunable, attempt) in counter mode, not from Python's `random`,
+    so a profile plans the same bytes on any host and Python version; the
+    golden plans and "the same imprint cast twice gives the same profile"
+    hold.
+  - *Shares:* each variant gets its form's share / V (T15's weighted lists
+    refine this).
+  - *Server association:* a form's variants share its port and server
+    range, so they must differ in the client's first message within 8
+    offsets (PSN-150's rule). The planner re-draws a colliding variant
+    (attempt + 1, up to 16) and fails the plan, naming the app, when the
+    first message holds no drawn value. HTTP's first request carries none
+    by nature; HTTP apps vary through a list (T15: paths) or a drawn cookie
+    in the first request. A server-first app (SMTP, MySQL) cannot have
+    variants on one server range: the loader refuses `variants` > 1 there
+    and T14's validator refuses a line asking for it (splitting the server
+    pool across variants is possible in ASTF and left for later).
+  - *Ceilings:* V <= 32 per app per line; a line's templates (forms x
+    variants over its mix) <= 128, the most one line has run with no
+    rate-ratio abort and CPU per flow, not per template (§10.3); the
+    per-generator figure is T15's. Every template keeps >= 0.5 cps through
+    `cps_scale`, as now.
+  - *Not per flow:* the flows of one variant repeat its bytes; with V
+    variants a sensor sees V payloads in rotation. Per-flow change stays
+    timing (T16's random delay) and addresses.
+  - *TLS corpus:* `snis.txt` gains a third column, captures per SNI and
+    version (default 1), and `build_corpus.sh` records each as its own form
+    (`<sni>--tls13--<k>`) with its own ClientHello random, session id and key
+    share: today every flow of an SNI replays one handshake, the most visible
+    repeat in the batch. The forms tell themselves apart by the random bytes.
+  - *What it buys discovery:* spread in bytes per flow (sizes drawn per
+    variant instead of one value) and, with T15's lists, several names per
+    app. Payload uniqueness itself is not read by discovery; it is for a
+    person or an IDS looking at the twin.
+
+  *Loader:* the parts table's rules; every `{name}` in a part is a tunable or
+  peer placeholder; a `draw` within the tunable's bounds; `variants` 1..32,
+  and 1 for a server-first app. *Planner:* renders parts with the rest of the
+  program, expands forms x variants, and the mirrored `recv` counts follow
+  the rendered lengths, as now. *Proof per app:* each binary app is rewritten
+  as byte templates with tunables defaulting to today's literals, both golden
+  plans stay byte-identical, and the `gen_program.py` scripts are then
+  removed (they would otherwise be the literals' second home). *Tests:* a
+  draw's value is pinned (stability), variant 0 equals the defaults, a
+  collision is re-drawn, a server-first app refuses variants, the ceilings.
+  *Cost:* about 1 day for the renderer, loader and tests; about 1 day to
+  rewrite the five binary apps and the two HTTP bodies; about 1 day for
+  variants, the draws and the TLS repeat column.
 
 ### 14.4 Acceptance follows the discovery engine
 
