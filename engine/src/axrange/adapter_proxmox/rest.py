@@ -645,10 +645,15 @@ class RestBackend:
 set +e
 # Wait briefly for the network reload to settle before scanning.
 sleep 2
+# One `qm list`, and each VM's CURRENT config read from its file (the part
+# before the first [PENDING]/[snapshot] section): `qm config` costs ~1 s a
+# call, and a call per running VM per bridge overran the 60 s timeout on a
+# busy node (dev45, 77 running VMs, 2026-12-01).
+running=$(qm list 2>/dev/null | awk '$3 == "running" {print $1}')
 for br in $(ovs-vsctl list-br 2>/dev/null | grep '^tebr_'); do
   current_ports=$(ovs-vsctl list-ports "$br" 2>/dev/null)
-  for vmid in $(qm list 2>/dev/null | awk '$3 == "running" {print $1}'); do
-    cfg=$(qm config "$vmid" 2>/dev/null)
+  for vmid in $running; do
+    cfg=$(sed -n '/^\[/q;p' "/etc/pve/qemu-server/$vmid.conf" 2>/dev/null)
     for i in 0 1 2 3; do
       net=$(echo "$cfg" | grep -E "^net${i}:")
       [ -z "$net" ] && continue
