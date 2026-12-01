@@ -1152,10 +1152,23 @@ and by its declared `proto`. Evidence: `~/.axrange/gate-trafficgen-batch1/accept
   cast's port table has no 8080), `smtp-send`, `snmp-poll`, `syslog-msg`,
   `tls-session`. Flows the Zeek path leaves unlabelled are cut by the capture
   (G11), never by the app.
-- **Open: `sql-query`.** Zeek labels it `mysql`, axquery `other`, and the
-  alias table has no `mysql` or 3306 entry. There is no genuine MySQL on the
-  twin to compare with: the real `web-tier` persona declares 3306 to `db-tier`,
-  yet axquery shows no 3306 flow in the five hours before the run.
+- **`sql-query`.** Zeek labels it `mysql`, axquery `other`. The alias
+  table had no MySQL entry; by the user's call (2026-12-01) it now maps
+  `mysql` to Zeek's `mysql` (and 3306 to `mysql` in the cast's port table,
+  which the table's invariant requires), so the Zeek path is intended. To
+  see what axquery calls genuine MySQL, a real `mariadb` 10.11 client on
+  rack1-db ran 40 plain sessions (login, `SELECT VERSION()`, `SHOW
+  DATABASES`, one `information_schema` query) against the real MariaDB on
+  rack3-db across the tap, 18:20:56-18:21:57 UTC: **axquery labels all 40
+  `other`, the Zeek path all 40 `mysql`.** This axquery build names no
+  MySQL, so the app's `other` is what real MySQL looks like there; no byte
+  change can earn a label. (rack3-db was opened for the run with a
+  temporary bind address and user, then put back.)
+- **Twin finding, not an engine gap:** the twin's real MySQL path never
+  runs. The DB hosts' `mariadb-server` keeps Debian's `bind-address =
+  127.0.0.1` although the te declares `listen: 3306`, and the web hosts have
+  no MySQL client, so the `web-tier` persona's declared 3306 traffic to
+  `db-tier` cannot happen (no 3306 flow in five hours on axquery).
 
 **Gaps between the two engines**, measured on the same traffic; added to as
 later steps find more:
@@ -1163,7 +1176,7 @@ later steps find more:
 | # | What | Zeek path (`pcap` / `zeek` plugin) | axquery plugin | Consequence, status |
 |---|---|---|---|---|
 | G1 | Label spelling | TLS `ssl`, LDAP `ldap_tcp` | TLS `tls`, LDAP `ldap` | covered by `_IR_PROTO_ALIASES` |
-| G2 | MySQL | `mysql` | `other` on the TRex bytes (unidentified) | open; see `sql-query` above |
+| G2 | MySQL | `mysql` (alias added 2026-12-01) | `other` (unidentified), on the TRex bytes and on 40 genuine MariaDB 10.11 sessions alike | axquery names no MySQL: a cast from axquery cannot tell a MySQL edge from any unnamed TCP; the Zeek path can |
 | G3 | DNS query names | only as name -> address bindings from A/AAAA answers; PTR, SRV and NXDOMAIN carry none; dropped by `--scope` when the answer is outside the twin (`dns-lookup` answers are 203.0.113.x / 2001:db8::, so none survive) | `dns_query` on every DNS flow, every qtype | a Zeek-path imprint at twin scope learns no names from `dns-lookup`; open (answers as tunables, Step 3) |
 | G4 | HTTP fields | host, uri, method, status, user agent, referrer, body lengths, MIME types, file names; the `Server:` header as software inventory (`nginx/1.22.1`) | Host only (`http_host`) | a path, user agent or banner is visible through Zeek only; an axquery imprint can fill Host and nothing else |
 | G5 | TLS fields | SNI and version per connection; certificate subject and issuer once per server (`known_certs`), not per flow; JA3/JA3S empty | SNI per flow; certificate issuer and subject on TLS 1.2 flows only (1.3 encrypts the certificate: 129 of 243); no version | TLS version reaches discovery through Zeek only |

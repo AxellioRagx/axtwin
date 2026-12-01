@@ -233,8 +233,9 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
   publishes each UTC hour about a minute after it closes) and `aximprint
   ingest --plugin pcap --source pcap:<capture of the tap feeds> --scope <twin
   CIDRs>`. 2026-12-01 (`tfc/trafficgen-batch1.yaml` plus `api-east-west`):
-  all eleven apps intended on both engines except `sql-query` on axquery
-  (`other`); fields and the engine gaps in design doc §14.7.
+  all eleven apps intended on both engines except `sql-query` on axquery,
+  which labels it `other` exactly as it labels genuine MariaDB sessions
+  (axquery names no MySQL); fields and the engine gaps in design doc §14.7.
 - **Real release check of an app or the generic profile** (`astf_profile.py`):
   plan one line that plays it (any mix; the tests' `_plan` helper on the
   `three-tier-dc-manual` fixture), push `astf_profile.py`, the line's
