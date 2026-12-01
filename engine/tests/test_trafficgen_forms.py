@@ -206,3 +206,22 @@ def test_replay_files_resolve_a_form_capture_and_refuse_a_changed_one(tmp_path):
         replay_files([{"app": "rp", "form": "one", "name": "rp--one.pcap", "sha256": sha}], {"rp": app})
     with pytest.raises(ReplayFileError, match="not installed"):
         replay_files([{"app": "rp", "form": "three", "name": "x", "sha256": sha}], {"rp": app})
+
+
+# --- the 0.5 cps floor of a TRex template -------------------------------------------
+def test_a_line_whose_smallest_template_is_under_half_a_cps_carries_a_power_of_two_scale(tmp_path):
+    from axrange.trafficgen.plan import cps_scale
+
+    assert cps_scale([{"cps": 0.5}, {"cps": 3.0}]) == 1
+    assert cps_scale([{"cps": 0.3}, {"cps": 3.0}]) == 2
+    assert cps_scale([{"cps": 1 / 600}]) == 512                       # one flow per 10 minutes
+    app = load_app(_write(tmp_path, "probe", TWO_FORMS.format(id="probe")))
+    raw = YAML(typ="safe").load((FIX / "tfc" / "default.yaml").read_text())
+    raw["traffic-profile"]["lines"] = [{"from": "rack1-web", "to": "rack3-db", "mix": "m", "rate_cps": 0.4}]
+    plan = plan_profile(parse_traffic_profile(raw), TwinView.from_te_path(FIX / "te.yaml"),
+                        personas={"m": _persona("m", ["probe"], "syslog", 514, "udp")}, apps={"probe": app})
+    line = plan.generators[0].document["lines"][0]
+    assert [t["cps"] for t in line["templates"]] == [0.3, 0.1] and line["cps_scale"] == 8
+    prof = astf_profile.build(plan.generators[0].document, line["id"], _FakeApi(), "/f")
+    built = [t.kw["client_template"].kw["cps"] for t in prof.kw["templates"]]
+    assert built == [pytest.approx(2.4, rel=1e-5), pytest.approx(0.8, rel=1e-5)]   # every template >= 0.5

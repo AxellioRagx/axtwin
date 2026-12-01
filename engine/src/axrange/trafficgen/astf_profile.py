@@ -13,7 +13,10 @@ with a fake `api`.
 
 Caps enforced here (T2): each template's `cps` is the line's `rate_cps` times
 the app's share (an app's forms split its share), and TRex's scheduler holds
-it. Templates sharing a port carry `l7_offsets` and are associated by the
+it. TRex v3.08's profile schema refuses a template under 0.5 cps, so a line
+whose smallest template is below that carries `cps_scale` (a power of two):
+the profile runs every template at `cps x cps_scale` and the controller
+divides TRex's multiplier by it (`guest_tg.py`). Templates sharing a port carry `l7_offsets` and are associated by the
 client's first bytes (`l7_map`). Concurrency and Mbps have no
 per-profile knob in ASTF; the wrapper's controller enforces them by lowering
 the line's multiplier (`update`).
@@ -88,7 +91,7 @@ def build(doc, line_id, api, files_dir):
         # TRex v3.08 aborts on some exact cps ratios (KxuNuRand, see the
         # trex_astf driver); a distinct ~1e-6 relative nudge per template
         # avoids it. The rate effect is under 1e-5.
-        cps = float(t["cps"]) * (1 + 1e-6 * (i + 1))
+        cps = float(t["cps"]) * float(ln.get("cps_scale") or 1) * (1 + 1e-6 * (i + 1))
         rule = {"port": int(t["port"]), "ip_start": ln["servers"][0], "ip_end": ln["servers"][1]}
         if t.get("l7_offsets"):
             # Several templates on this port: the server picks one by the

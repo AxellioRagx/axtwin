@@ -96,6 +96,20 @@ def sizing(pairs: int, legs: int) -> tuple[int, int]:
     return 1 + math.ceil(pairs / 4), math.ceil((2 + 0.1 * legs) * 1024)
 
 
+#: The smallest template rate TRex v3.08's ASTF profile schema accepts
+#: ("Expected number greater than or equal to 0.500000", astf-sim 2026-12-01).
+TREX_MIN_TEMPLATE_CPS = 0.5
+
+
+def cps_scale(templates: list[dict[str, Any]]) -> int:
+    """The power of two that lifts a line's smallest template to at least
+    `TREX_MIN_TEMPLATE_CPS`; 1 when none is below it. The generic profile runs
+    templates at `cps x scale` and the controller divides TRex's multiplier by
+    it, so the line's rate is unchanged."""
+    low = min((t["cps"] for t in templates if t["cps"] > 0), default=TREX_MIN_TEMPLATE_CPS)
+    return 1 if low >= TREX_MIN_TEMPLATE_CPS else 2 ** math.ceil(math.log2(TREX_MIN_TEMPLATE_CPS / low))
+
+
 def _template(app: Any, form: Any, share: float, line: Any, values: dict[str, Any]) -> dict[str, Any]:
     t: dict[str, Any] = {
         "app": app.id, "proto": app.proto, "transport": app.transport, "port": app.port,
@@ -213,12 +227,16 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
                 for form in app.forms:
                     templates.append(_template(app, form, share * form.weight / total_w, ln, vals))
             _associate_by_content(ln.id, templates, apps)
-            doc_lines.append({
+            doc_line = {
                 "id": ln.id, "from": ln.from_group, "to": ln.to_group, "mix": ln.mix,
                 "rate_cps": ln.rate_cps, "max_concurrent": ln.max_concurrent,
                 "client_port": CLIENT_PORT, "clients": _ip_range(cl), "servers": _ip_range(sv),
                 "templates": templates,
-            })
+            }
+            scale = cps_scale(templates)
+            if scale > 1:
+                doc_line["cps_scale"] = scale
+            doc_lines.append(doc_line)
         document = {
             "version": PLAN_VERSION,
             "generator": gid,

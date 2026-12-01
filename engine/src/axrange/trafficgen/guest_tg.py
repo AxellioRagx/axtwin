@@ -334,11 +334,14 @@ class Controller(object):
                                 self.eff.pop(lid, None)
                             else:
                                 self.eff[lid] = {"want": want["mult"], "m": m_eff}
+                        # The profile's templates run at cps x cps_scale (TRex refuses a
+                        # template under 0.5 cps); TRex's multiplier takes the scale back out.
+                        scale = float(lines[lid].get("cps_scale") or 1)
                         if have["state"] != "running":
-                            c.start(mult=m_eff, pid_input=lid, client_mask=1 << int(lines[lid]["client_port"]))
+                            c.start(mult=m_eff / scale, pid_input=lid, client_mask=1 << int(lines[lid]["client_port"]))
                             have.update(state="running", mult=m_eff)
                         elif have["mult"] != m_eff:
-                            c.update(mult=m_eff, pid_input=lid)
+                            c.update(mult=m_eff / scale, pid_input=lid)
                             have["mult"] = m_eff
                     elif have["state"] == "running":
                         c.stop(pid_input=lid)            # stays loaded; start resumes it

@@ -179,6 +179,19 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
   profiles start and stop independently; `stop()` cuts that profile's own
   open flows; an identical profile under a new id needs the old one removed
   (`stop(is_remove=True)`).
+- **A template runs at 0.5 cps or more.** v3.08's profile schema refuses
+  less ("Expected number greater than or equal to 0.500000"), which an app's
+  forms make easy to hit (web-browse's eight TLS forms each get 3/88 of the
+  line). A line whose smallest template is below that carries `cps_scale` (a
+  power of two): the generic profile runs every template at `cps x
+  cps_scale` and the controller divides TRex's multiplier by it, so the
+  line's rate is unchanged (2026-12-01).
+- **Template choice is random, weighted by cps** (`KxuNuRand`): the line's
+  total rate is exact, each template's share converges like a weighted draw
+  (astf-sim, 4,000 flows: worst template off by 4 % with 8 equal templates,
+  13 % with 16, 22 % with 32). The client pool's `seq` cursor is shared by
+  all of a line's templates, so each emulated client gets one flow every
+  `clients / rate_cps` seconds regardless of the template mix.
 - Map legs by MAC (the sixth NIC is `enp1s1`, not `ens24`, on i440fx).
 - Hugepages: `20 + 40 × ports` 2 MiB pages (the image bakes 256).
 

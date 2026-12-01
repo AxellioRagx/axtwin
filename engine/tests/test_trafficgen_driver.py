@@ -429,3 +429,17 @@ def test_tfc_destroy_removes_generator_vms_on_the_default_node(tmp_path, monkeyp
     destroy_traffic_profile(db_path=db, deploy_id=tfc, teardown_backend=Teardown(),
                             persona_backend=SimpleNamespace())
     assert calls == [("dev45", 432100)]
+
+
+def test_a_scaled_line_divides_trex_multiplier_by_its_cps_scale(vm):
+    """TRex v3.08 refuses a template under 0.5 cps; a line whose templates run
+    at cps x cps_scale is started and updated at mult / cps_scale, so its rate
+    is the planned one (`trafficgen.plan.cps_scale`)."""
+    doc = json.loads(json.dumps(DOC)); doc["lines"][0]["cps_scale"] = 4
+    (vm.root / "generator.json").write_text(json.dumps(doc))
+    _desire(vm, {LINE: {"state": "running", "mult": 1.0}})
+    st = vm.ctl.step(now=0)
+    assert ("start", LINE, 0.25, 1) in vm.client.calls and st["lines"][LINE]["mult_effective"] == 1.0
+    _desire(vm, {LINE: {"state": "running", "mult": 2.0}})
+    vm.ctl.step(now=2)
+    assert ("update", LINE, 0.5) in vm.client.calls
