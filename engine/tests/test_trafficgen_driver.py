@@ -443,3 +443,13 @@ def test_a_scaled_line_divides_trex_multiplier_by_its_cps_scale(vm):
     _desire(vm, {LINE: {"state": "running", "mult": 2.0}})
     vm.ctl.step(now=2)
     assert ("update", LINE, 0.5) in vm.client.calls
+
+
+def test_a_udp_line_counts_closed_flows_so_max_concurrent_does_not_throttle_it():
+    """UDP flows report udps_closed, not tcps_closed; the open count (and with
+    it the max_concurrent cap) must see them close (live gate 2026-12-01: a
+    20 cps name-resolution line was capped to 2.45 cps)."""
+    c = guest_tg.counters({"client": {"udps_connects": 500, "udps_closed": 498, "udps_sndbyte": 9000},
+                           "server": {"udps_accepts": 500}})
+    assert (c["opened"], c["established"], c["closed"], c["accepted"]) == (500, 500, 498, 500)
+    assert c["established"] - c["closed"] == 2

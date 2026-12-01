@@ -246,7 +246,9 @@ def counters(t):
         "opened": g(c, "tcps_connattempt") + g(c, "udps_connects"),
         "established": g(c, "tcps_connects") + g(c, "udps_connects"),
         "accepted": g(s, "tcps_accepts") + g(s, "udps_accepts"),
-        "closed": g(c, "tcps_closed"),
+        # A UDP flow closes too (udps_closed); without it every UDP line's open
+        # count only grew and max_concurrent throttled it (live gate 2026-12-01).
+        "closed": g(c, "tcps_closed") + g(c, "udps_closed"),
         "errors": (g(c, "tcps_conndrops") + g(c, "tcps_drops") + g(s, "tcps_drops") + g(c, "udps_keepdrops")
                    + sum(int(v or 0) for side in (c, s) for k, v in side.items()
                          if k.startswith("err_") and k != "err_no_tcp_udp")),
