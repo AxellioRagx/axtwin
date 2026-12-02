@@ -149,6 +149,10 @@ def value_kind(v: Any) -> str:
     return "text"
 
 
+def _num(x: float) -> str:
+    return str(int(x)) if float(x).is_integer() else str(x)
+
+
 def _scalar_why(t: Tunable, v: Any, kind: str) -> Optional[str]:
     """Why `v` is not a valid scalar of `kind` for `t` (bounds, choices), or None."""
     if kind == "bool":
@@ -169,9 +173,9 @@ def _scalar_why(t: Tunable, v: Any, kind: str) -> Optional[str]:
             return f"is {len(v)} characters (at most {MAX_TEXT})"
     if kind in ("int", "number"):
         if t.min is not None and v < t.min:
-            return f"is below min {t.min:g}"
+            return f"is below min {_num(t.min)}"
         if t.max is not None and v > t.max:
-            return f"is above max {t.max:g}"
+            return f"is above max {_num(t.max)}"
     if t.choices and v not in t.choices:
         return f"is not one of {list(t.choices)}"
     return None
@@ -258,6 +262,88 @@ class TrafficApp:
         vals: dict[str, Any] = {k: t.value() for k, t in self.tunables.items()}
         vals.update(peer or {"server_name": "server", "server_ip": "192.0.2.2", "client_ip": "192.0.2.1"})
         return vals
+
+
+def layer_value(t: Tunable, raw: Any) -> Any:
+    """A mix's or line's raw value for `t` as a planning value: a list as a
+    `ListValue`, anything else as is (the validator has checked it)."""
+    if t.is_list:
+        lv, _ = parse_list(t, raw)
+        return lv if lv is not None else raw
+    return raw
+
+
+def resolve_values(app: TrafficApp, entry: Any = None, line: Any = None,
+                   peer: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], frozenset[str]]:
+    """T14: the app's defaults, then the mix entry's `tunables`, then the
+    line's `tunables[app.id]`; the peer placeholders come from the line's ends
+    and no layer can set them. A layer replaces a value whole (a list's
+    elements and weights alike). Also returns the names set above the
+    default: pinned, so T17a's draws skip them."""
+    vals = app.values(peer)
+    pinned: set[str] = set()
+    layers = (getattr(entry, "tunables", None) or {}, (getattr(line, "tunables", None) or {}).get(app.id) or {})
+    for layer in layers:
+        for name, raw in layer.items():
+            t = app.tunables.get(name)
+            if t is not None:
+                vals[name] = layer_value(t, raw)
+                pinned.add(name)
+    return vals, frozenset(pinned)
+
+
+def resolve_variants(app: TrafficApp, entry: Any = None, line: Any = None) -> int:
+    """T14 / T17a: the line's `variants[app.id]`, else the mix entry's, else the app's."""
+    lv = (getattr(line, "variants", None) or {}).get(app.id)
+    if lv is not None:
+        return lv
+    return getattr(entry, "variants", None) or app.variants
+
+
+def show_value(v: Any) -> str:
+    """A value as a finding shows it (YAML-like: numbers bare, text quoted)."""
+    import json
+
+    return json.dumps(v, ensure_ascii=False)
+
+
+def undeclared_why(app: TrafficApp, name: str) -> str:
+    """TGN-120 / PSN-160's reason for a name `app` does not declare."""
+    if name in PEER_PLACEHOLDERS:
+        return f"'{name}' is filled from the line's peer"
+    return f"it declares: {', '.join(sorted(app.tunables))}" if app.tunables else "it declares none"
+
+
+def layered_problems(app: TrafficApp, entry: Any = None, line: Any = None) -> list[str]:
+    """What only shows once the layers are combined (T14): two weighted lists,
+    or a value that renders no valid message (a byte template's address,
+    name or width; every list element is tried)."""
+    vals, _ = resolve_values(app, entry, line)
+    out: list[str] = []
+    weighted = sorted(k for k, v in vals.items() if isinstance(v, ListValue) and v.weights)
+    if len(weighted) > 1:
+        out.append(f"two lists carry weights ({', '.join(weighted)}); one may")
+    for f in app.forms:
+        if f.kind != "program":
+            continue
+        try:
+            for i in range(variant_count(app, f, vals, 1)):
+                render_steps(f.program, variant_values(app, f, vals, i))
+        except PartError as e:
+            out.append(f"these values render no valid message ({f.name}: {e})")
+            break
+    return out
+
+
+def check_variants(app: TrafficApp, n: Any) -> Optional[str]:
+    """Why `n` is not a variants count `app` accepts, or None."""
+    if isinstance(n, bool) or not isinstance(n, int):
+        return "is not an integer"
+    if not 1 <= n <= MAX_VARIANTS:
+        return f"is outside 1..{MAX_VARIANTS}"
+    if n > 1 and server_first(app):
+        return f"asks for variants, but {app.id} opens with a server message (PSN-150)"
+    return None
 
 
 def form_placeholders(form: Form) -> set[str]:
@@ -349,7 +435,11 @@ def render_steps(program: tuple[dict[str, Any], ...] | list[dict[str, Any]],
                 r[k] = st.pop(k)
         for k in ("size", "recv", "delay_ms"):
             if k in st:
-                r[k] = int(str(st.pop(k)).format(**values))
+                raw = str(st.pop(k)).format(**values)
+                try:
+                    r[k] = int(raw)
+                except ValueError as e:
+                    raise PartError(f"program[{i}].{k}: {raw!r} is not an integer") from e
         if "fill" in st:
             r["fill"] = st.pop("fill")
         out.append(r)

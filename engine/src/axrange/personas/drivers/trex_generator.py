@@ -85,7 +85,10 @@ class TrexGeneratorDriver:
                          timeout_s=timeout_s, what="provision")
 
     def load(self, ga: Any, vmid: int) -> dict[str, Any]:
-        return self._run(ga, vmid, ["desire", "--state", "loaded"], timeout_s=120, what="load-traffic-profile")
+        # T14-R: a re-apply loads changed lines (the controller's per-line sha) and
+        # leaves the running, unchanged ones alone.
+        return self._run(ga, vmid, ["desire", "--state", "loaded", "--keep-running"], timeout_s=120,
+                         what="load-traffic-profile")
 
     def start(self, ga: Any, vmid: int, mults: Optional[dict[str, float]] = None) -> dict[str, Any]:
         out = self._run(ga, vmid, ["desire", "--state", "running"], timeout_s=120, what="start-traffic")

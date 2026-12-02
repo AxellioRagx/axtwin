@@ -28,7 +28,8 @@ from typing import Any, Optional
 
 from axrange.trafficgen.addresses import Allocator, Instance, allocate, group_segment
 from axrange.trafficgen.apps import (MAX_DRAW_ATTEMPTS, ListValue, drawn_tunables, expand_variants,
-                                     form_placeholders, render_steps, variant_values)
+                                     form_placeholders, render_steps, resolve_values, resolve_variants,
+                                     variant_values)
 from axrange.trafficgen.parts import PartError
 from axrange.trafficgen.l7 import first_client_message, l7_offsets, pcap_first_client_payload
 from axrange.trafficgen.twin import TwinView
@@ -285,12 +286,15 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
             templates = []
             for app_id, share in mix_shares(p):
                 app = apps[app_id]
-                vals = app.values(values_base)
+                entry = p.entry(app_id) if hasattr(p, "entry") else None
+                vals, pinned = resolve_values(app, entry, ln, values_base)     # T14: default, mix, line
+                nvar = resolve_variants(app, entry, ln)
                 total_w = sum(f.weight for f in app.forms)
                 for form in app.forms:
                     fshare = share * form.weight / total_w
-                    expanded = _distinct_variants(ln.id, app, form, vals,
-                                                  expand_variants(app, form, vals, line_id=ln.id))
+                    expanded = _distinct_variants(
+                        ln.id, app, form, vals,
+                        expand_variants(app, form, vals, nvar, line_id=ln.id, pinned=pinned), pinned)
                     for i, (v, frac) in enumerate(expanded):
                         t = _template(app, form, fshare * frac, ln, v)
                         if len(expanded) > 1:

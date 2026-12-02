@@ -206,6 +206,46 @@ def _mix_findings(persona: Any, apps: dict[str, Any] | None) -> list[Finding]:
             out.append(make_finding("PSN-140", persona_id=pid, index=i, app=e.app,
                                     proto=app.proto, port=app.port))
     out.extend(_shared_port_findings(pid, mix, apps))
+    out.extend(mix_value_findings(persona, apps))
+    return out
+
+
+def mix_value_findings(persona: Any, apps: dict[str, Any]) -> list[Finding]:
+    """PSN-160 (T14, design doc §14.3): a mix entry's `tunables` and
+    `variants` are its app's and inside their declaration, and the mix names
+    each app once. Also run by `trafficgen.validate.check_lines` on every
+    line's mix, so a twin's own personas are checked at Check and apply."""
+    from axrange.trafficgen.apps import (  # noqa: PLC0415 -- lazy, like list_apps
+        check_value, check_variants, layered_problems, show_value, undeclared_why)
+
+    pid = persona.id
+    out: list[Finding] = []
+    seen: set[str] = set()
+    for i, e in enumerate(getattr(persona, "mix", ())):
+        def bad(why: str, i: int = i, e: Any = e) -> None:
+            out.append(make_finding("PSN-160", persona_id=pid, index=i, app=e.app, why=why))
+        if e.app in seen:
+            bad("names the app a second time (a line keys its values by app id)")
+        seen.add(e.app)
+        app = apps.get(e.app)
+        if app is None:
+            continue                         # PSN-130 already says so
+        n0 = len(out)
+        for name, v in (e.tunables or {}).items():
+            t = app.tunables.get(name)
+            if t is None:
+                bad(f"'{name}' is not a tunable of {app.id} ({undeclared_why(app, name)})")
+                continue
+            why = check_value(t, v)
+            if why:
+                bad(f"tunables.{name}: {show_value(v)} {why}")
+        if e.variants is not None:
+            why = check_variants(app, e.variants)
+            if why:
+                bad(f"variants: {show_value(e.variants)} {why}")
+        if len(out) == n0 and (e.tunables or e.variants):
+            for why in layered_problems(app, e):
+                bad(why)
     return out
 
 
@@ -214,17 +254,23 @@ def _shared_port_findings(pid: str, mix: Any, apps: dict[str, Any]) -> list[Find
     one (transport, port) -- each form of each app there -- opens with a
     client message, and the messages differ in their first bytes, so the
     generator's server can associate each by `l7_map` (`trafficgen.l7`)."""
-    from axrange.trafficgen.apps import form_first_message  # noqa: PLC0415 -- lazy, like list_apps
+    from axrange.trafficgen.apps import form_first_message, resolve_values, variant_values  # noqa: PLC0415
     from axrange.trafficgen.l7 import l7_offsets  # noqa: PLC0415
+    from axrange.trafficgen.parts import PartError  # noqa: PLC0415
 
     by_port: dict[tuple[str, int], list[tuple[str, bytes | None]]] = {}
     for e in mix:
         app = apps.get(e.app)
         if app is None or e.weight <= 0:
             continue                         # PSN-130 already says so
+        vals, _ = resolve_values(app, e)     # with the mix's own values (T14)
         for f in app.forms:
             name = app.id if len(app.forms) == 1 else f"{app.id}/{f.name}"
-            by_port.setdefault((app.transport, app.port), []).append((name, form_first_message(app, f)))
+            try:
+                first = form_first_message(app, f, variant_values(app, f, vals, 0))
+            except PartError:
+                continue                     # PSN-160 says so
+            by_port.setdefault((app.transport, app.port), []).append((name, first))
     out: list[Finding] = []
     for (transport, port), group in sorted(by_port.items()):
         if len(group) < 2:

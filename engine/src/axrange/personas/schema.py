@@ -201,6 +201,11 @@ class MixEntry:
 
     app: str
     weight: float
+    # T14 (design doc §14.3): this mix's layer of the app's tunables, between
+    # the app's defaults and a traffic line's values; `variants` (T17a) the
+    # same way. Shape only here; names and values are PSN-160's.
+    tunables: dict[str, Any] = field(default_factory=dict)
+    variants: int | None = None
 
 
 @dataclass(frozen=True)
@@ -223,6 +228,10 @@ class Persona:
     # (`drive: trex-astf`). Empty for every other persona. A mix is played by
     # a generator for a tfc traffic line, never assigned to a VM.
     mix: tuple[MixEntry, ...] = ()
+
+    def entry(self, app: str) -> "MixEntry | None":
+        """The mix entry naming `app` (a mix names an app once, PSN-160)."""
+        return next((e for e in self.mix if e.app == app), None)
 
     def effective_category(self) -> str:
         """The persona's category, with the §4.2 fallback for a file that names
@@ -323,7 +332,7 @@ def _load_mix(pid: Any, raw: Any) -> tuple[MixEntry, ...]:
     for i, e in enumerate(raw):
         if not isinstance(e, dict):
             raise PersonaSchemaError(f"persona {pid!r}: mix[{i}] is not a mapping: {e!r}")
-        unknown = sorted(set(e) - {"app", "weight"})
+        unknown = sorted(set(e) - {"app", "weight", "tunables", "variants"})
         if unknown:
             raise PersonaSchemaError(f"persona {pid!r}: mix[{i}] has unknown key(s) {unknown}")
         app = e.get("app")
@@ -336,7 +345,19 @@ def _load_mix(pid: Any, raw: Any) -> tuple[MixEntry, ...]:
             weight = float(w)
         except (TypeError, ValueError) as err:
             raise PersonaSchemaError(f"persona {pid!r}: mix[{i}].weight is not a number: {w!r}") from err
-        out.append(MixEntry(app=app, weight=weight))
+        tun = e.get("tunables") or {}
+        if not isinstance(tun, dict):
+            raise PersonaSchemaError(f"persona {pid!r}: mix[{i}].tunables must be a mapping {{tunable: value}}")
+        from axrange.trafficgen.profile import value_shape_error  # noqa: PLC0415 -- stdlib-only module
+
+        for name, v in tun.items():
+            why = value_shape_error(v)
+            if why:
+                raise PersonaSchemaError(f"persona {pid!r}: mix[{i}].tunables.{name} {why}")
+        nv = e.get("variants")
+        if nv is not None and (isinstance(nv, bool) or not isinstance(nv, int)):
+            raise PersonaSchemaError(f"persona {pid!r}: mix[{i}].variants must be an integer, got {nv!r}")
+        out.append(MixEntry(app=app, weight=weight, tunables={str(k): v for k, v in tun.items()}, variants=nv))
     return tuple(out)
 
 

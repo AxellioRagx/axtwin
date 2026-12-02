@@ -933,8 +933,23 @@ are not split into a second file.
   **Direction agreed 2026-12-01; signed off 2026-12-02 (below).**
 
   **T14 (signed off by the user 2026-12-02 with T14-R, and with the mix
-  layer on `mix[].tunables`; not built): override layers on the persona mix
-  and the tfc line.**
+  layer on `mix[].tunables`; built 2026-12-02): override layers on the
+  persona mix and the tfc line.**
+
+  *Built 2026-12-02* as below.
+  - PSN-160 also runs inside `check_lines` for each line's mix, once per
+    mix. The persona catalog checks run only in tests, so without that a
+    twin's own mix values would reach the planner unchecked.
+  - TGN-130 also renders the layered values (every list element), so a byte
+    template's bad address, name or width is a finding instead of a plan
+    error. Its message is `lines[{index}].{path}: {detail}`.
+  - Number bounds print as integers (`above max 1048576`).
+  - T14-R is `desire --state loaded --keep-running`. A test drives a
+    re-apply with one changed line against the faked TRex: only that line
+    is stopped, reloaded and started.
+  - 149 rules. Both golden plans are unchanged.
+  - The canvas contract text below is in `ui/src/features/edit-canvas/SPEC.md`,
+    marked engine built, canvas not built.
 
   *The mix layer is `mix[].tunables`, not `knobs`.* On a `drive: trex-astf`
   persona, `knobs` is the per-VM generator form, and PSN-120 refuses a

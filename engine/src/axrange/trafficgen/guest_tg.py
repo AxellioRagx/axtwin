@@ -200,7 +200,12 @@ def cmd_desire(a):
     ids = [ln["id"] for ln in doc["lines"]]
     if a.state:
         for lid in ids:
-            new["lines"][lid] = {"state": a.state, "mult": new["lines"].get(lid, {}).get("mult", 1.0)}
+            have = new["lines"].get(lid, {})
+            # T14-R (design §14.3): a re-apply's load leaves a running line running; the
+            # controller still reloads a line whose rendered document changed (its sha).
+            if a.keep_running and a.state == "loaded" and have.get("state") == "running":
+                continue
+            new["lines"][lid] = {"state": a.state, "mult": have.get("mult", 1.0)}
     if a.line:
         if a.line not in ids:
             raise SystemExit("unknown line %r (lines: %s)" % (a.line, ids))
@@ -393,6 +398,8 @@ def main(argv=None):
     pr.add_argument("--timeout", type=int, default=180)
     de = sub.add_parser("desire")
     de.add_argument("--state", choices=["loaded", "running"])
+    de.add_argument("--keep-running", action="store_true",
+                    help="with --state loaded: leave lines already running as they are (T14-R)")
     de.add_argument("--line")
     de.add_argument("--mult", type=float)
     de.add_argument("--remove")

@@ -53,29 +53,38 @@ def form_bytes(app: Any, form: Any, vals: Optional[dict[str, Any]] = None) -> in
     return total
 
 
-def app_bytes(app: Any, line_id: str = "") -> int:
+def _entry(persona: Any, app_id: str) -> Any:
+    return persona.entry(app_id) if persona is not None and hasattr(persona, "entry") else None
+
+
+def app_bytes(app: Any, line_id: str = "", entry: Any = None, line: Any = None) -> int:
     """Payload bytes of one connection of `app`: its forms' bytes weighted by
-    their share of the app's rate, each form's variants (T15) by theirs."""
-    from axrange.trafficgen.apps import expand_variants
+    their share of the app's rate, each form's variants (T15, T17a) by
+    theirs, with the mix's and the line's values (T14)."""
+    from axrange.trafficgen.apps import expand_variants, resolve_values, resolve_variants
 
     total_w = sum(f.weight for f in app.forms) or 1.0
-    vals = app.values(_PEER_STANDINS)
+    vals, pinned = resolve_values(app, entry, line, _PEER_STANDINS)
+    n = resolve_variants(app, entry, line)
     return int(round(sum(form_bytes(app, f, v) * frac * f.weight
-                         for f in app.forms for v, frac in expand_variants(app, f, vals, line_id=line_id))
+                         for f in app.forms
+                         for v, frac in expand_variants(app, f, vals, n, line_id=line_id, pinned=pinned))
                      / total_w))
 
 
-def line_template_count(persona: Any, apps: dict[str, Any]) -> int:
+def line_template_count(persona: Any, apps: dict[str, Any], line: Any = None) -> int:
     """Templates one line of `persona` plans: every form of every installed
-    mix app, times its variants (T15)."""
-    from axrange.trafficgen.apps import expand_variants
+    mix app, times its variants (T15 lists, T17a / T14 variants)."""
+    from axrange.trafficgen.apps import resolve_values, resolve_variants, variant_count
 
     n = 0
     for app_id, _ in mix_shares(persona):
         a = apps.get(app_id)
         if a is not None:
-            vals = a.values()
-            n += sum(len(expand_variants(a, f, vals)) for f in a.forms)
+            e = _entry(persona, app_id)
+            vals, _ = resolve_values(a, e, line)
+            nv = resolve_variants(a, e, line)
+            n += sum(variant_count(a, f, vals, nv) for f in a.forms)
     return n
 
 
@@ -93,7 +102,7 @@ def estimate_mbps(lines: list[Any], personas: dict[str, Any], apps: dict[str, An
         for app_id, share in mix_shares(p):
             a = apps.get(app_id)
             if a is not None:
-                bits += ln.rate_cps * share * app_bytes(a, ln.id) * 8 * _WIRE_OVERHEAD
+                bits += ln.rate_cps * share * app_bytes(a, ln.id, _entry(p, app_id), ln) * 8 * _WIRE_OVERHEAD
     return bits / 1e6
 
 
@@ -181,6 +190,19 @@ def check_lines(
         if mbps > spec.budget.mbps:
             out.append(make_finding("TGN-040", what="Mbps (estimated)", planned=f"{mbps:.1f}", budget=f"{spec.budget.mbps:g}"))
 
+    # T14: the line's values (TGN-110..130) and its mix's (PSN-160, once per mix).
+    from axrange.validator.checks.personas import mix_value_findings
+
+    mixes_seen: set[str] = set()
+    for i, ln in enumerate(spec.lines):
+        p = personas.get(ln.mix)
+        if not is_app_mix(p):
+            continue
+        if ln.mix not in mixes_seen:
+            mixes_seen.add(ln.mix)
+            out.extend(mix_value_findings(p, apps))
+        out.extend(line_value_findings(i, ln, p, apps))
+
     # TGN-100: templates per line and per generator (T15 ceilings).
     from axrange.trafficgen.plan import generator_host_id
 
@@ -189,7 +211,7 @@ def check_lines(
         p = personas.get(ln.mix)
         if not is_app_mix(p):
             continue
-        n = line_template_count(p, apps)
+        n = line_template_count(p, apps, ln)
         if n > LINE_TEMPLATE_CEILING:
             out.append(make_finding("TGN-100", what=f"line '{ln.id}'", n=n, ceiling=LINE_TEMPLATE_CEILING))
         ends = [emulated.get(ln.from_group), emulated.get(ln.to_group)]
@@ -222,6 +244,47 @@ def check_lines(
             clash = sorted(i.ip for i in insts if i.ip in real)
             if clash:
                 out.append(make_finding("TGN-050", group=g, detail=f"{', '.join(clash)} already belong to the twin"))
+    return out
+
+
+def line_value_findings(index: int, ln: Any, persona: Any, apps: dict[str, Any]) -> list[Finding]:
+    """TGN-110..130 (T14, design doc §14.3) on one line's `tunables` and
+    `variants`: every app is in the line's mix, every name is a tunable the
+    app declares, every value passes its declaration, and the layered values
+    render valid messages."""
+    from axrange.trafficgen.apps import (check_value, check_variants, layered_problems, show_value,
+                                         undeclared_why)
+
+    out: list[Finding] = []
+    mix_apps = list(dict.fromkeys(e.app for e in persona.mix))
+    for key, m in (("tunables", ln.tunables), ("variants", ln.variants)):
+        for app_id in m:
+            if app_id not in mix_apps:
+                out.append(make_finding("TGN-110", index=index, key=key, app=app_id, mix=ln.mix,
+                                        apps=", ".join(mix_apps)))
+    for app_id in mix_apps:
+        a = apps.get(app_id)
+        vals = ln.tunables.get(app_id) or {}
+        if a is None or not (vals or app_id in ln.variants):
+            continue
+        n0 = len(out)
+        for name, v in vals.items():
+            t = a.tunables.get(name)
+            if t is None:
+                out.append(make_finding("TGN-120", index=index, app=app_id, name=name, why=undeclared_why(a, name)))
+                continue
+            why = check_value(t, v)
+            if why:
+                out.append(make_finding("TGN-130", index=index, path=f"tunables.{app_id}.{name}",
+                                        detail=f"{show_value(v)} {why}"))
+        if app_id in ln.variants:
+            why = check_variants(a, ln.variants[app_id])
+            if why:
+                out.append(make_finding("TGN-130", index=index, path=f"variants.{app_id}",
+                                        detail=f"{show_value(ln.variants[app_id])} {why}"))
+        if len(out) == n0:
+            for why in layered_problems(a, _entry(persona, app_id), ln):
+                out.append(make_finding("TGN-130", index=index, path=f"tunables.{app_id}", detail=why))
     return out
 
 

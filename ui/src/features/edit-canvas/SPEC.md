@@ -459,6 +459,32 @@ when the design has none.
   page's deploy panel show the tfc deploy's generators with their ops
   (`GET /api/deploys/{tfc}`, ops now carry `scope`) and each line's counters
   (`GET /api/tfc?deploy_id=`), re-read every 10 s (`areas/shell/TrafficLive.tsx`).
+- **Parameters** (T14, T15; contract only: the engine side is built
+  2026-12-02, the canvas side is not): a line row opens one block per app of
+  its mix that declares tunables (`GET /api/traffic-apps`, `tunables`, typed).
+  The form comes from the types, with no per-app code: `int` / `number` a
+  number field with min, max and unit; `text` a text field; `bool` a switch;
+  `choice` a select; `list` a list editor (add, remove, reorder, a weight per
+  element when the list is weighted, up to `max_items`). Each field shows its
+  inherited value as the placeholder, labelled "from mix" (`GET
+  /api/personas`, `mix[].tunables`) or "default" (the app's). Peer
+  placeholders are never fields. Editing writes only the names changed,
+  under `lines[i].tunables.<app id>.<name>`; clearing a field removes its
+  key, and an app map or `tunables` left empty is removed too, so a line
+  nobody edited writes no `tunables` key and the file stays byte-identical.
+  `variants` (T17a) is a number per app, 1..32, written to
+  `lines[i].variants.<app id>` and hidden for an app that opens with a server
+  message. Row reasons mirror TGN-110, TGN-120 and TGN-130 per field, in the
+  rules' own text. On a deployed twin a parameter change applies at the next
+  tfc deploy, which restarts that line (its open flows end); the panel says
+  so. te is never written.
+- **Keys the canvas does not edit** (contract, not built): today a canvas
+  edit rewrites the whole `lines:` block from {id, from, to, mix, rate_cps,
+  max_concurrent} (`edit/tfc.ts` `blockLines`), which drops a line's
+  `tunables`, `variants` and `schedule` and skips a line with no
+  `rate_cps`. The canvas must keep every line key it does not edit byte for
+  byte, and show a `per_host_every` line with its computed rate, read-only
+  in the rate column.
 - Not here: traffic arcs on the canvas, schedules, live rate edit, a "Show
   generators" toggle.
 

@@ -810,6 +810,29 @@ _RULES_LIST: list[Rule] = [
                    "are what TRex v3.08 loaded and ran with no rate-ratio abort and flat CPU on a generator-sized "
                    "VM (design §14.3); a generator's cost is per flow, not per template.",
        message_template="{what} plans {n} templates (ceiling {ceiling})"),
+    # T14 (design §14.3, signed off 2026-12-02): override layers.
+    _R("PSN-160", RuleCategory.PERSONA, ERR, 4,
+       "Every mix[] entry's tunables and variants are its app's and inside their declaration",
+       description="A mix's values are its layer of an app's tunables (design §14.3, T14): each name is a "
+                   "tunable the app declares, each value passes that declaration, and an app appears once "
+                   "per mix (a line keys its own values by app id). Run on the catalog and, by check_lines, "
+                   "on each line's mix (a twin's own personas included).",
+       message_template="Persona '{persona_id}' mix[{index}] app '{app}': {why}"),
+    _R("TGN-110", RuleCategory.PERSONA, ERR, 4,
+       "Every app a line's tunables or variants names is in the line's mix",
+       message_template="lines[{index}].{key}: app '{app}' is not in mix '{mix}' (its apps: {apps})"),
+    _R("TGN-120", RuleCategory.PERSONA, ERR, 4,
+       "Every tunable a line sets is one its app declares",
+       description="The peer placeholders (server_name, server_ip, client_ip) come from the line's ends and "
+                   "cannot be set.",
+       message_template="lines[{index}].tunables.{app}: '{name}' is not a tunable of {app} ({why})"),
+    _R("TGN-130", RuleCategory.PERSONA, ERR, 4,
+       "Every value a line sets is inside its tunable's declaration",
+       description="The same value check a declared default passes (type, bounds, choices, list length and "
+                   "weights, text with no control characters and at most 256 characters), variants 1..32 "
+                   "and 1 for an app that opens with a server message, and the line's values render a valid "
+                   "message.",
+       message_template="lines[{index}].{path}: {detail}"),
 ]
 
 
@@ -889,6 +912,7 @@ assert _BY_CAT[RuleCategory.NATIVE_SWITCH] == 8, _BY_CAT  # NSW-020..090, 2026-1
 # peer_scope enums) with the high-volume persona wave, 2026-07-28; +PSN-120..140
 # (app mixes) and TGN-010..070 (traffic lines), trafficgen T1/T2, 2026-11-24; +PSN-150
 # (templates sharing a port), 2026-12-01.
-# +TGN-100 (template ceilings), trafficgen T15, 2026-12-02.
-assert _BY_CAT[RuleCategory.PERSONA] == 23, _BY_CAT
-assert sum(_BY_CAT.values()) == 145  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-100 (2026-12-02)
+# +TGN-100 (template ceilings), trafficgen T15, 2026-12-02; +PSN-160, TGN-110..130
+# (override layers), trafficgen T14, 2026-12-02.
+assert _BY_CAT[RuleCategory.PERSONA] == 27, _BY_CAT
+assert sum(_BY_CAT.values()) == 149  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-100, PSN-160, TGN-110..130 (2026-12-02)

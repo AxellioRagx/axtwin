@@ -9,8 +9,8 @@ validator checks (`trafficgen.validate`, rules TGN-0xx).
 from __future__ import annotations
 
 import ipaddress
-from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Optional
 
 
 @dataclass(frozen=True)
@@ -37,10 +37,60 @@ class LineSpec:
     mix: str
     rate_cps: float
     max_concurrent: int
+    tunables: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # T14: {app id: {tunable: value}}
+    variants: Mapping[str, int] = field(default_factory=dict)                # T14 / T17a: {app id: V}
 
 
 _EMULATED_KEYS = {"group", "count", "external", "segment", "role", "start"}
-_LINE_KEYS = {"id", "from", "to", "mix", "rate_cps", "max_concurrent"}
+_LINE_KEYS = {"id", "from", "to", "mix", "rate_cps", "max_concurrent", "tunables", "variants"}
+
+
+def value_shape_error(v: Any) -> Optional[str]:
+    """T14: why `v` is not shaped like a tunable value (a scalar, or a list of
+    scalars and `{value, weight}`), or None. Whether it suits the tunable is
+    the validator's (TGN-130, PSN-160)."""
+    scalar = (str, int, float, bool)
+    if isinstance(v, scalar):
+        return None
+    if isinstance(v, list):
+        for i, e in enumerate(v):
+            if isinstance(e, scalar):
+                continue
+            if isinstance(e, dict) and "value" in e and not set(e) - {"value", "weight"} \
+                    and isinstance(e["value"], scalar):
+                continue
+            return f"item {i} must be a scalar or {{value, weight}}"
+        return None
+    return "must be a scalar or a list (a mapping only as a list item {value, weight})"
+
+
+def _app_values(raw: Any, w: str, err: Callable[[str], Exception]) -> dict[str, dict[str, Any]]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise err(f"{w} must be a mapping {{app id: {{tunable: value}}}}")
+    out: dict[str, dict[str, Any]] = {}
+    for app_id, vals in raw.items():
+        if not isinstance(vals, dict):
+            raise err(f"{w}.{app_id} must be a mapping {{tunable: value}}")
+        for name, v in vals.items():
+            why = value_shape_error(v)
+            if why:
+                raise err(f"{w}.{app_id}.{name} {why}")
+        if vals:
+            out[str(app_id)] = {str(k): v for k, v in vals.items()}
+    return out
+
+
+def _app_variants(raw: Any, w: str, err: Callable[[str], Exception]) -> dict[str, int]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise err(f"{w} must be a mapping {{app id: variants}}")
+    for app_id, n in raw.items():
+        if isinstance(n, bool) or not isinstance(n, int):
+            raise err(f"{w}.{app_id} must be an integer, got {n!r}")
+    return {str(k): v for k, v in raw.items()}
 _BUDGET_KEYS = {"cps", "mbps"}
 
 
@@ -133,7 +183,9 @@ def parse_trafficgen_blocks(
         if lid in ids:
             raise err(f"{w}: line id {lid!r} is not unique (give one an explicit id:)")
         ids.add(lid)
-        lines.append(LineSpec(id=lid, from_group=frm, to_group=to, mix=mix, rate_cps=rate, max_concurrent=max_conc))
+        lines.append(LineSpec(id=lid, from_group=frm, to_group=to, mix=mix, rate_cps=rate, max_concurrent=max_conc,
+                              tunables=_app_values(ln.get("tunables"), f"{w}.tunables", err),
+                              variants=_app_variants(ln.get("variants"), f"{w}.variants", err)))
 
     if lines and budget is None:
         raise err("traffic-profile.budget {cps, mbps} is required when lines[] is present")

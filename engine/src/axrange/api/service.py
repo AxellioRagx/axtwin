@@ -6681,7 +6681,7 @@ def _persona_mix_fields(p: Any, apps: dict[str, Any], warnings: list[str]) -> di
             warnings.append(f"persona {p.id!r}: mix app {e.app!r} is not installed")
         rows.append(dtos.PersonaMixEntryDTO(
             app=e.app, weight=e.weight, share=round(max(e.weight, 0.0) / total, 4),
-            installed=a is not None,
+            installed=a is not None, tunables=dict(e.tunables or {}), variants=e.variants,
             **({"label": a.label, "proto": a.proto, "port": a.port, "transport": a.transport,
                 "real_server_ok": a.real_server_ok} if a is not None else {}),
         ))

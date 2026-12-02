@@ -1188,6 +1188,10 @@ class TrafficLineDTO(BaseModel):
     mix: str
     rate_cps: float
     max_concurrent: Optional[int] = None
+    # T14 (design §14.3): per-app values on this line; None (dropped by
+    # `exclude_none`) when unset, so a body without them parses as before.
+    tunables: Optional[dict[str, dict[str, Any]]] = None   # {app id: {tunable: value}}
+    variants: Optional[dict[str, int]] = None              # {app id: V} (T17a)
 
 
 class TrafficApplyRequest(BaseModel):
@@ -2432,6 +2436,8 @@ class PersonaMixEntryDTO(BaseModel):
     port: Optional[int] = None
     transport: str = ""
     real_server_ok: bool = False
+    tunables: dict[str, Any] = {}       # T14: the mix layer, as the persona file has it
+    variants: Optional[int] = None      # T17a
 
 
 class PersonaDTO(BaseModel):

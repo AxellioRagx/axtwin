@@ -214,6 +214,10 @@ tfc plan), against the twin's te file read through `trafficgen.twin.TwinView`.
 | TGN-060 | an app mix is not bound to a role or node in `assignments[]` (real VMs, no emulated instances); checked on every tfc profile: Check / Save (`POST /api/validate`, the document PUT), `tfc validate`, and at resolve, so every apply refuses it |
 | TGN-070 | the target's platform has a generator image |
 | TGN-100 | a line plans at most 128 templates and a generator at most 1,024 (forms x variants; T15, measured on v3.08) |
+| PSN-160 | a mix entry's `tunables` / `variants` are its app's and pass their declaration; a mix names each app once (also run by `check_lines` on each line's mix) |
+| TGN-110 | every app a line's `tunables` / `variants` names is in the line's mix |
+| TGN-120 | every tunable a line sets is declared by its app (peer placeholders cannot be set) |
+| TGN-130 | every value a line sets passes its declaration (`apps.check_value`), variants are 1..32 (1 for a server-first app), and the layered values render valid messages |
 
 App-file shape errors are warnings from the registry (`list_apps`), and
 `AppSchemaError` from `load_app`.
@@ -221,8 +225,32 @@ App-file shape errors are warnings from the registry (`list_apps`), and
 ### tfc profile additions
 
 `budget {cps, mbps}`, `emulated[] {group, count, external, segment, role,
-start}`, `lines[] {id, from, to, mix, rate_cps, max_concurrent}`; unknown keys
-inside the blocks are refused. Example: `catalog/twins/three-tier-dc-manual/
+start}`, `lines[] {id, from, to, mix, rate_cps, max_concurrent, tunables,
+variants}`; unknown keys inside the blocks are refused.
+
+**Override layers** (T14, design doc §14.3). A tunable's value is the app's
+default, then the app-mix entry's `tunables` (`mix: [{app, weight, tunables,
+variants}]`), then the line's `tunables: {<app id>: {<name>: <value>}}`; a
+layer replaces a value whole (a list's elements and weights alike), and the
+peer placeholders always come from the line's ends. `variants` resolves the
+same way (line `variants: {<app id>: N}`, then the mix entry's, then the
+app's). A value set above the default is pinned: T17a's draws skip it. The
+parser checks shape only (a scalar, or a list of scalars and `{value,
+weight}`; an empty map is dropped); PSN-160 and TGN-110..130 check names and
+values. Nothing new goes into the generator document, so a profile with no
+`tunables` or `variants` plans byte-identically, and a line with them changes
+only its own templates. `POST /api/tfc` takes the same two keys per line
+(dropped when unset); `GET /api/personas` shows each mix entry's `tunables`
+and `variants`.
+
+**What changes live.** A line's rate: `update-traffic`, live, flows kept.
+Its `tunables` or `variants`, or a mix's or an app's defaults: a re-apply.
+The generator VM and TRex stay (TRex's config holds ports and addresses
+only); the new document is pushed and the controller removes and reloads each
+line whose rendered line changed, at its recorded multiplier (that line's
+open flows end, its counters restart). `load-traffic-profile` asks `desire
+--state loaded --keep-running`, so the lines that did not change keep running
+(T14-R). Example: `catalog/twins/three-tier-dc-manual/
 tfc/trafficgen.yaml`; field rules in the design doc §9 T2.
 
 ### Generator image
