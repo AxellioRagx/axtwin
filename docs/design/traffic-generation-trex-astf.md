@@ -1386,12 +1386,12 @@ are not split into a second file.
     - `t0` entries for removed lines are pruned;
     - a leading `repeat` holding only delays is not taken as server-first.
 
-  **Open, for your call:** the default `max_concurrent` (T16's formula,
-  `rate x max(10, 2 x D)`) ignores a schedule's peak. A scheduled line with
-  long flows (D = 8 s at a x3 peak) is held below its peak by the default
-  cap. Multiplying by the peak factor would fix it and leave unscheduled
-  lines (and the goldens) unchanged. Until then, give such a line an
-  explicit `max_concurrent`. This supersedes §9's 2026-12-01 text and the earlier task's
+  **Decided by the user 2026-12-02:** the default `max_concurrent` is
+  multiplied by the schedule's peak factor:
+  `max(1, round(rate x peak x max(10, 2 x D)))`. Without that, a scheduled
+  line with long flows (D = 8 s at a x3 peak) was held below its peak by
+  the default cap. Unscheduled lines and the goldens are unchanged, and an
+  explicit `max_concurrent` still wins. This supersedes §9's 2026-12-01 text and the earlier task's
   Part B. The content is the same (`schedule`, `per_host_every`, the two step
   additions), with the line's `tunables` moved to T14. The low-rate spike
   (S7, §10.3) is done and sets the floor below. Every TRex call named here

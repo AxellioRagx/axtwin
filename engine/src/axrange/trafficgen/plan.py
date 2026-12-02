@@ -31,6 +31,7 @@ from axrange.trafficgen.apps import (MAX_DRAW_ATTEMPTS, ListValue, drawn_tunable
                                      form_placeholders, other_value, render_steps, resolve_values,
                                      resolve_variants, variant_values)
 from axrange.trafficgen.parts import PartError
+from axrange.trafficgen.profile import peak_factor
 from axrange.trafficgen.l7 import first_client_message, l7_offsets, pcap_first_client_payload
 from axrange.trafficgen.twin import TwinView
 from axrange.trafficgen.validate import mix_shares
@@ -222,11 +223,13 @@ def program_seconds(steps: list[dict[str, Any]]) -> float:
     return total
 
 
-def default_max_concurrent(rate_cps: float, templates: list[dict[str, Any]]) -> int:
-    """T16: `max(1, round(rate_cps x max(10, 2 x D)))`, D the line's longest
-    planned flow time in seconds; rate x 10 for every app shipped today."""
+def default_max_concurrent(rate_cps: float, templates: list[dict[str, Any]], peak: float = 1.0) -> int:
+    """T16: `max(1, round(rate_cps x peak x max(10, 2 x D)))`, D the line's
+    longest planned flow time in seconds and `peak` its schedule's peak factor
+    (1 without a schedule), so the default cap never holds a line below the
+    peak it was asked to play; rate x 10 for every unscheduled app shipped today."""
     d = max((program_seconds(t["program"]) for t in templates if "program" in t), default=0.0)
-    return max(1, int(round(rate_cps * max(10, 2 * d))))
+    return max(1, int(round(rate_cps * peak * max(10, 2 * d))))
 
 
 def _ip_range(insts: list[Instance]) -> list[str]:
@@ -307,7 +310,8 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
                             t["variant"] = i
                         templates.append(t)
             _associate_by_content(ln.id, templates, apps)
-            mc = ln.max_concurrent if ln.max_concurrent is not None else default_max_concurrent(ln.rate_cps, templates)
+            mc = (ln.max_concurrent if ln.max_concurrent is not None
+                  else default_max_concurrent(ln.rate_cps, templates, peak_factor(ln.schedule)))
             doc_line = {
                 "id": ln.id, "from": ln.from_group, "to": ln.to_group, "mix": ln.mix,
                 "rate_cps": ln.rate_cps, "max_concurrent": mc,

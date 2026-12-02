@@ -263,9 +263,11 @@ schedule starts again; the status shows `schedule_factor` (and `paused:
 schedule`). TGN-040 and `update-traffic`'s budget check count each line at its
 peak factor; TGN-080 refuses a lowest rate under one flow per 600 s. Factors
 are read conservatively: 1 plus every step's `mult`. `max_concurrent`, when
-unset, is the planner's `max(1, round(rate_cps x max(10, 2 x D)))`, D the
-line's longest planned flow time in seconds (its delays, jitter at the top,
-times `repeat`); for every app shipped today that is `rate x 10`, as before.
+unset, is the planner's `max(1, round(rate_cps x peak x max(10, 2 x D)))`,
+D the line's longest planned flow time in seconds (its delays, jitter at the
+top, times `repeat`) and `peak` its schedule's peak factor (1 without one), so
+the default cap never holds a line below the peak it was asked to play; for
+every unscheduled app shipped today that is `rate x 10`, as before.
 
 **Override layers** (T14, design doc §14.3). A tunable's value is the app's
 default, then the app-mix entry's `tunables` (`mix: [{app, weight, tunables,

@@ -308,6 +308,7 @@ def test_the_estimate_and_the_concurrency_default_follow_the_loop(tmp_path):
     assert form_bytes(a, a.forms[0]) == len(b"HELLO\r\n") + 3 * 2
     t = {"program": render_steps(a.program, {**a.default_values(), "rounds": 10})}
     assert default_max_concurrent(30, [t]) == round(30 * 2 * 15)            # D = 10 x 1.5 s
+    assert default_max_concurrent(30, [t], peak=3.0) == round(30 * 3 * 2 * 15)   # at the schedule's peak
     for app in list_apps()[0].values():                                       # today: rate x 10 for every app
         for f in app.forms:
             if f.kind == "program":
@@ -370,3 +371,11 @@ def test_the_schedule_clock_starts_when_the_line_runs_and_gone_lines_are_pruned(
     guest_tg.write_json(guest_tg.t0_path(), {**guest_tg.read_json(guest_tg.t0_path()), "gone": [1, "x"]})
     vm.ctl.step(now=60)
     assert set(guest_tg.read_json(guest_tg.t0_path())) == {LINE}
+
+
+def test_the_default_concurrency_follows_the_schedule_peak(twin):
+    plan = plan_profile(_spec(_web(schedule=[{"at": "10m", "mult": 2.5}, {"every": "1m", "mult": [1, 0.5]}])), twin)
+    assert plan.generators[1].document["lines"][0]["max_concurrent"] == round(30 * 2.5 * 10)
+    assert plan.generators[0].document["lines"][0]["max_concurrent"] == 200                 # unscheduled: unchanged
+    explicit = plan_profile(_spec(_web(schedule=[{"at": "10m", "mult": 2.5}], max_concurrent=7)), twin)
+    assert explicit.generators[1].document["lines"][0]["max_concurrent"] == 7
