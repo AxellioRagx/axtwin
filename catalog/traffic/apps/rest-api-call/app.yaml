@@ -24,7 +24,7 @@ app:
           - { len: body, as: dec }
           - { text: "\r\n\r\n" }
           - { group: body, parts: [ { text: "{{\"order_id\":{order_id},\"status\":\"pending\",\"total\":\"129.80\",\"links\":{{\"self\":\"{api_path}/{order_id}\"}}}}" } ] }
-      - { delay_ms: "{think_ms}" }
+      - { delay_ms: { ms: "{think_ms}", jitter: "{think_jitter_ms}" } }   # uniform in [think, think + jitter] (T16)
       - { send_text: "GET {api_path}/{order_id} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: application/json\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n" }
       - reply_bytes:
           - { text: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " }
@@ -36,6 +36,7 @@ app:
     user_agent: { default: "orders-client/2.4 (python-requests/2.32)" }
     api_path:   { default: "/api/v1/orders" }
     think_ms:   { default: 50, min: 0, max: 60000 }
+    think_jitter_ms: { default: 0, min: 0, max: 60000, label: "Think time jitter", unit: ms }
     customer_id: { default: 4711, min: 1, max: 999999999 }
     order_id:   { default: 90413, min: 1, max: 999999999 }
     currency:   { default: "EUR" }

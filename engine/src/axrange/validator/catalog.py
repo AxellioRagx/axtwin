@@ -803,6 +803,12 @@ _RULES_LIST: list[Rule] = [
        "The target platform has a generator image",
        description="The `generator` image profile (catalog/image-profiles.yaml) must resolve for the target's platform.",
        message_template="no generator image for this target's platform (image profile 'generator'); traffic lines cannot be planned"),
+    # T16 (design §14.3, signed off 2026-12-02): rate and cadence on a line.
+    _R("TGN-080", RuleCategory.PERSONA, ERR, 4,
+       "A line's lowest scheduled rate is at least one flow per 600 s",
+       description="The slowest rate spike S7 held on TRex v3.08 (design §10.3); lower needs a run longer than the "
+                   "5-minute limit. Lowest = rate_cps x the smallest non-zero schedule factor (0 pauses the line).",
+       message_template="lines[{index}]: lowest rate {cps} cps (one flow per {every}) is under one per 600 s"),
     # T15 (design docs/design/traffic-generation-trex-astf.md §14.3, signed off 2026-12-02).
     _R("TGN-100", RuleCategory.PERSONA, ERR, 4,
        "A line plans at most 128 templates and a generator at most 1,024",
@@ -913,6 +919,6 @@ assert _BY_CAT[RuleCategory.NATIVE_SWITCH] == 8, _BY_CAT  # NSW-020..090, 2026-1
 # (app mixes) and TGN-010..070 (traffic lines), trafficgen T1/T2, 2026-11-24; +PSN-150
 # (templates sharing a port), 2026-12-01.
 # +TGN-100 (template ceilings), trafficgen T15, 2026-12-02; +PSN-160, TGN-110..130
-# (override layers), trafficgen T14, 2026-12-02.
-assert _BY_CAT[RuleCategory.PERSONA] == 27, _BY_CAT
-assert sum(_BY_CAT.values()) == 149  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-100, PSN-160, TGN-110..130 (2026-12-02)
+# (override layers), trafficgen T14, 2026-12-02; +TGN-080 (lowest rate), trafficgen T16, 2026-12-02.
+assert _BY_CAT[RuleCategory.PERSONA] == 28, _BY_CAT
+assert sum(_BY_CAT.values()) == 150  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02)

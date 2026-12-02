@@ -41,6 +41,7 @@ FILES = BASE + "/files"
 CFG = BASE + "/trex_cfg.yaml"
 DESIRED = STATE + "/desired.json"
 STATS = STATE + "/stats.json"
+CODE_STAMP = STATE + "/code.json"    # T16: the controller code last provisioned
 TREX_HOME = "/opt/trex/current"
 TREX_UNIT, CTL_UNIT = "axr-trex.service", "axr-tg-ctl.service"
 INTERVAL_S = 2.0
@@ -162,13 +163,17 @@ def cmd_provision(a):
     if changed:
         sh("systemctl daemon-reload")
     restarted = old != cfg or sh("systemctl is-active --quiet %s" % TREX_UNIT, check=False).returncode != 0
+    code, code_was = code_sha(), (read_json(CODE_STAMP, {}) or {}).get("sha")
     if restarted:
         sh("systemctl enable %s %s >/dev/null 2>&1; systemctl restart %s" % (TREX_UNIT, CTL_UNIT, TREX_UNIT))
         sh("systemctl restart %s" % CTL_UNIT)
     else:
         sh("systemctl enable --now %s >/dev/null 2>&1" % CTL_UNIT, check=False)
-        if sh("systemctl is-active --quiet %s" % CTL_UNIT, check=False).returncode != 0:
+        # T16: a new controller or profile reaches a running generator (every line
+        # reloads once); otherwise only a stopped controller is started.
+        if code != code_was or sh("systemctl is-active --quiet %s" % CTL_UNIT, check=False).returncode != 0:
             sh("systemctl restart %s" % CTL_UNIT)
+    write_json(CODE_STAMP, {"sha": code})
     deadline = time.time() + a.timeout
     st = {}
     while time.time() < deadline:
@@ -180,6 +185,18 @@ def cmd_provision(a):
         raise SystemExit("controller not ready in %ss: %s" % (a.timeout, json.dumps(st)[:400]))
     out({"provisioned": True, "ifaces": ifnames, "trex_restarted": bool(restarted),
          "trex_version": open("/opt/trex/VERSION").read().strip() if os.path.exists("/opt/trex/VERSION") else ""})
+
+
+def code_sha():
+    """This controller's and the generic profile's code, as provisioned."""
+    h = hashlib.sha256()
+    for path in (os.path.abspath(__file__), PROFILE):
+        try:
+            with open(path, "rb") as f:
+                h.update(f.read())
+        except OSError:
+            h.update(b"-")
+    return h.hexdigest()
 
 
 def doc_sha():
@@ -261,6 +278,34 @@ def counters(t):
     }
 
 
+# T16: a line's schedule, evaluated by the controller. Copied verbatim from
+# axrange/personas/drivers/trex_astf.py (this file runs in the generator and
+# imports nothing from axrange); an engine test pins the two sources equal.
+def mult_at(steps, base, elapsed_s, utc_sec_of_day):
+    """The multiplier in force `elapsed_s` after start at UTC second-of-day
+    `utc_sec_of_day`. Each step that applies yields a value; a later step in
+    the list overrides an earlier one (author coarse first, fine after).
+    `daily` steps: the latest one at or before now, wrapping to yesterday's
+    last. Runs IN THE GUEST unchanged (embedded by `render_controller`), so it
+    imports nothing and uses only builtins."""
+    mult = base
+    dailies = sorted((s for s in steps if s["kind"] == "daily"), key=lambda s: s["at_s"])
+    for s in steps:
+        if s["kind"] == "offset" and elapsed_s >= s["at_s"]:
+            mult = s["mult"]
+        elif s["kind"] == "cycle":
+            mult = s["mults"][int(elapsed_s // s["every_s"]) % len(s["mults"])]
+        elif s["kind"] == "daily" and s is dailies[0]:
+            # All dailies resolve as one: the latest at or before now.
+            past = [d for d in dailies if d["at_s"] <= utc_sec_of_day]
+            mult = (past[-1] if past else dailies[-1])["mult"]
+    return mult
+
+
+def t0_path():
+    return os.path.join(STATE, "t0.json")
+
+
 class Controller(object):
     """One reconcile pass per `step()`; `cmd_controller` loops it. `api` is the
     TRex ASTF client module (`trex.astf.api`; a fake in the engine tests)."""
@@ -272,6 +317,23 @@ class Controller(object):
         self.applied = {}   # line id -> {"sha", "state", "mult"}
         self.eff = {}       # line id -> effective multiplier (caps)
         self.prev = {}
+
+    def _t0(self, lid, sched, now):
+        """When `lid`'s schedule started (T16): kept in the state directory with a
+        hash of the schedule, so a controller restart and a reload keep the
+        phase and a changed schedule starts again."""
+        sha = hashlib.sha256(json.dumps(sched, sort_keys=True).encode()).hexdigest()
+        t0 = read_json(t0_path(), {}) or {}
+        rec = t0.get(lid)
+        if not rec or rec[1] != sha:
+            t0[lid] = rec = [now, sha]
+            write_json(t0_path(), t0)
+        return rec[0]
+
+    def _forget_t0(self, lid):
+        t0 = read_json(t0_path(), {}) or {}
+        if t0.pop(lid, None) is not None:
+            write_json(t0_path(), t0)
 
     def _load(self, lid):
         prof = self.api.ASTFProfile.load(PROFILE, tunables=["--doc", DOC, "--line", lid, "--files", FILES])
@@ -309,6 +371,7 @@ class Controller(object):
                     c.stop(pid_input=lid, is_remove=True)
                     self.applied.pop(lid)
                     self.eff.pop(lid, None)
+                    self._forget_t0(lid)
             for lid, want in sorted(desired.get("lines", {}).items()):
                 if lid not in lines:
                     continue
@@ -320,27 +383,39 @@ class Controller(object):
                             c.stop(pid_input=lid, is_remove=True)
                         self._load(lid)
                         have = self.applied[lid] = {"sha": line_sha[lid], "state": "loaded", "mult": None}
+                    # T16: the schedule's factor on the asked multiplier (0 pauses the line).
+                    sched = lines[lid].get("schedule") or []
+                    factor = 1.0
+                    if sched:
+                        factor = mult_at(sched, 1.0, st["at"] - self._t0(lid, sched, st["at"]), int(st["at"] % 86400))
+                        rec["schedule_factor"] = factor
+                    asked = want["mult"] * factor
                     # A cap lowers the multiplier below what was asked and remembers it;
                     # a new ask, or recovery up to the ask, forgets it.
                     capst = self.eff.get(lid)
-                    if capst is not None and capst["want"] != want["mult"]:
+                    if capst is not None and capst["want"] != asked:
                         capst = None
                         self.eff.pop(lid, None)
-                    m_eff = capst["m"] if capst else want["mult"]
-                    if want["state"] == "running":
+                    m_eff = capst["m"] if capst else asked
+                    if want["state"] == "running" and factor <= 0:
+                        if have["state"] == "running":
+                            c.stop(pid_input=lid)        # paused by the schedule; stays loaded
+                            have.update(state="loaded", mult=None)
+                        rec["paused"] = "schedule"
+                    elif want["state"] == "running":
                         cnt = counters(c.get_traffic_stats(skip_zero=False, pid_input=lid)) if have["state"] == "running" else None
                         open_flows = (cnt["established"] - cnt["closed"]) if cnt else 0
                         cap = int(lines[lid].get("max_concurrent") or 0)
                         if have["state"] == "running" and ((cap and open_flows > cap) or over_budget):
-                            m_eff = max(0.05, round(m_eff * 0.8, 4))
+                            m_eff = max(0.05 * min(1.0, asked), round(m_eff * 0.8, 6))
                             rec["capped"] = "max_concurrent" if (cap and open_flows > cap) else "budget_mbps"
-                            self.eff[lid] = {"want": want["mult"], "m": m_eff}
+                            self.eff[lid] = {"want": asked, "m": m_eff}
                         elif capst is not None and (not cap or open_flows < cap * 0.7) and not over_budget:
-                            m_eff = min(want["mult"], round(m_eff * 1.25, 4))
-                            if m_eff >= want["mult"]:
+                            m_eff = min(asked, round(m_eff * 1.25, 6))
+                            if m_eff >= asked:
                                 self.eff.pop(lid, None)
                             else:
-                                self.eff[lid] = {"want": want["mult"], "m": m_eff}
+                                self.eff[lid] = {"want": asked, "m": m_eff}
                         # The profile's templates run at cps x cps_scale (TRex refuses a
                         # template under 0.5 cps); TRex's multiplier takes the scale back out.
                         scale = float(lines[lid].get("cps_scale") or 1)

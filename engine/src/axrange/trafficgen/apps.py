@@ -59,7 +59,10 @@ APP_FILE = "app.yaml"
 TRANSPORTS = ("tcp", "udp")
 #: Placeholders the planner fills from the line's peer, not from tunables.
 PEER_PLACEHOLDERS = frozenset({"server_name", "server_ip", "client_ip"})
-_ACTIONS = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes", "recv", "delay_ms")
+_ACTIONS = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes", "recv", "delay_ms",
+            "repeat")
+#: T16: a `repeat` body's passes.
+MAX_REPEAT = 10000
 _PADDABLE = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes")
 _APP_KEYS = {"id", "label", "blurb", "proto", "transport", "port", "real_server_ok",
              "source", "tunables", "provenance", "variants"}
@@ -348,15 +351,26 @@ def check_variants(app: TrafficApp, n: Any) -> Optional[str]:
 
 def form_placeholders(form: Form) -> set[str]:
     """Every `{name}` one form's program uses."""
+    return _steps_placeholders(form.program)
+
+
+def _steps_placeholders(steps: Any) -> set[str]:
     out: set[str] = set()
-    for st in form.program:
+    for st in steps:
         for k in ("send_text", "reply_text", "size", "recv", "delay_ms"):
             v = st.get(k)
             if isinstance(v, str):
                 out |= _fields(v)
+            elif k == "delay_ms" and isinstance(v, dict):          # T16: {ms, jitter}
+                out |= {f for x in v.values() if isinstance(x, str) for f in _fields(x)}
         for k in ("send_bytes", "reply_bytes"):
             if k in st:
                 out |= check_parts(st[k], k)
+        if "repeat" in st:                                          # T16: {times, steps}
+            t = st["repeat"].get("times")
+            if isinstance(t, str):
+                out |= _fields(t)
+            out |= _steps_placeholders(st["repeat"].get("steps") or [])
     return out
 
 
@@ -424,6 +438,23 @@ def render_steps(program: tuple[dict[str, Any], ...] | list[dict[str, Any]],
     for i, st in enumerate(program):
         st = dict(st)
         r: dict[str, Any] = {}
+        if "repeat" in st:                                          # T16: a bounded loop
+            rep = st.pop("repeat")
+            n = _render_int(rep["times"], values, f"program[{i}].repeat.times")
+            if not 1 <= n <= MAX_REPEAT:
+                raise PartError(f"program[{i}].repeat.times {n} is outside 1..{MAX_REPEAT}")
+            body = render_steps(rep["steps"], values)
+            if n == 1:
+                out.extend(body)                                    # renders inline: today's bytes
+            else:
+                out.append({"repeat": n, "steps": body})
+            continue
+        if isinstance(st.get("delay_ms"), dict):                    # T16: a uniform random delay
+            d = st.pop("delay_ms")
+            lo = _render_int(d["ms"], values, f"program[{i}].delay_ms.ms")
+            jit = _render_int(d.get("jitter", 0), values, f"program[{i}].delay_ms.jitter")
+            out.append({"delay_ms": lo if jit == 0 else [lo, lo + jit]})
+            continue
         for k in ("send_text", "reply_text"):
             if k in st:
                 r[k.split("_")[0]] = st.pop(k).format(**values).encode().hex()
@@ -444,6 +475,17 @@ def render_steps(program: tuple[dict[str, Any], ...] | list[dict[str, Any]],
             r["fill"] = st.pop("fill")
         out.append(r)
     return out
+
+
+def _render_int(v: Any, values: dict[str, Any], where: str) -> int:
+    raw = str(v).format(**values)
+    try:
+        n = int(raw)
+    except ValueError as e:
+        raise PartError(f"{where}: {raw!r} is not an integer") from e
+    if n < 0:
+        raise PartError(f"{where}: {n} must be >= 0")
+    return n
 
 
 def form_first_message(app: TrafficApp, form: Form, values: Optional[dict[str, Any]] = None) -> Optional[bytes]:
@@ -475,9 +517,25 @@ def _num_or_placeholder(v: Any, what: str) -> None:
     raise AppSchemaError(f"{what} must be a number or a '{{tunable}}', got {v!r}")
 
 
-def _load_step(i: int, st: Any, transport: str) -> dict[str, Any]:
+def _load_step(i: int, st: Any, transport: str, *, in_repeat: bool = False) -> dict[str, Any]:
     if not isinstance(st, dict):
         raise AppSchemaError(f"source.program[{i}] is not a mapping: {st!r}")
+    if "repeat" in st:                                              # T16: {times, steps}, one level
+        if in_repeat:
+            raise AppSchemaError(f"source.program[{i}]: a repeat cannot hold another repeat")
+        if set(st) != {"repeat"}:
+            raise AppSchemaError(f"source.program[{i}]: repeat takes no other key, got {sorted(st)}")
+        rep = st["repeat"]
+        if not isinstance(rep, dict) or set(rep) - {"times", "steps"} or "times" not in rep:
+            raise AppSchemaError(f"source.program[{i}].repeat must be {{times, steps}}")
+        _num_or_placeholder(rep["times"], f"source.program[{i}].repeat.times")
+        if isinstance(rep["times"], (int, float)) and not 1 <= rep["times"] <= MAX_REPEAT:
+            raise AppSchemaError(f"source.program[{i}].repeat.times must be 1..{MAX_REPEAT}")
+        body = rep.get("steps")
+        if not isinstance(body, list) or not body:
+            raise AppSchemaError(f"source.program[{i}].repeat.steps must be a non-empty list of steps")
+        return {"repeat": {"times": rep["times"],
+                           "steps": tuple(_load_step(j, s, transport, in_repeat=True) for j, s in enumerate(body))}}
     actions = [k for k in _ACTIONS if k in st]
     if len(actions) != 1:
         raise AppSchemaError(f"source.program[{i}] needs exactly one of {list(_ACTIONS)}, got {sorted(st)}")
@@ -508,7 +566,13 @@ def _load_step(i: int, st: Any, transport: str) -> dict[str, Any]:
             raise AppSchemaError(f"source.program[{i}]: a UDP program has no recv steps (whole messages only)")
         _num_or_placeholder(v, f"source.program[{i}].recv")
     if act == "delay_ms":
-        _num_or_placeholder(v, f"source.program[{i}].delay_ms")
+        if isinstance(v, dict):                                     # T16: {ms, jitter}
+            if set(v) - {"ms", "jitter"} or "ms" not in v:
+                raise AppSchemaError(f"source.program[{i}].delay_ms must be a number, a '{{tunable}}' or {{ms, jitter}}")
+            for k2, x in v.items():
+                _num_or_placeholder(x, f"source.program[{i}].delay_ms.{k2}")
+        else:
+            _num_or_placeholder(v, f"source.program[{i}].delay_ms")
     return dict(st)
 
 
@@ -679,7 +743,8 @@ def load_app(path: str | Path) -> TrafficApp:
         raise AppSchemaError(f"{what}: an app that opens with a server message declares no list and one "
                              "variant (its variants could not share a port, PSN-150)")
     for f in forms:
-        for st in f.program:
+        flat = [s for st in f.program for s in (st["repeat"]["steps"] if "repeat" in st else (st,))]
+        for st in flat:
             for k in ("send_bytes", "reply_bytes"):
                 for tname, kind in int_part_tunables(st.get(k) or []).items():
                     t = tunables.get(tname)
@@ -716,8 +781,10 @@ def _load_source(what: str, kind: str, raw: Any, name: str, weight: float, path:
     if kind == "program":
         if not isinstance(raw, list) or not raw:
             raise AppSchemaError(f"{what} must be a non-empty list of steps")
-        return Form(name=name, weight=weight, kind="program",
-                    program=tuple(_load_step(i, st, transport) for i, st in enumerate(raw)))
+        program = tuple(_load_step(i, st, transport) for i, st in enumerate(raw))
+        if sum("repeat" in st for st in program) > 1:
+            raise AppSchemaError(f"{what}: one repeat per program (TRex flow variables are few)")
+        return Form(name=name, weight=weight, kind="program", program=program)
     if not isinstance(raw, str) or not raw:
         raise AppSchemaError(f"{what} must be a file name")
     pcap = (path.parent / raw).resolve()

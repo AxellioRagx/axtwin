@@ -36,6 +36,13 @@ def _program_pair(api, steps, transport):
     in order. TCP counts bytes; UDP carries whole messages."""
     stream = transport == "tcp"
     pc, ps = api.ASTFProgram(stream=stream), api.ASTFProgram(stream=stream)
+    if not stream:
+        # A UDP flow is dropped at its keepalive timeout; one with delays keeps it
+        # past the longest (T16; astf-sim: every flow dropped at a 6-7 s gap).
+        longest = _longest_delay_ms(steps)
+        if longest > 0:
+            pc.set_keepalive_msg(longest + 5000)
+            ps.set_keepalive_msg(longest + 5000)
 
     def emit(prog, st, key):
         data = _bytes(st[key])
@@ -51,28 +58,51 @@ def _program_pair(api, steps, transport):
         prog.send(data)
         return len(data)
 
-    for st in steps:
-        if "send" in st:
-            n = emit(pc, st, "send")
-            if stream:
-                ps.recv(n)
-            else:
-                ps.recv_msg(1)
-        elif "reply" in st:
-            n = emit(ps, st, "reply")
-            if stream:
+    def play(steps):
+        for st in steps:
+            if "send" in st:
+                n = emit(pc, st, "send")
+                if stream:
+                    ps.recv(n)
+                else:
+                    ps.recv_msg(1)
+            elif "reply" in st:
+                n = emit(ps, st, "reply")
+                if stream:
+                    pc.recv(n)
+                else:
+                    pc.recv_msg(1)
+            elif "recv" in st:
+                n = int(st["recv"])
                 pc.recv(n)
-            else:
-                pc.recv_msg(1)
-        elif "recv" in st:
-            n = int(st["recv"])
-            pc.recv(n)
-            ps.send(b"\x00" * n)
-        elif "delay_ms" in st:
-            ms = int(st["delay_ms"])
-            if ms > 0:
-                pc.delay(ms * 1000)
+                ps.send(b"\x00" * n)
+            elif "delay_ms" in st:
+                d = st["delay_ms"]
+                if isinstance(d, list):          # T16: uniform in [lo, hi] ms
+                    pc.delay_rand(int(d[0]) * 1000, int(d[1]) * 1000)
+                elif int(d) > 0:
+                    pc.delay(int(d) * 1000)
+            elif "repeat" in st:                 # T16: both programs loop the body n times
+                for p in (pc, ps):
+                    p.set_var("r0", int(st["repeat"]))
+                    p.set_label("r0:")
+                play(st["steps"])
+                for p in (pc, ps):
+                    p.jmp_nz("r0", "r0:")
+
+    play(steps)
     return pc, ps
+
+
+def _longest_delay_ms(steps):
+    out = 0
+    for st in steps:
+        if "delay_ms" in st:
+            d = st["delay_ms"]
+            out = max(out, int(d[1]) if isinstance(d, list) else int(d))
+        elif "repeat" in st:
+            out = max(out, _longest_delay_ms(st["steps"]))
+    return out
 
 
 def build(doc, line_id, api, files_dir):

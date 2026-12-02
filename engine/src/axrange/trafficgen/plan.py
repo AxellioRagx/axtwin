@@ -223,6 +223,26 @@ def _other(value: Any, current: Any) -> Any:
     return current
 
 
+def program_seconds(steps: list[dict[str, Any]]) -> float:
+    """T16: how long one flow of a rendered program waits on its own delays
+    (a jittered delay at its longest, a repeat's body times its count)."""
+    total = 0.0
+    for st in steps:
+        if "delay_ms" in st:
+            d = st["delay_ms"]
+            total += (d[1] if isinstance(d, list) else d) / 1000.0
+        elif "repeat" in st:
+            total += int(st["repeat"]) * program_seconds(st["steps"])
+    return total
+
+
+def default_max_concurrent(rate_cps: float, templates: list[dict[str, Any]]) -> int:
+    """T16: `max(1, round(rate_cps x max(10, 2 x D)))`, D the line's longest
+    planned flow time in seconds; rate x 10 for every app shipped today."""
+    d = max((program_seconds(t["program"]) for t in templates if "program" in t), default=0.0)
+    return max(1, int(round(rate_cps * max(10, 2 * d))))
+
+
 def _ip_range(insts: list[Instance]) -> list[str]:
     return [insts[0].ip, insts[-1].ip]
 
@@ -301,12 +321,15 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
                             t["variant"] = i
                         templates.append(t)
             _associate_by_content(ln.id, templates, apps)
+            mc = ln.max_concurrent if ln.max_concurrent is not None else default_max_concurrent(ln.rate_cps, templates)
             doc_line = {
                 "id": ln.id, "from": ln.from_group, "to": ln.to_group, "mix": ln.mix,
-                "rate_cps": ln.rate_cps, "max_concurrent": ln.max_concurrent,
+                "rate_cps": ln.rate_cps, "max_concurrent": mc,
                 "client_port": CLIENT_PORT, "clients": _ip_range(cl), "servers": _ip_range(sv),
                 "templates": templates,
             }
+            if ln.schedule:
+                doc_line["schedule"] = [dict(s) for s in ln.schedule]      # T16: the controller applies it
             scale = cps_scale(templates)
             if scale > 1:
                 doc_line["cps_scale"] = scale

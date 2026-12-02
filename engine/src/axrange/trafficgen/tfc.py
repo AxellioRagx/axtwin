@@ -165,11 +165,14 @@ def update_line_rate(store: Any, tfc_deploy_id: str, line_id: str, rate_cps: flo
     planned = float(line["rate_cps"])
     budget = (doc.get("budget") or {}).get("cps")
     if budget:
+        from axrange.trafficgen.profile import peak_factor  # noqa: PLC0415
+
         total = 0.0
         for g, r2 in gens.items():
             for ln in (r2.get("document") or {}).get("lines", []):
                 m = r2.get("mults", {}).get(ln["id"], 1.0)
-                total += rate_cps if ln["id"] == line_id else float(ln["rate_cps"]) * float(m)
+                peak = peak_factor(ln.get("schedule"))      # T16: a scheduled line at its peak
+                total += (rate_cps if ln["id"] == line_id else float(ln["rate_cps"]) * float(m)) * peak
         if total > float(budget):
             raise LinesError(f"rate {rate_cps:g} for {line_id} puts the twin at {total:g} cps, over budget {budget:g}",
                              status=409)

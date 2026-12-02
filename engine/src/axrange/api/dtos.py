@@ -1186,7 +1186,9 @@ class TrafficLineDTO(BaseModel):
     from_: str = Field(alias="from")
     to: str
     mix: str
-    rate_cps: float
+    rate_cps: Optional[float] = None              # exactly one of rate_cps / per_host_every (T16)
+    per_host_every: Optional[str] = None          # T16: a duration, "90s", "5m", "1h"
+    schedule: Optional[list[dict[str, Any]]] = None   # T16: the per-VM driver's step forms
     max_concurrent: Optional[int] = None
     # T14 (design §14.3): per-app values on this line; None (dropped by
     # `exclude_none`) when unset, so a body without them parses as before.

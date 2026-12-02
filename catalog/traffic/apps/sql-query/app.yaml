@@ -156,12 +156,13 @@ app:
           - { len: eof2, as: u24le }
           - { u8: 16 }
           - { group: eof2, parts: [ { hex: "fe00000200" } ] }
-      - { delay_ms: "{think_ms}" }
+      - { delay_ms: { ms: "{think_ms}", jitter: "{think_jitter_ms}" } }   # uniform in [think, think + jitter] (T16)
       - send_bytes: [ { len: u, as: u24le }, { u8: 0 }, { group: u, parts: [ { hex: "03" }, { text: "{update_query}" } ] } ]   # COM_QUERY
       - reply_bytes: [ { len: ok, as: u24le }, { u8: 1 }, { group: ok, parts: [ { hex: "00010002000000" } ] } ]   # OK, 1 row
       - send_bytes: [ { hex: "01000000" }, { hex: "01" } ]   # COM_QUIT
   tunables:
     think_ms:       { default: 20, min: 0, max: 60000, label: "Think time", unit: ms }
+    think_jitter_ms: { default: 0, min: 0, max: 60000, label: "Think time jitter", unit: ms }
     server_version: { default: "5.5.5-10.11.19-MariaDB-0+deb12u1", label: "Server version" }
     connection_id:  { default: 4711, min: 1, max: 4294967295, label: "Connection id" }
     scramble_1:     { default: "3a5f2c7e41316b26", label: "Scramble, first 8 bytes (hex)" }

@@ -60,7 +60,7 @@ def test_the_gate_profile_parses():
     assert [(e.group, e.count, e.external) for e in spec.emulated] == [
         ("rack1-web", 20, False), ("rack3-db", 1, False), ("rack2-web", 5, False), ("internet-users", 200, True)]
     l0, l1 = spec.lines
-    assert (l0.id, l0.rate_cps, l0.max_concurrent) == ("rack1-web--rack3-db--sql-oltp", 20, 200)
+    assert (l0.id, l0.rate_cps, l0.max_concurrent) == ("rack1-web--rack3-db--sql-oltp", 20, None)  # T16: the planner's default
     assert l1.from_group == "internet-users" and l1.mix == "web-browse"
 
 

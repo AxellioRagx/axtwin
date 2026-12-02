@@ -73,7 +73,7 @@ def test_post_tfc_carries_budget_emulated_and_lines_into_the_apply(tg_env, monke
     assert [(e.group, e.count, e.external) for e in spec.emulated] == [
         ("rack1-web", 4, False), ("internet-users", 200, True)]
     assert [(ln.id, ln.from_group, ln.to_group, ln.rate_cps, ln.max_concurrent) for ln in spec.lines] == [
-        ("internet-users--rack1-web--web-browse", "internet-users", "rack1-web", 30.0, 300),
+        ("internet-users--rack1-web--web-browse", "internet-users", "rack1-web", 30.0, None),   # T16: planner default
         ("x", "rack1-web", "internet-users", 5.0, 7)]
     assert seen["manifests"] == "MANIFESTS"   # the generator template is findable from the API
 

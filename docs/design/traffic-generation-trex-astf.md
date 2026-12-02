@@ -849,10 +849,11 @@ infra-hosts rack2 -> collector rack3). Evidence in
   deploy's `apply-sdn-config` timed out (its tap re-attach scan ran `qm
   config` per running VM per bridge: 77 VMs with new-corp-v3 on dev45), now
   read from the config files (5 s).
-- **Open (one line, not built):** `provision-generator` pushes a new
-  `tg.py` but restarts the controller only when TRex's config changed or the
-  controller is down, so a wrapper fix reaches running generators only by a
-  tfc destroy and deploy (as done here).
+- **Closed 2026-12-02 (T16):** `provision-generator` used to push a new
+  `tg.py` but restart the controller only when TRex's config changed or the
+  controller was down, so a wrapper fix reached running generators only by a
+  tfc destroy and deploy (as done here). It now also restarts the controller
+  when its code or the generic profile changed.
 - Generators destroyed after; the twin's `tfc/default.yaml` re-applied
   (`tfc-three-tier-dc-manual-9ec60e20-54c8d66c`); the te and tap tiers left
   up.
@@ -1352,7 +1353,18 @@ are not split into a second file.
 
   **T16 (signed off by the user 2026-12-02 as proposed, with the `ms` +
   `jitter` delay, the planner's `max_concurrent` default and the controller
-  restart on a new `tg.py`; not built): rate and cadence on a line.** This supersedes §9's 2026-12-01 text and the earlier task's
+  restart on a new `tg.py`; built 2026-12-02): rate and cadence on a line.**
+
+  *Built 2026-12-02* as below.
+  - A line without `max_concurrent` now parses to `None`, and the planner
+    writes the default. Both golden plans are unchanged.
+  - The controller restart covers `tg.py` and the generic profile together
+    (`code.json` in the state directory).
+  - The controller's cap floor scales with the asked multiplier
+    (`0.05 x min(1, asked)`; 0.05 before). A schedule factor under 0.05
+    would otherwise have been raised by the cap.
+  - The status says `paused: schedule` while a factor of 0 holds.
+  - The live gate is in §14.7. This supersedes §9's 2026-12-01 text and the earlier task's
   Part B. The content is the same (`schedule`, `per_host_every`, the two step
   additions), with the line's `tunables` moved to T14. The low-rate spike
   (S7, §10.3) is done and sets the floor below. Every TRex call named here

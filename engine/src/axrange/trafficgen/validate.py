@@ -11,6 +11,7 @@ import ipaddress
 from typing import Any, Optional
 
 from axrange.trafficgen.addresses import AllocationError, Allocator, allocate, group_segment
+from axrange.trafficgen.profile import peak_factor, schedule_factors
 from axrange.trafficgen.twin import TwinView
 from axrange.validator._make import make_finding
 from axrange.validator.finding import Finding
@@ -19,6 +20,8 @@ from axrange.validator.finding import Finding
 _WIRE_OVERHEAD = 1.15
 #: T15 ceilings (design §14.3, measured on v3.08): templates per line, per generator.
 LINE_TEMPLATE_CEILING, GENERATOR_TEMPLATE_CEILING = 128, 1024
+#: T16: the slowest rate spike S7 held on v3.08 (design §10.3): one flow per 600 s.
+MIN_LINE_CPS = 1 / 600
 
 
 _PEER_STANDINS = {"server_name": "x" * 24, "server_ip": "255.255.255.255", "client_ip": "255.255.255.255"}
@@ -40,10 +43,16 @@ def form_bytes(app: Any, form: Any, vals: Optional[dict[str, Any]] = None) -> in
         steps = render_steps(form.program, vals)
     except PartError:
         return 0          # the planner names the value; the estimate skips it
+    return _steps_bytes(steps)
+
+
+def _steps_bytes(steps: list[dict[str, Any]]) -> int:
     total = 0
     for st in steps:
         n = 0
-        if "send" in st or "reply" in st:
+        if "repeat" in st:                     # T16: the body, n times
+            n = int(st["repeat"]) * _steps_bytes(st["steps"])
+        elif "send" in st or "reply" in st:
             n = len(st.get("send") or st.get("reply")) // 2
         elif "recv" in st:
             n = int(st["recv"])
@@ -99,10 +108,11 @@ def estimate_mbps(lines: list[Any], personas: dict[str, Any], apps: dict[str, An
         p = personas.get(ln.mix)
         if p is None or not p.mix:
             continue
+        peak = peak_factor(getattr(ln, "schedule", ()))       # T16: the schedule's peak
         for app_id, share in mix_shares(p):
             a = apps.get(app_id)
             if a is not None:
-                bits += ln.rate_cps * share * app_bytes(a, ln.id, _entry(p, app_id), ln) * 8 * _WIRE_OVERHEAD
+                bits += ln.rate_cps * peak * share * app_bytes(a, ln.id, _entry(p, app_id), ln) * 8 * _WIRE_OVERHEAD
     return bits / 1e6
 
 
@@ -181,9 +191,15 @@ def check_lines(
                 apps=", ".join(bad) if bad else "none (all are real_server_ok)",
             ))
 
-    # TGN-040: the budget.
+    # TGN-080 (T16): a line's lowest scheduled rate holds (the S7 floor).
+    for i, ln in enumerate(spec.lines):
+        low = ln.rate_cps * min(f for f in schedule_factors(ln.schedule) if f > 0)
+        if low < MIN_LINE_CPS * (1 - 1e-9):
+            out.append(make_finding("TGN-080", index=i, cps=f"{low:.6g}", every=f"{1 / low:.0f} s"))
+
+    # TGN-040: the budget, at each line's schedule peak (T16).
     if spec.lines and spec.budget is not None:
-        cps = sum(ln.rate_cps for ln in spec.lines)
+        cps = sum(ln.rate_cps * peak_factor(ln.schedule) for ln in spec.lines)
         if cps > spec.budget.cps:
             out.append(make_finding("TGN-040", what="connections/s", planned=f"{cps:g}", budget=f"{spec.budget.cps:g}"))
         mbps = estimate_mbps(spec.lines, personas, apps)

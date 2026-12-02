@@ -155,6 +155,17 @@ Literal braces in text are doubled (`{{` `}}`, as in JSON bodies); hex is
 always quoted (an all-digit hex string is a YAML number). A UDP program has
 no `recv`.
 
+**In-flow cadence** (T16; read from v3.08's `ASTFProgram`, checked with
+`astf-sim --full`). `delay_ms: {ms, jitter}` is a uniform delay over [ms, ms +
+jitter] (client `delay_rand`); jitter 0 renders a plain `delay`.
+`repeat: {times, steps}` loops its body n times on both programs (`set_var`,
+`set_label`, the mirrored body, `jmp_nz`): one per program, not nested, 1..10000,
+and `times: 1` renders the body inline. A UDP program with any delay gets
+`set_keepalive_msg(longest delay + 5 s)` on both programs (without it every
+flow is dropped at the first long gap); it is added by the generic profile in
+the generator, not in the document. `http-session`, `rest-api-call` and
+`sql-query` take `think_jitter_ms` (default 0, so today's bytes).
+
 **Byte templates** (T17a, design doc §14.3; `trafficgen/parts.py`). A
 `send_bytes` / `reply_bytes` step is a list of parts rendered at plan time
 into the `send` / `reply` hex the generator plays: `{hex}`, `{text}` (with
@@ -209,10 +220,11 @@ tfc plan), against the twin's te file read through `trafficgen.twin.TwinView`.
 | TGN-010 | a line's `from` group has emulated instances |
 | TGN-020 | a line's `to` group has emulated instances (no line to a real server in this phase) |
 | TGN-030 | every emulated group, line end, external segment and mix resolves |
-| TGN-040 | planned cps and estimated Mbps fit the budget |
+| TGN-040 | planned cps and estimated Mbps fit the budget, each line at its schedule's peak (T16) |
 | TGN-050 | emulated addresses fit their segment and collide with no real address |
 | TGN-060 | an app mix is not bound to a role or node in `assignments[]` (real VMs, no emulated instances); checked on every tfc profile: Check / Save (`POST /api/validate`, the document PUT), `tfc validate`, and at resolve, so every apply refuses it |
 | TGN-070 | the target's platform has a generator image |
+| TGN-080 | a line's lowest scheduled rate is at least one flow per 600 s (T16, spike S7) |
 | TGN-100 | a line plans at most 128 templates and a generator at most 1,024 (forms x variants; T15, measured on v3.08) |
 | PSN-160 | a mix entry's `tunables` / `variants` are its app's and pass their declaration; a mix names each app once (also run by `check_lines` on each line's mix) |
 | TGN-110 | every app a line's `tunables` / `variants` names is in the line's mix |
@@ -225,8 +237,32 @@ App-file shape errors are warnings from the registry (`list_apps`), and
 ### tfc profile additions
 
 `budget {cps, mbps}`, `emulated[] {group, count, external, segment, role,
-start}`, `lines[] {id, from, to, mix, rate_cps, max_concurrent, tunables,
-variants}`; unknown keys inside the blocks are refused.
+start}`, `lines[] {id, from, to, mix, rate_cps | per_host_every,
+max_concurrent, schedule, tunables, variants}`; unknown keys inside the blocks
+are refused.
+
+**Rate and cadence** (T16, design doc §14.3). A line gives exactly one of
+`rate_cps` and `per_host_every` (a duration, `90s` / `5m` / `1h`): the rate is
+the `emulated[]` count of `from` divided by the interval, computed when the
+profile is read. The client pool is `ASTFIPGenDist(distribution="seq")` with a
+constant inter-arrival time, so client k opens a flow every `count / rate_cps`
+seconds exactly (stdev 0 in astf-sim and live); a cap or a schedule factor f
+stretches it by 1/f. `schedule` takes the per-VM driver's forms unchanged
+(`trex_astf.normalize_schedule`: `{at, mult}`, `{every, mult: [..]}`, `{daily:
+"HH:MM", mult}` UTC, `{diurnal: {peak, trough, peak_at, step}}`); a step's
+`mult` is a factor on the line's current rate (planned, or as `update-traffic`
+set it), 1 when no step applies, 0 pauses the line. The document carries
+`schedule` (canonical) only when set. The line controller evaluates it with
+`mult_at` (a verbatim copy of the driver's, pinned by a test) from the line's
+schedule start `t0`, kept in the generator's state directory with the
+schedule's hash: a controller restart and a reload keep the phase, a new
+schedule starts again; the status shows `schedule_factor` (and `paused:
+schedule`). TGN-040 and `update-traffic`'s budget check count each line at its
+peak factor; TGN-080 refuses a lowest rate under one flow per 600 s. Factors
+are read conservatively: 1 plus every step's `mult`. `max_concurrent`, when
+unset, is the planner's `max(1, round(rate_cps x max(10, 2 x D)))`, D the
+line's longest planned flow time in seconds (its delays, jitter at the top,
+times `repeat`); for every app shipped today that is `rate x 10`, as before.
 
 **Override layers** (T14, design doc §14.3). A tunable's value is the app's
 default, then the app-mix entry's `tunables` (`mix: [{app, weight, tunables,
@@ -250,7 +286,9 @@ only); the new document is pushed and the controller removes and reloads each
 line whose rendered line changed, at its recorded multiplier (that line's
 open flows end, its counters restart). `load-traffic-profile` asks `desire
 --state loaded --keep-running`, so the lines that did not change keep running
-(T14-R). Example: `catalog/twins/three-tier-dc-manual/
+(T14-R). `provision-generator` restarts the controller when its code or the
+generic profile changed (`code.json` in the state directory), so an engine
+upgrade reaches a running generator; every line on it reloads once (T16). Example: `catalog/twins/three-tier-dc-manual/
 tfc/trafficgen.yaml`; field rules in the design doc §9 T2.
 
 ### Generator image

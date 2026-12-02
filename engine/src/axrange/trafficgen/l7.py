@@ -32,6 +32,8 @@ def first_client_message(steps: Sequence[dict[str, Any]]) -> Optional[bytes]:
     for st in steps:
         if "delay_ms" in st:
             continue
+        if "repeat" in st:                     # T16: the loop's first pass opens the flow
+            return first_client_message(st["steps"])
         if "send" not in st:
             return None
         data = bytes.fromhex(st["send"])
