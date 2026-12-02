@@ -1,7 +1,9 @@
 #!/bin/bash
-# build_corpus.sh -- rebuild the tls-session corpus beside this file: one TLS 1.2 and one
-# TLS 1.3 session per SNI in snis.txt, each a single flow in captures/<sni>--tls12.pcap /
-# --tls13.pcap, then print the `source: forms:` block for app.yaml.
+# build_corpus.sh -- rebuild the tls-session corpus beside this file: TLS 1.2 and TLS 1.3
+# sessions per SNI in snis.txt (its third column: captures per version, default 1), each a
+# single flow in captures/<sni>--tls12.pcap / --tls13.pcap (then --tls12--2.pcap, ...),
+# then print the `source: forms:` block for app.yaml. Every capture is a new session, so
+# repeated captures of one SNI differ in their handshake randoms (design doc §14.3 T17a).
 #
 # Run as root on a lab Linux box with openssl, curl, tcpdump and iproute2 (the trex-astf
 # generator image has all four). A real client (curl) talks to a real server (openssl
@@ -52,9 +54,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout "$W/ca.key" -out "$
 mkdir -p "$OUT" "$W/www"
 rm -f "$OUT"/*.pcap
 FORMS=""
-while read -r SNI KB _; do
+while read -r SNI KB N _; do
   case "$SNI" in ''|'#'*) continue ;; esac
   KB=${KB:-16}
+  N=${N:-1}
   # A server certificate for the SNI, signed by the lab CA.
   printf "subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n" "$SNI" > "$W/ext.cnf"
   openssl req -newkey rsa:2048 -nodes -keyout "$W/srv.key" -out "$W/srv.csr" \
@@ -65,8 +68,9 @@ while read -r SNI KB _; do
   { printf '<!DOCTYPE html>\n<html><head><title>%s</title></head><body>\n' "$SNI"
     i=0; while [ $i -lt $((KB * 1024 / 48)) ]; do printf '<p>Lorem ipsum dolor sit amet, consectetur.</p>\n'; i=$((i + 1)); done
     printf '</body></html>\n'; } > "$W/www/index.html"
-  for V in 1.2 1.3; do
+  for V in 1.2 1.3; do for K in $(seq 1 "$N"); do
     TAG=tls${V/./}
+    if [ "$K" -gt 1 ]; then TAG=$TAG--$K; fi
     PCAP="$OUT/$SNI--$TAG.pcap"
     (cd "$W/www" && exec ip netns exec $NS openssl s_server -quiet -naccept 1 -accept 443 \
         -cert "$W/srv.pem" -key "$W/srv.key" -cert_chain "$W/ca.pem" -WWW) &
@@ -82,7 +86,7 @@ while read -r SNI KB _; do
     kill "$DUMP_PID"; wait "$DUMP_PID" 2>/dev/null || true; DUMP_PID=
     kill "$SRV_PID" 2>/dev/null || true; wait "$SRV_PID" 2>/dev/null || true; SRV_PID=
     FORMS="$FORMS      - { name: $SNI--$TAG, pcap: captures/$SNI--$TAG.pcap }\n"
-  done
+  done; done
 done < "$SNIS"
 
 printf "  source:\n    forms:\n%b" "$FORMS"

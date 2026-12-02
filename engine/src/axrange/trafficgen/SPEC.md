@@ -70,14 +70,14 @@ Zeek log it produces, `astf-sim --full` + Zeek 8.0):
 | `http-browse` | http 80/tcp | program | GET a page, close | `http.log` |
 | `http-session` | http 80/tcp | program | keep-alive: page, CSS, JS, form POST (302), portal, 256 KiB download | `http.log`, 6 rows per connection |
 | `rest-api-call` | http 8080/tcp | program | POST JSON, think, GET it back | `http.log` |
-| `sql-query` | mysql 3306/tcp | program (`gen_program.py`) | login, SELECT, UPDATE, quit | `mysql.log` |
+| `sql-query` | mysql 3306/tcp | program (byte templates) | login, SELECT, UPDATE, quit | `mysql.log` |
 | `smtp-send` | smtp 25/tcp | program | banner, EHLO, MAIL, RCPT, DATA, QUIT (server first) | `smtp.log` |
 | `syslog-msg` | syslog 514/udp | 2 forms: RFC 3164, RFC 5424 | one datagram, no reply | `syslog.log` (conn `S0`) |
-| `snmp-poll` | snmp 161/udp | program (`gen_program.py`) | v2c GET sysDescr.0, response | `snmp.log` |
-| `ntp-sync` | ntp 123/udp | program | NTPv4 mode 3, mode 4 stratum 2 | `ntp.log` |
-| `dns-lookup` | dns 53/udp | 7 forms (`gen_program.py`) | A x3 names, AAAA, PTR, SRV, NXDOMAIN | `dns.log` with each qtype |
-| `ldap-search` | ldap 389/tcp | program (`gen_program.py`) | simple bind, subtree search, unbind | `ldap.log`, `ldap_search.log` |
-| `tls-session` | tls 443/tcp | 8 forms: replayed captures (`build_corpus.sh`, `snis.txt`) | TLS 1.2 or 1.3 to one of four SNIs | `ssl.log` with each SNI, `x509.log` (lab CA) |
+| `snmp-poll` | snmp 161/udp | program (byte templates) | v2c GET sysDescr.0, response | `snmp.log` |
+| `ntp-sync` | ntp 123/udp | program (byte templates) | NTPv4 mode 3, mode 4 stratum 2 | `ntp.log` |
+| `dns-lookup` | dns 53/udp | 7 forms (byte templates) | A x3 names, AAAA, PTR, SRV, NXDOMAIN | `dns.log` with each qtype |
+| `ldap-search` | ldap 389/tcp | program (byte templates) | simple bind, subtree search, unbind | `ldap.log`, `ldap_search.log` |
+| `tls-session` | tls 443/tcp | 8 forms: replayed captures (`build_corpus.sh`, `snis.txt`: SNI, page KB, captures per version) | TLS 1.2 or 1.3 to one of four SNIs | `ssl.log` with each SNI, `x509.log` (lab CA) |
 
 ### Traffic app (`catalog/traffic/apps/<id>/app.yaml`, plus files it names)
 
@@ -150,15 +150,46 @@ Program steps (the driver's step language): `send` / `reply` (hex),
 `recv: <n>`, `size` / `fill` padding, `send_text` / `reply_text` (UTF-8 with
 `{name}` placeholders filled at plan time from tunables and the peer:
 `server_name`, `server_ip`, `client_ip` from the peer, the rest from
-tunables), `delay_ms`. Literal braces in text are doubled (`{{` `}}`, as in
-JSON bodies); hex is always quoted (an all-digit hex string is a YAML
-number). A UDP program has no `recv`. Binary protocols keep a
-`gen_program.py` beside their `app.yaml` that prints the steps.
+tunables), `send_bytes` / `reply_bytes` (byte templates, below), `delay_ms`.
+Literal braces in text are doubled (`{{` `}}`, as in JSON bodies); hex is
+always quoted (an all-digit hex string is a YAML number). A UDP program has
+no `recv`.
+
+**Byte templates** (T17a, design doc §14.3; `trafficgen/parts.py`). A
+`send_bytes` / `reply_bytes` step is a list of parts rendered at plan time
+into the `send` / `reply` hex the generator plays: `{hex}`, `{text}` (with
+placeholders), `{u8|u16|u32}` (big-endian), `{u16le|u24le|u32le}`, `{ipv4|ipv6}`,
+`{dns_name}` (labels, root-terminated), `{ber: tag, parts}` (BER definite
+length), `{group: name, parts}` and `{len: group, as: u8|u16|u24le|u32|lenenc|ber|dec}`
+(a group's length; `dec` is ASCII digits, for Content-Length). A tunable that
+fills an integer part declares `min` / `max` inside its width, and every
+program renders at its defaults when it loads. The binary apps (`dns-lookup`,
+`snmp-poll`, `ldap-search`, `sql-query`, `ntp-sync`) and the length-stated
+HTTP bodies (`http-session`'s login form, `rest-api-call`'s JSON) are byte
+templates whose tunables default to the old literals, so they render the
+same bytes; there are no `gen_program.py` scripts.
+
+**Variants and draws** (T17a). TRex plays fixed bytes per template (read from
+v3.08's `ASTFProgram`: no command varies payload per flow), so variety is
+planned: an app's `variants: N` (1..32, default 1; 1 for an app that opens
+with a server message) plays each form as N templates. Variant 0 is the
+defaults; variants 1..N-1 take a drawn value for every tunable with a
+`draw` (`{int: [lo, hi]}` with optional `dist: log`, `{text: n, chars:
+hex|alnum|digits|upper}`, `{hex: n}`; `trafficgen/draws.py`). Draws are
+SHA-256 over (line id, app, form, variant, tunable, attempt) in counter mode
+with integer arithmetic only, so a profile plans the same bytes everywhere.
+Variants must differ in the client's first message: the planner re-draws a
+colliding variant (up to 16 attempts) and fails naming the app when nothing
+in the first message is drawn or listed (HTTP apps vary through a T15 list).
+Drawn today: `dns-lookup`'s transaction ids, `snmp-poll`'s request id,
+`ntp-sync`'s client transmit fraction. A variant's flows repeat its bytes;
+per-flow change is timing and addresses.
 **No site value in a program** (design doc §14.3 T17): anything a site
 differs on (banner, header values, names, paths, sizes, credentials, query
-text) is a tunable whose default is the value, never a literal. Text programs
-follow it; values inside binary programs and length-stated bodies stay literal
-until byte templates (T17a, signed off 2026-12-02) are built. Programs are the default:
+text) is a tunable whose default is the value, never a literal. Every app
+follows it since T17a; what stays literal is protocol constants (OIDs,
+attribute and column names, flags) and sample data (`sql-query`'s ten rows,
+`rest-api-call`'s order items). Programs are the default:
 replayed captures carry their original Host headers, URIs and DNS answers
 (spike A4). Replay is for TLS-shaped sessions.
 
@@ -316,9 +347,10 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
   `real_server_ok` (refused in this phase). A twin's real databases may not
   listen on the LAN at all (Debian mariadb binds 127.0.0.1).
 - One MAC and one TCP/IP fingerprint per generator leg; every flow of one
-  form is byte-identical (a replayed TLS certificate included), so variety
-  comes from an app's forms (DNS names and qtypes, TLS SNIs and versions);
-  lines are independent.
+  template is byte-identical (a replayed TLS certificate included), so
+  variety comes from an app's forms (DNS names and qtypes, TLS SNIs and
+  versions), list variants (T15) and drawn variants (T17a); lines are
+  independent.
 - Licence: TRex is Apache-2.0; its bundled Python (scapy 2.4.3 is GPL-2) runs
   only inside the generator VM, as separate processes.
 - Open: intermittent server retransmits on a first run after idle on a path

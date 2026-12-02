@@ -27,7 +27,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 from axrange.trafficgen.addresses import Allocator, Instance, allocate, group_segment
-from axrange.trafficgen.apps import expand_variants, render_steps
+from axrange.trafficgen.apps import (MAX_DRAW_ATTEMPTS, ListValue, drawn_tunables, expand_variants,
+                                     form_placeholders, render_steps, variant_values)
+from axrange.trafficgen.parts import PartError
 from axrange.trafficgen.l7 import first_client_message, l7_offsets, pcap_first_client_payload
 from axrange.trafficgen.twin import TwinView
 from axrange.trafficgen.validate import mix_shares
@@ -122,7 +124,10 @@ def _template(app: Any, form: Any, share: float, line: Any, values: dict[str, An
         name = f"{app.id}--{form.name}.pcap" if app.source_kind == "forms" else f"{app.id}--{form.pcap.name}"
         t["pcap"] = {"name": name, "sha256": hashlib.sha256(data).hexdigest()}
     else:
-        t["program"] = render_steps(form.program, values)
+        try:
+            t["program"] = render_steps(form.program, values)
+        except PartError as e:
+            raise TrafficGenPlanError(f"line {line.id!r}: {app.id}/{form.name}: {e}") from e
     return t
 
 
@@ -159,25 +164,62 @@ def _associate_by_content(line_id: str, templates: list[dict[str, Any]], apps: d
             t["l7_offsets"] = offs
 
 
-def _check_variants(line_id: str, app: Any, form: Any, expanded: list[tuple[dict[str, Any], float]]) -> None:
-    """T15: a form's variants share its port and server range, so the server
-    tells them apart only by the client's first message (PSN-150). Variants
-    that open alike fail the plan, naming the lists not in that message."""
+def _first(line_id: str, app: Any, form: Any, vals: dict[str, Any]) -> Optional[bytes]:
+    try:
+        return first_client_message(render_steps(form.program, vals))
+    except PartError as e:
+        raise TrafficGenPlanError(f"line {line_id!r}: {app.id}/{form.name}: {e}") from e
+
+
+def _distinct_variants(line_id: str, app: Any, form: Any, values: dict[str, Any],
+                       expanded: list[tuple[dict[str, Any], float]],
+                       pinned: frozenset[str] = frozenset()) -> list[tuple[dict[str, Any], float]]:
+    """A form's variants share its port and server range, so the server tells
+    them apart only by the client's first message (PSN-150). A variant that
+    opens like an earlier one is re-drawn (T17a: attempt + 1, up to 16); when
+    it still collides, or nothing in the first message is drawn or listed,
+    the plan fails naming the lists and draws the first message lacks."""
     if len(expanded) < 2:
-        return
-    firsts = [first_client_message(render_steps(form.program, v)) for v, _ in expanded]
-    if len(set(firsts)) == len(firsts):
-        return
-    v0 = expanded[0][0]
-    late = []
-    for k in sorted(v0):
-        others = {v[k] for v, _ in expanded} - {v0[k]}
-        if others and first_client_message(render_steps(form.program, {**v0, k: next(iter(others))})) == firsts[0]:
-            late.append(k)
-    name = app.id + (f"/{form.name}" if app.source_kind == "forms" else "")
-    raise TrafficGenPlanError(
-        f"line {line_id!r}: {name} plays {len(expanded)} variants on one port but list(s) {late} are not in the "
-        "client's first message, so variants open alike and the server could not tell them apart (PSN-150)")
+        return expanded
+    drawn = drawn_tunables(app, form, pinned)
+    seen: list[Optional[bytes]] = []
+    out = []
+    for i, (v, frac) in enumerate(expanded):
+        m = _first(line_id, app, form, v)
+        attempt = 0
+        while m in seen and drawn and attempt < MAX_DRAW_ATTEMPTS:
+            attempt += 1
+            v = variant_values(app, form, values, i, line_id=line_id, attempt=attempt, pinned=pinned)
+            m = _first(line_id, app, form, v)
+        if m in seen:
+            v0 = expanded[0][0]
+            used = form_placeholders(form)
+            varying = [k for k in sorted(used) if isinstance(values.get(k), ListValue)] + drawn
+            late = [k for k in varying
+                    if _first(line_id, app, form, {**v0, k: _other(values.get(k), v0[k])}) == seen[0]]
+            name = app.id + (f"/{form.name}" if app.source_kind == "forms" else "")
+            what = (f"list(s)/draw(s) {late} are not in the client's first message" if late else
+                    "its first message holds no list or drawn value")
+            raise TrafficGenPlanError(
+                f"line {line_id!r}: {name} plays {len(expanded)} variants on one port but {what}, so variants "
+                "open alike and the server could not tell them apart (PSN-150)")
+        seen.append(m)
+        out.append((v, frac))
+    return out
+
+
+def _other(value: Any, current: Any) -> Any:
+    """A value different from `current` for probing the first message: another
+    list element, else a perturbed scalar."""
+    if isinstance(value, ListValue):
+        return next((x for x in value.items if x != current), current)
+    if isinstance(current, bool):
+        return not current
+    if isinstance(current, int):
+        return current + 1 if current < 1 else current - 1
+    if isinstance(current, str) and current:
+        return current[:-1] + ("0" if current[-1] != "0" else "1")
+    return current
 
 
 def _ip_range(insts: list[Instance]) -> list[str]:
@@ -247,8 +289,8 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
                 total_w = sum(f.weight for f in app.forms)
                 for form in app.forms:
                     fshare = share * form.weight / total_w
-                    expanded = expand_variants(app, form, vals)
-                    _check_variants(ln.id, app, form, expanded)
+                    expanded = _distinct_variants(ln.id, app, form, vals,
+                                                  expand_variants(app, form, vals, line_id=ln.id))
                     for i, (v, frac) in enumerate(expanded):
                         t = _template(app, form, fshare * frac, ln, v)
                         if len(expanded) > 1:

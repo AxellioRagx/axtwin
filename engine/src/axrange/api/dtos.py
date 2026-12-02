@@ -2468,6 +2468,7 @@ class TrafficTunableDTO(BaseModel):
     choices: Optional[list[Any]] = None
     item_type: Optional[str] = None   # lists: text | int
     max_items: Optional[int] = None   # lists
+    draw: Optional[dict[str, Any]] = None   # T17a: the per-variant draw
 
 
 class TrafficAppDTO(BaseModel):
@@ -2484,6 +2485,7 @@ class TrafficAppDTO(BaseModel):
     source_kind: str  # program | pcap | forms
     forms: list[str] = []  # form names (a single-source app has one, named after it)
     tunables: dict[str, TrafficTunableDTO] = {}
+    variants: int = 1                 # T17a: variants per form on a line
     provenance: str = ""
     used_by: list[str] = []  # app-mix persona ids that name it
 

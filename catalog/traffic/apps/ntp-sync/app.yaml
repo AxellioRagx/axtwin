@@ -1,13 +1,9 @@
 # A client asking a stratum-2 server for the time: one NTPv4 client request
-# (mode 3) and the server's reply (mode 4), 48 bytes each, UDP. Hand-written
-# wire format; every flow carries the same timestamps (2026-12-01 09:15:02 UTC).
-#   request:  23 (LI 0, VN 4, mode 3)  00 stratum  06 poll  e9 precision (-23)
-#             root delay 0, root dispersion 0, refid 0, reference/origin/receive 0,
-#             transmit eeb90e96.40000000 (the client's clock)
-#   reply:    24 (LI 0, VN 4, mode 4)  02 stratum  06 poll  e9 precision
-#             root delay 00000a3d (40 ms), root dispersion 00000c4a (48 ms),
-#             refid cb00717b (upstream 203.0.113.123), reference 512 s earlier,
-#             origin = the request's transmit, receive +1.25 ms, transmit +1.30 ms
+# (mode 3) and the server's reply (mode 4), 48 bytes each, UDP (RFC 5905).
+# A byte template (design doc §14.3 T17a): stratum, poll, refid, root delay and
+# dispersion and the timestamps are tunables; at the defaults every flow
+# carries the same timestamps (2026-12-01 09:15:02 UTC). The fraction of the
+# client's transmit time is drawn per variant, and the reply's origin echoes it.
 app:
   id: ntp-sync
   label: "NTP sync"
@@ -18,6 +14,37 @@ app:
   real_server_ok: false          # a real server answers with its own clock (the client end would take it; not tried)
   source:
     program:
-      - { send: "230006e9000000000000000000000000000000000000000000000000000000000000000000000000eeb90e9640000000" }
-      - { reply: "240206e900000a3d00000c4acb00717beeb90c9608000000eeb90e9640000000eeb90e964051eb85eeb90e9640553261" }
-  provenance: "Hand-written NTPv4 (RFC 5905) client/server exchange, chrony-shaped, fixed timestamps."
+      - send_bytes:
+          - { hex: "23" }                          # LI 0, VN 4, mode 3 (client)
+          - { u8: 0 }                              # stratum: unspecified
+          - { u8: "{poll}" }
+          - { hex: "e9" }                          # precision 2^-23
+          - { hex: "000000000000000000000000" }    # root delay, root dispersion, refid
+          - { hex: "000000000000000000000000000000000000000000000000" }   # reference, origin, receive
+          - { hex: "{client_tx_sec}" }             # transmit: the client's clock
+          - { hex: "{client_tx_frac}" }
+      - reply_bytes:
+          - { hex: "24" }                          # LI 0, VN 4, mode 4 (server)
+          - { u8: "{stratum}" }
+          - { u8: "{poll}" }
+          - { hex: "e9" }
+          - { u32: "{root_delay}" }
+          - { u32: "{root_dispersion}" }
+          - { ipv4: "{refid}" }                    # the upstream server
+          - { hex: "{reference_ts}" }
+          - { hex: "{client_tx_sec}" }             # origin = the request's transmit
+          - { hex: "{client_tx_frac}" }
+          - { hex: "{receive_ts}" }
+          - { hex: "{transmit_ts}" }
+  tunables:
+    poll:            { default: 6, min: 4, max: 17, label: "Poll (log2 s)" }
+    stratum:         { default: 2, min: 1, max: 15, label: "Stratum" }
+    root_delay:      { default: 2621, min: 0, max: 4294967295, label: "Root delay (1/65536 s)" }
+    root_dispersion: { default: 3146, min: 0, max: 4294967295, label: "Root dispersion (1/65536 s)" }
+    refid:           { default: "203.0.113.123", label: "Reference id (upstream)" }
+    reference_ts:    { default: "eeb90c9608000000", label: "Reference timestamp (hex)" }
+    client_tx_sec:   { default: "eeb90e96", label: "Client transmit, seconds (hex)" }
+    client_tx_frac:  { default: "40000000", label: "Client transmit, fraction (hex)", draw: { hex: 4 } }
+    receive_ts:      { default: "eeb90e964051eb85", label: "Server receive timestamp (hex)" }
+    transmit_ts:     { default: "eeb90e9640553261", label: "Server transmit timestamp (hex)" }
+  provenance: "NTPv4 (RFC 5905) byte template (T17a), chrony-shaped; the hand-written hex it replaces rendered byte for byte (2026-12-02)."

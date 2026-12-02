@@ -1605,6 +1605,33 @@ are not split into a second file.
   **T17a (signed off by the user 2026-12-02 as amended; not built): byte
   templates, and per-variant randomness.** Built after T15, before T14.
 
+  *Built 2026-12-02* as below (`trafficgen/parts.py`, `trafficgen/draws.py`):
+  - The five binary apps and the two length-stated HTTP bodies are byte
+    templates; every form rendered byte for byte as before, and both golden
+    plans are unchanged. The four `gen_program.py` scripts are removed.
+  - New tunables: `dns-lookup` 30 (names, answers, SOA, TTL, seven
+    transaction ids), `snmp-poll` 3, `ntp-sync` 10, `ldap-search` 10,
+    `sql-query` 10, `http-session` 4 (session id, login form),
+    `rest-api-call` 3 (customer and order id, currency).
+  - Drawn per variant: `dns-lookup`'s transaction ids, `snmp-poll`'s
+    request id (kept in 0x01000000..0x7fffffff, so the 4-byte BER INTEGER
+    stays minimal and positive), and `ntp-sync`'s client transmit fraction
+    (the reply's origin echoes it). Every app keeps `variants: 1`.
+  - Settled in the build:
+    - a tunable filling an integer part must declare `min` / `max` inside
+      the width, and every program must render at its defaults when it
+      loads, so a bad value is caught early;
+    - `log` draws are log-uniform by octave (a bit length uniform over the
+      range's, then uniform inside it), integer-only, so they are the same
+      on every host;
+    - a TLS repeat keeps the first capture's bare name (`<sni>--tls12`)
+      and suffixes the rest (`--tls12--2`, ...), so today's forms keep
+      their names.
+  - What stays literal: protocol constants (OIDs, LDAP attribute and MySQL
+    column names, flags) and sample data (`sql-query`'s ten rows,
+    `rest-api-call`'s order items).
+  - No capture was rebuilt: every `snis.txt` count is 1.
+
   *Byte templates.* Two step actions, `send_bytes` and `reply_bytes`, whose
   value is a list of parts rendered at plan time into the `send` / `reply`
   hex the generic profile already plays (nothing changes in the generator

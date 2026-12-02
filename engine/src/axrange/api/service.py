@@ -6694,7 +6694,7 @@ def _traffic_tunable_dto(t: Any) -> dtos.TrafficTunableDTO:
     return dtos.TrafficTunableDTO(
         type=t.kind(), label=t.display_label(), unit=t.unit, default=default, min=t.min, max=t.max,
         choices=list(t.choices) if t.choices else None,
-        item_type=t.item_type, max_items=t.max_items if t.is_list else None,
+        item_type=t.item_type, max_items=t.max_items if t.is_list else None, draw=t.draw,
     )
 
 
@@ -6704,7 +6704,7 @@ def _traffic_app_dto(a: Any, used_by: list[str]) -> dtos.TrafficAppDTO:
         id=a.id, label=a.label, blurb=a.blurb, proto=a.proto, transport=a.transport,
         port=a.port, real_server_ok=a.real_server_ok, source_kind=a.source_kind,
         forms=[f.name for f in a.forms],
-        tunables=tun, provenance=a.provenance, used_by=used_by,
+        tunables=tun, variants=a.variants, provenance=a.provenance, used_by=used_by,
     )
 
 

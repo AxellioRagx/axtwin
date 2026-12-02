@@ -33,22 +33,27 @@ def form_bytes(app: Any, form: Any, vals: Optional[dict[str, Any]] = None) -> in
         return form.pcap.stat().st_size if form.pcap else 0
     if vals is None:
         vals = app.default_values(_PEER_STANDINS)
+    from axrange.trafficgen.apps import render_steps
+    from axrange.trafficgen.parts import PartError
+
+    try:
+        steps = render_steps(form.program, vals)
+    except PartError:
+        return 0          # the planner names the value; the estimate skips it
     total = 0
-    for st in form.program:
+    for st in steps:
         n = 0
         if "send" in st or "reply" in st:
             n = len(st.get("send") or st.get("reply")) // 2
-        elif "send_text" in st or "reply_text" in st:
-            n = len((st.get("send_text") or st.get("reply_text")).format(**vals).encode())
         elif "recv" in st:
-            n = int(str(st["recv"]).format(**vals))
+            n = int(st["recv"])
         if "size" in st:
-            n = max(n, int(str(st["size"]).format(**vals)))
+            n = max(n, int(st["size"]))
         total += n
     return total
 
 
-def app_bytes(app: Any) -> int:
+def app_bytes(app: Any, line_id: str = "") -> int:
     """Payload bytes of one connection of `app`: its forms' bytes weighted by
     their share of the app's rate, each form's variants (T15) by theirs."""
     from axrange.trafficgen.apps import expand_variants
@@ -56,7 +61,8 @@ def app_bytes(app: Any) -> int:
     total_w = sum(f.weight for f in app.forms) or 1.0
     vals = app.values(_PEER_STANDINS)
     return int(round(sum(form_bytes(app, f, v) * frac * f.weight
-                         for f in app.forms for v, frac in expand_variants(app, f, vals)) / total_w))
+                         for f in app.forms for v, frac in expand_variants(app, f, vals, line_id=line_id))
+                     / total_w))
 
 
 def line_template_count(persona: Any, apps: dict[str, Any]) -> int:
@@ -87,7 +93,7 @@ def estimate_mbps(lines: list[Any], personas: dict[str, Any], apps: dict[str, An
         for app_id, share in mix_shares(p):
             a = apps.get(app_id)
             if a is not None:
-                bits += ln.rate_cps * share * app_bytes(a) * 8 * _WIRE_OVERHEAD
+                bits += ln.rate_cps * share * app_bytes(a, ln.id) * 8 * _WIRE_OVERHEAD
     return bits / 1e6
 
 

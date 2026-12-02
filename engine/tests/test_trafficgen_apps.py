@@ -77,17 +77,21 @@ def test_the_catalog_mixes_name_installed_apps_and_cover_them_in_emits():
 
 
 def _render(app, **over):
-    vals = {k: t.default for k, t in app.tunables.items()}
-    vals.update(server_name="db01.corp.example", **over)
-    out = []
-    for st in app.program:
-        for k in ("send", "reply"):
-            if k in st:
-                out.append((k, bytes.fromhex(st[k])))
-        for k in ("send_text", "reply_text"):
-            if k in st:
-                out.append((k.split("_")[0], st[k].format(**vals).encode()))
-    return out
+    """The app's messages at its defaults (and `over`), rendered as the planner does."""
+    from axrange.trafficgen.apps import render_steps
+
+    vals = app.default_values({"server_name": "db01.corp.example", "server_ip": "192.0.2.2", "client_ip": "192.0.2.1"})
+    vals.update(over)
+    return [(k, bytes.fromhex(st[k])) for st in render_steps(app.program, vals) for k in ("send", "reply") if k in st]
+
+
+def test_content_lengths_follow_an_overridden_body():
+    """T17a: a byte template's `len ... as: dec` keeps Content-Length right when a body value changes."""
+    for _, m in _render(list_apps()[0]["rest-api-call"], customer_id=123456789, currency="SEK"):
+        head, _, body = m.partition(b"\r\n\r\n")
+        cl = re.search(rb"Content-Length: (\d+)", head)
+        if cl:
+            assert int(cl.group(1)) == len(body)
 
 
 def test_rest_content_lengths_match_their_bodies():

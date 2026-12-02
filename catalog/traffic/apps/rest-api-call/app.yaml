@@ -14,14 +14,29 @@ app:
   real_server_ok: false          # a real service answers with its own bodies and lengths
   source:
     program:
-      - { send_text: "POST {api_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: application/json\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\nContent-Length: 97\r\n\r\n{{\"customer_id\":4711,\"items\":[{{\"sku\":\"A-1001\",\"qty\":2}},{{\"sku\":\"B-2203\",\"qty\":1}}],\"currency\":\"EUR\"}}" }
-      - { reply_text: "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nLocation: {api_path}/90413\r\nContent-Length: 94\r\n\r\n{{\"order_id\":90413,\"status\":\"pending\",\"total\":\"129.80\",\"links\":{{\"self\":\"/api/v1/orders/90413\"}}}}" }
+      - send_bytes:                                    # create an order; Content-Length follows the body (T17a)
+          - { text: "POST {api_path} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: application/json\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\nContent-Length: " }
+          - { len: body, as: dec }
+          - { text: "\r\n\r\n" }
+          - { group: body, parts: [ { text: "{{\"customer_id\":{customer_id},\"items\":[{{\"sku\":\"A-1001\",\"qty\":2}},{{\"sku\":\"B-2203\",\"qty\":1}}],\"currency\":\"{currency}\"}}" } ] }
+      - reply_bytes:
+          - { text: "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nLocation: {api_path}/{order_id}\r\nContent-Length: " }
+          - { len: body, as: dec }
+          - { text: "\r\n\r\n" }
+          - { group: body, parts: [ { text: "{{\"order_id\":{order_id},\"status\":\"pending\",\"total\":\"129.80\",\"links\":{{\"self\":\"{api_path}/{order_id}\"}}}}" } ] }
       - { delay_ms: "{think_ms}" }
-      - { send_text: "GET {api_path}/90413 HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: application/json\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n" }
-      - { reply_text: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 215\r\nConnection: close\r\n\r\n{{\"order_id\":90413,\"status\":\"pending\",\"customer_id\":4711,\"items\":[{{\"sku\":\"A-1001\",\"qty\":2,\"price\":\"39.90\"}},{{\"sku\":\"B-2203\",\"qty\":1,\"price\":\"50.00\"}}],\"total\":\"129.80\",\"currency\":\"EUR\",\"created\":\"2026-11-24T09:15:02Z\"}}" }
+      - { send_text: "GET {api_path}/{order_id} HTTP/1.1\r\nHost: {server_name}\r\nUser-Agent: {user_agent}\r\nAccept: application/json\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n" }
+      - reply_bytes:
+          - { text: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " }
+          - { len: body, as: dec }
+          - { text: "\r\nConnection: close\r\n\r\n" }
+          - { group: body, parts: [ { text: "{{\"order_id\":{order_id},\"status\":\"pending\",\"customer_id\":{customer_id},\"items\":[{{\"sku\":\"A-1001\",\"qty\":2,\"price\":\"39.90\"}},{{\"sku\":\"B-2203\",\"qty\":1,\"price\":\"50.00\"}}],\"total\":\"129.80\",\"currency\":\"{currency}\",\"created\":\"2026-11-24T09:15:02Z\"}}" } ] }
   tunables:
     token:      { default: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJvcmRlcnMtY2xpZW50In0.c2lnbmF0dXJl" }
     user_agent: { default: "orders-client/2.4 (python-requests/2.32)" }
     api_path:   { default: "/api/v1/orders" }
     think_ms:   { default: 50, min: 0, max: 60000 }
+    customer_id: { default: 4711, min: 1, max: 999999999 }
+    order_id:   { default: 90413, min: 1, max: 999999999 }
+    currency:   { default: "EUR" }
   provenance: "Hand-written HTTP/1.1 JSON exchange; the bearer token is a fixed, unsigned placeholder."

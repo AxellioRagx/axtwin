@@ -21,8 +21,13 @@ names an installed app" are validator checks):
   each must open with a client message and the forms must differ in its
   first bytes (the server tells them apart by those bytes, `trafficgen.l7`);
 * every program step has exactly one action key (`send`, `reply`,
-  `send_text`, `reply_text`, `recv`, `delay_ms`), hex is hex, `size` / `fill`
-  only on send/reply steps, `fill` given whenever `size` is;
+  `send_text`, `reply_text`, `send_bytes`, `reply_bytes`, `recv`,
+  `delay_ms`), hex is hex, `size` / `fill` only on send/reply steps, `fill`
+  given whenever `size` is; a byte template's parts pass `parts.check_parts`,
+  a tunable filling a fixed-width integer part is bounded inside the width,
+  and every program renders at its defaults (T17a);
+* `variants` (T17a) is 1..32, and 1 for an app that opens with a server
+  message; a tunable's `draw` passes `draws.check_draw`;
 * a UDP program has no `recv` steps (UDP carries whole messages);
 * tunables are `{default, min, max}` or `{default, choices}`; a numeric
   default lies inside its bounds; a default is one of its choices; optional
@@ -46,16 +51,22 @@ from typing import Any, Optional
 from ruamel.yaml import YAML
 
 from axrange.paths import TRAFFIC_APPS_DIR
+from axrange.trafficgen.draws import check_draw, draw_value
+from axrange.trafficgen.parts import PartError, check_parts, int_part_tunables, render_parts, width_bounds
 
 _EXTRA_DIRS_ENV = "AXRANGE_TRAFFIC_APPS_DIR"
 APP_FILE = "app.yaml"
 TRANSPORTS = ("tcp", "udp")
 #: Placeholders the planner fills from the line's peer, not from tunables.
 PEER_PLACEHOLDERS = frozenset({"server_name", "server_ip", "client_ip"})
-_ACTIONS = ("send", "reply", "send_text", "reply_text", "recv", "delay_ms")
-_PADDABLE = ("send", "reply", "send_text", "reply_text")
+_ACTIONS = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes", "recv", "delay_ms")
+_PADDABLE = ("send", "reply", "send_text", "reply_text", "send_bytes", "reply_bytes")
 _APP_KEYS = {"id", "label", "blurb", "proto", "transport", "port", "real_server_ok",
-             "source", "tunables", "provenance"}
+             "source", "tunables", "provenance", "variants"}
+#: T17a: the most variants one app form may play on a line (T15's `max_items` too).
+MAX_VARIANTS = 32
+#: T17a: re-draws of a variant whose first message collides with an earlier one.
+MAX_DRAW_ATTEMPTS = 16
 _HEX = re.compile(r"^(?:[0-9a-fA-F]{2})*$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _FORM = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
@@ -97,6 +108,7 @@ class Tunable:
     item_type: Optional[str] = None       # set for a list: text | int
     weights: tuple[float, ...] = ()       # a list's per-element weights (all 1 when not given)
     max_items: int = 0                    # a list's longest allowed value
+    draw: Optional[dict[str, Any]] = None  # T17a: a per-variant value; variant 0 keeps `default`
 
     @property
     def is_list(self) -> bool:
@@ -221,6 +233,7 @@ class TrafficApp:
     provenance: str = ""
     path: Optional[Path] = None              # the app.yaml
     forms: tuple[Form, ...] = ()             # always >= 1 (a single source is one form)
+    variants: int = 1                        # T17a: variants per form on a line (a line may set its own, T14)
 
     def placeholders(self) -> set[str]:
         """Every `{name}` the programs' text steps, sizes and delays use."""
@@ -255,51 +268,82 @@ def form_placeholders(form: Form) -> set[str]:
             v = st.get(k)
             if isinstance(v, str):
                 out |= _fields(v)
+        for k in ("send_bytes", "reply_bytes"):
+            if k in st:
+                out |= check_parts(st[k], k)
     return out
 
 
-def expand_variants(app: TrafficApp, form: Form, values: dict[str, Any],
-                    variants: int = 1) -> list[tuple[dict[str, Any], float]]:
-    """T15: one form of `app` on a line as V variants, each `(scalar values,
-    fraction of the form's share)`; the fractions sum to 1.
-
-    V = max(the longest list the form uses, `variants`, 1). Variant i fills
-    every list with element i mod its length (round robin, every element
-    played). When a list is weighted, variant i's weight is its element's
-    weight divided by the number of variants carrying that element, so an
-    element's share of the form is its weight's share whatever V is. A form
-    that uses no list is one variant (unless `variants` says more)."""
+def drawn_tunables(app: TrafficApp, form: Form, pinned: frozenset[str] = frozenset()) -> list[str]:
+    """T17a: the tunables `form` uses that are drawn per variant (declare a
+    `draw` and are not pinned by a layer above the default, T14)."""
     used = form_placeholders(form)
-    lists = {k: v for k, v in values.items() if isinstance(v, ListValue) and k in used}
-    n = max([len(lv.items) for lv in lists.values()] + [variants, 1])
-    weighted = next((lv for lv in lists.values() if lv.weights), None)
-    base = {k: (v.items[0] if isinstance(v, ListValue) else v) for k, v in values.items()}
+    return sorted(n for n, t in app.tunables.items() if t.draw and n in used and n not in pinned)
+
+
+def variant_values(app: TrafficApp, form: Form, values: dict[str, Any], i: int, *,
+                   line_id: str = "", attempt: int = 0, pinned: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Variant i's scalar values: every list the form uses at element i mod
+    its length (T15) and, for i > 0, every drawn tunable drawn for (line,
+    app, form, i, tunable, attempt) (T17a). Variant 0 is the defaults and the
+    lists' first elements."""
+    used = form_placeholders(form)
+    vals = {k: ((v.items[i % len(v.items)] if k in used else v.items[0]) if isinstance(v, ListValue) else v)
+            for k, v in values.items()}
+    if i > 0:
+        for name in drawn_tunables(app, form, pinned):
+            vals[name] = draw_value(app.tunables[name].draw, (line_id, app.id, form.name, i, name, attempt))
+    return vals
+
+
+def variant_count(app: TrafficApp, form: Form, values: dict[str, Any], variants: Optional[int] = None) -> int:
+    """V = max(the longest list the form uses, `variants` (default the app's), 1)."""
+    used = form_placeholders(form)
+    lens = [len(v.items) for k, v in values.items() if isinstance(v, ListValue) and k in used]
+    return max(lens + [app.variants if variants is None else variants, 1])
+
+
+def expand_variants(app: TrafficApp, form: Form, values: dict[str, Any], variants: Optional[int] = None, *,
+                    line_id: str = "", pinned: frozenset[str] = frozenset()) -> list[tuple[dict[str, Any], float]]:
+    """One form of `app` on a line as V variants (`variant_count`), each
+    `(scalar values, fraction of the form's share)`; the fractions sum to 1.
+
+    Lists (T15) pair round robin, so every element is played. When a list is
+    weighted, variant i's weight is its element's weight divided by the
+    number of variants carrying that element, so an element's share of the
+    form is its weight's share whatever V is; otherwise the variants split
+    the form evenly. Draws (T17a) fill variants 1..V-1 (`variant_values`)."""
+    n = variant_count(app, form, values, variants)
+    used = form_placeholders(form)
+    weighted = next((v for k, v in values.items() if isinstance(v, ListValue) and k in used and v.weights), None)
     out: list[tuple[dict[str, Any], float]] = []
     for i in range(n):
-        vals = dict(base)
-        for k, lv in lists.items():
-            vals[k] = lv.items[i % len(lv.items)]
         w = 1.0
         if weighted is not None:
             j = i % len(weighted.items)
             w = weighted.weights[j] / len(range(j, n, len(weighted.items)))
-        out.append((vals, w))
+        out.append((variant_values(app, form, values, i, line_id=line_id, pinned=pinned), w))
     total = sum(w for _, w in out)
     return [(v, w / total) for v, w in out]
 
 
 def render_steps(program: tuple[dict[str, Any], ...] | list[dict[str, Any]],
                  values: dict[str, Any]) -> list[dict[str, Any]]:
-    """A program with every placeholder filled: text steps become hex, sizes,
-    receives and delays become integers. The generic profile sees only `send` /
-    `reply` (hex, optional `size` + `fill`), `recv` and `delay_ms`."""
+    """A program with every placeholder filled: text steps and byte templates
+    (T17a) become hex, sizes, receives and delays become integers. The generic
+    profile sees only `send` / `reply` (hex, optional `size` + `fill`), `recv`
+    and `delay_ms`. Raises `parts.PartError` when a value renders no valid
+    bytes."""
     out = []
-    for st in program:
+    for i, st in enumerate(program):
         st = dict(st)
         r: dict[str, Any] = {}
         for k in ("send_text", "reply_text"):
             if k in st:
                 r[k.split("_")[0]] = st.pop(k).format(**values).encode().hex()
+        for k in ("send_bytes", "reply_bytes"):
+            if k in st:
+                r[k.split("_")[0]] = render_parts(st.pop(k), values, f"program[{i}].{k}").hex()
         for k in ("send", "reply"):
             if k in st:
                 r[k] = st.pop(k)
@@ -364,6 +408,11 @@ def _load_step(i: int, st: Any, transport: str) -> dict[str, Any]:
         raise AppSchemaError(f"source.program[{i}].{act} must be non-empty hex")
     if act in ("send_text", "reply_text") and (not isinstance(v, str) or not v):
         raise AppSchemaError(f"source.program[{i}].{act} must be a non-empty string")
+    if act in ("send_bytes", "reply_bytes"):
+        try:
+            check_parts(v, f"source.program[{i}].{act}")
+        except PartError as e:
+            raise AppSchemaError(str(e)) from e
     if act == "recv":
         if transport == "udp":
             raise AppSchemaError(f"source.program[{i}]: a UDP program has no recv steps (whole messages only)")
@@ -378,7 +427,7 @@ def _load_tunable(name: str, raw: Any) -> Tunable:
         raise AppSchemaError(f"tunables: {name!r} is not a valid name (lowercase, digits, _)")
     if not isinstance(raw, dict) or "default" not in raw:
         raise AppSchemaError(f"tunables.{name} must be a mapping with a default")
-    unknown = sorted(set(raw) - {"default", "min", "max", "choices", "label", "unit", "list", "max_items"})
+    unknown = sorted(set(raw) - {"default", "min", "max", "choices", "label", "unit", "list", "max_items", "draw"})
     if unknown:
         raise AppSchemaError(f"tunables.{name} has unknown key(s) {unknown}")
     label = raw.get("label", "")
@@ -388,6 +437,8 @@ def _load_tunable(name: str, raw: Any) -> Tunable:
     if unit is not None and unit not in UNITS:
         raise AppSchemaError(f"tunables.{name}.unit must be one of {list(UNITS)}, got {unit!r}")
     if "list" in raw:
+        if "draw" in raw:
+            raise AppSchemaError(f"tunables.{name}: a list tunable cannot also have a draw")
         return _load_list_tunable(name, raw, label.strip(), unit)
     if "max_items" in raw:
         raise AppSchemaError(f"tunables.{name}: max_items is for a list tunable (list: text | int)")
@@ -395,8 +446,13 @@ def _load_tunable(name: str, raw: Any) -> Tunable:
     if unit is not None and value_kind(d) not in ("int", "number"):
         raise AppSchemaError(f"tunables.{name}: unit is for a numeric tunable")
     t = _load_scalar_tunable(name, raw, d)
+    draw = raw.get("draw")
+    if draw is not None:
+        why = check_draw(draw, default=d, lo=t.min, hi=t.max, choices=t.choices, is_list=False)
+        if why:
+            raise AppSchemaError(f"tunables.{name}: {why}")
     t = Tunable(name=name, default=t.default, min=t.min, max=t.max, choices=t.choices,
-                label=label.strip(), unit=unit)
+                label=label.strip(), unit=unit, draw=dict(draw) if draw is not None else None)
     why = check_value(t, t.default)
     if why:
         raise AppSchemaError(f"tunables.{name}: default {d!r} {why}")
@@ -487,6 +543,9 @@ def load_app(path: str | Path) -> TrafficApp:
     rso = body.get("real_server_ok", False)
     if not isinstance(rso, bool):
         raise AppSchemaError(f"app.real_server_ok must be true or false, got {rso!r}")
+    variants = body.get("variants", 1)
+    if isinstance(variants, bool) or not isinstance(variants, int) or not 1 <= variants <= MAX_VARIANTS:
+        raise AppSchemaError(f"app.variants must be an integer 1..{MAX_VARIANTS}, got {variants!r}")
     tun_raw = body.get("tunables") or {}
     if not isinstance(tun_raw, dict):
         raise AppSchemaError("app.tunables must be a mapping")
@@ -519,15 +578,30 @@ def load_app(path: str | Path) -> TrafficApp:
         proto=body["proto"].strip(), transport=transport, port=port, real_server_ok=rso,
         source_kind=kinds[0], program=single.program if single else (),
         pcap=single.pcap if single else None, tunables=tunables,
-        provenance=str(body.get("provenance") or "").strip(), path=path, forms=forms,
+        provenance=str(body.get("provenance") or "").strip(), path=path, forms=forms, variants=variants,
     )
     missing = sorted(app.placeholders() - set(tunables) - PEER_PLACEHOLDERS)
     if missing:
         raise AppSchemaError(f"placeholder(s) {missing} are neither tunables nor peer placeholders")
     lists = sorted(n for n, t in tunables.items() if t.is_list)
-    if lists and server_first(app):
-        raise AppSchemaError(f"tunables {lists}: an app that opens with a server message declares no list "
-                             "(its variants could not share a port, PSN-150)")
+    if (lists or variants > 1) and server_first(app):
+        what = f"tunables {lists}" if lists else f"variants {variants}"
+        raise AppSchemaError(f"{what}: an app that opens with a server message declares no list and one "
+                             "variant (its variants could not share a port, PSN-150)")
+    for f in forms:
+        for st in f.program:
+            for k in ("send_bytes", "reply_bytes"):
+                for tname, kind in int_part_tunables(st.get(k) or []).items():
+                    t = tunables.get(tname)
+                    lo, hi = width_bounds(kind)
+                    if t is not None and (t.is_list or t.min is None or t.max is None or t.min < lo or t.max > hi):
+                        raise AppSchemaError(f"tunables.{tname} fills a {kind} part, so it needs min/max "
+                                             f"inside 0..{hi}")
+        if f.kind == "program":
+            try:
+                render_steps(f.program, app.default_values())
+            except PartError as e:
+                raise AppSchemaError(f"form {f.name!r} does not render at its defaults: {e}") from e
     if len(forms) > 1:
         from axrange.trafficgen.l7 import l7_offsets
 
