@@ -134,7 +134,7 @@ number). A UDP program has no `recv`. Binary protocols keep a
 differs on (banner, header values, names, paths, sizes, credentials, query
 text) is a tunable whose default is the value, never a literal. Text programs
 follow it; values inside binary programs and length-stated bodies stay literal
-until byte templates (T17a, proposed) are signed off. Programs are the default:
+until byte templates (T17a, signed off 2026-12-02) are built. Programs are the default:
 replayed captures carry their original Host headers, URIs and DNS answers
 (spike A4). Replay is for TLS-shaped sessions.
 

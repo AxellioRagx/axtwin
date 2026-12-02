@@ -2,7 +2,8 @@
 
 **Status:** phase 2 built; phase 3 (canvas) built minimal 2026-11-24 (§4.4); the first traffic-app
 batch built 2026-12-01 (§10.3); T16, rate and cadence on lines, proposed (§9); traffic apps as
-templates, direction agreed 2026-12-01 (§14). What is signed off and built lives in
+templates, direction agreed 2026-12-01, T15 and T17a signed off 2026-12-02, T14 proposed (§14.3).
+What is signed off and built lives in
 `engine/src/axrange/trafficgen/SPEC.md`; this doc keeps the decisions still open (§9), the
 spike record (§10) and the later phases (§11). Retire it when §9 is closed
 and phases 3–5 are built or dropped.
@@ -1004,17 +1005,276 @@ are not split into a second file.
   line, keyed by app id). The line value is what the canvas or the cast
   writes. Today only the first layer exists: the planner always uses the
   default. Values are validated against the app's declaration at each layer.
-  **Direction agreed 2026-12-01; exact tfc and persona diff for sign-off.**
+  **Direction agreed 2026-12-01; proposal below (2026-12-02), for sign-off.**
+
+  **T14 (proposal, 2026-12-02; not built, for sign-off): override layers on
+  the persona mix and the tfc line.**
+
+  *The mix layer is `mix[].tunables`, not `knobs`.* On a `drive: trex-astf`
+  persona, `knobs` is the per-VM generator form, and PSN-120 refuses a
+  persona that carries it together with `mix:`. Knobs are also persona-wide,
+  while a tunable belongs to one app. So a mix's value sits on the mix entry
+  that names the app.
+
+  *Persona diff* (`personas/schema.py`):
+  ```diff
+   @dataclass(frozen=True)
+   class MixEntry:
+       app: str
+       weight: float
+  +    tunables: Mapping[str, Any] = field(default_factory=dict)   # this mix's values for the app's tunables
+  +    variants: Optional[int] = None                              # T17a; None -> the app's
+   def _load_mix(pid: Any, raw: Any) -> tuple[MixEntry, ...]:
+  -        unknown = sorted(set(e) - {"app", "weight"})
+  +        unknown = sorted(set(e) - {"app", "weight", "tunables", "variants"})
+  ```
+  ```yaml
+  # a twin's own persona (twins/<id>/personas/), or a catalog variant of a mix
+  mix:
+    - { app: http-browse, weight: 7, tunables: { page_title: "Staff Intranet", server_banner: "Apache/2.4.62 (Debian)" } }
+    - { app: http-session, weight: 1 }
+    - { app: tls-session, weight: 3 }
+  ```
+
+  *tfc diff* (`trafficgen/profile.py`):
+  ```diff
+   @dataclass(frozen=True)
+   class LineSpec:
+       id: str
+       from_group: str
+       to_group: str
+       mix: str
+       rate_cps: float
+       max_concurrent: int
+  +    tunables: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # {app id: {tunable: value}}
+  +    variants: Mapping[str, int] = field(default_factory=dict)                # {app id: V} (T17a)
+  -_LINE_KEYS = {"id", "from", "to", "mix", "rate_cps", "max_concurrent"}
+  +_LINE_KEYS = {"id", "from", "to", "mix", "rate_cps", "max_concurrent", "tunables", "variants"}
+  ```
+  ```yaml
+  lines:
+    - from: internet-users
+      to: rack2-web
+      mix: web-browse
+      rate_cps: 30
+      tunables:
+        http-browse: { page_title: "Customer Portal", resp_bytes: 24576 }
+        http-session: { download_name: "price-list-2027.xlsx", think_ms: 500 }
+  ```
+  The parser checks shape and fails loud, as it does for every key in these
+  blocks:
+  - `tunables` maps an app id to a mapping from tunable name to value.
+  - A value is a scalar (number, text, true or false) or a list whose
+    elements are scalars or `{value, weight}`.
+  - `variants` maps an app id to an integer.
+  - A mapping anywhere else is refused.
+  - An empty `tunables:` or `variants:`, or an app with an empty map, counts
+    as none: the parser drops it.
+
+  Whether the names and values are right is left to the validator (below).
+
+  *Resolution* (`apps.resolve_values`, one function shared by the planner,
+  the Mbps estimate and PSN-150):
+  ```python
+  def resolve_values(app, entry, line, peer) -> tuple[dict[str, Any], frozenset[str]]:
+      """T14: the app's defaults, then the mix entry's `tunables`, then the
+      line's `tunables[app.id]`; the peer placeholders last. Also returns the
+      names set above the default: pinned, so T17a's draws skip them."""
+  ```
+  ```diff
+  --- engine/src/axrange/trafficgen/plan.py
+               for app_id, share in mix_shares(p):
+                   app = apps[app_id]
+  -                vals = app.default_values(values_base)
+  +                vals, pinned = resolve_values(app, p.entry(app_id), ln, values_base)
+  ```
+  - A layer replaces a value whole: a list set on a line replaces the mix's
+    or the default list, elements and weights alike. Nothing is merged.
+  - `variants` resolves the same way: the line's value, else the mix
+    entry's, else the app's.
+  - A value equal to the default plans the default's bytes. Setting it only
+    pins it against T17a's draws.
+  - The peer placeholders (`server_name`, `server_ip`, `client_ip`) always
+    come from the line's ends and cannot be set at any layer.
+  - Three readers use the resolved values:
+    - the planner;
+    - `validate.form_bytes`, so TGN-040's Mbps estimate sees a larger
+      `resp_bytes`;
+    - PSN-150, so a mix value that makes two apps on one port open alike is
+      caught on the persona.
+  - Nothing new goes into the generator document: a line's templates carry
+    its rendered bytes, as they do now. A profile with no `tunables` or
+    `variants` plans byte-identically (both goldens), and a line that has
+    them changes only its own templates.
+
+  *Validator: four rules, persona category, pass 4.*
+  ```diff
+  --- engine/src/axrange/validator/catalog.py
+  +    _R("PSN-160", RuleCategory.PERSONA, ERR, 4,
+  +       "Every mix[] entry's tunables and variants are its app's and inside their declaration",
+  +       description="A mix's values are its layer of an app's tunables (design §14.3, T14): each name is a "
+  +                   "tunable the app declares, each value passes that declaration, and an app appears once "
+  +                   "per mix (a line keys its own values by app id). Run on the catalog and, by check_lines, "
+  +                   "on each line's mix (a twin's own personas included).",
+  +       message_template="Persona '{persona_id}' mix[{index}] app '{app}': {why}"),
+  +    _R("TGN-110", RuleCategory.PERSONA, ERR, 4,
+  +       "Every app a line's tunables or variants names is in the line's mix",
+  +       message_template="lines[{index}].{key}: app '{app}' is not in mix '{mix}' (its apps: {apps})"),
+  +    _R("TGN-120", RuleCategory.PERSONA, ERR, 4,
+  +       "Every tunable a line sets is one its app declares",
+  +       description="The peer placeholders (server_name, server_ip, client_ip) come from the line's ends and "
+  +                   "cannot be set.",
+  +       message_template="lines[{index}].tunables.{app}: '{name}' is not a tunable of {app} ({why})"),
+  +    _R("TGN-130", RuleCategory.PERSONA, ERR, 4,
+  +       "Every value a line sets is inside its tunable's declaration",
+  +       message_template="lines[{index}].{path}: {value} {why}"),
+  -assert _BY_CAT[RuleCategory.PERSONA] == 23, _BY_CAT    # 22 + T15's TGN-100
+  +assert _BY_CAT[RuleCategory.PERSONA] == 27, _BY_CAT
+  -assert sum(_BY_CAT.values()) == 145
+  +assert sum(_BY_CAT.values()) == 149
+  ```
+  TGN-120's `why` is either "it declares: a, b, c" (or "it declares none")
+  or "`server_ip` is filled from the line's peer".
+
+  The value rules are a single function, `apps.check_value(tunable, value)`.
+  TGN-130, PSN-160 and the app loader (for a declared default) all call it,
+  so the layers can never accept different values:
+
+  | tunable type (T15's API `type`) | a value must be | `why` when it is not |
+  |---|---|---|
+  | `int` | an integer (not true or false), within `min` / `max` | "is not an integer", "is below min 128", "is above max 1048576" |
+  | `number` | a number, within `min` / `max` | "is not a number", the same bounds |
+  | `text` | text with no control characters, at most 256 characters | "is not text", "has a control character (\r at 12)", "is 300 characters (at most 256)" |
+  | `bool` | true or false | "is not true or false" |
+  | `choice` | one of `choices` | "is not one of [...]" |
+  | `list` (T15) | 1..`max_items` elements; each a scalar of `item_type` or `{value, weight > 0}`, passing `min` / `max` / `choices`; once layered, at most one list per app carries weights | "has 40 items (max_items 16)", "item 3 is below min 0", "weight -1 is not > 0", "two lists carry weights (path, accept_language); one may" |
+  | scalar where a list is declared, or the reverse | - | "is one value; this tunable is a list of text" / "is a list; this tunable takes one value" |
+  | `variants` | 1..32, and 1 for an app that opens with a server message | "variants 40 is outside 1..32", "smtp-send opens with a server message; it takes no variants (PSN-150)" |
+
+  A text value goes into a protocol message verbatim, and `send_text` frames
+  on CRLF. A CR or LF in a header value would therefore inject a header, so
+  control characters are refused at every layer. No declared default has
+  one; the longest default today is 80 characters (`user_agent`). A value
+  that makes two templates on one port open alike stays the planner's error
+  (PSN-150's message, naming the line). Check already runs the planner.
+
+  *API.* `POST /api/tfc` takes the same two keys per line. Lines are dumped
+  with `exclude_none`, so a line without them reaches the parser exactly as
+  it does today. `GET /api/personas` shows the mix layer, so a client can
+  show each field's inherited value.
+  ```diff
+  --- engine/src/axrange/api/dtos.py
+   class TrafficLineDTO(BaseModel):
+       ...
+       max_concurrent: Optional[int] = None
+  +    tunables: Optional[dict[str, dict[str, Any]]] = None   # {app id: {tunable: value}}
+  +    variants: Optional[dict[str, int]] = None              # {app id: V} (T17a)
+   class PersonaMixEntryDTO(BaseModel):
+       ...
+       real_server_ok: bool = False
+  +    tunables: dict[str, Any] = {}       # the mix layer, as the persona file has it
+  +    variants: Optional[int] = None      # T17a
+  ```
+  ```json
+  {"target": "three-tier-dc-manual-9ec60e20",
+   "budget": {"cps": 120, "mbps": 80},
+   "emulated": [{"group": "internet-users", "external": true, "segment": "internet", "role": "internet-user", "count": 200},
+                {"group": "rack2-web", "count": 5}],
+   "lines": [{"from": "internet-users", "to": "rack2-web", "mix": "web-browse", "rate_cps": 30,
+              "tunables": {"http-browse": {"page_title": "Customer Portal", "resp_bytes": 24576}}}]}
+  ```
+  A TGN-110, TGN-120 or TGN-130 error refuses the apply the way any other
+  TGN error at apply does today.
+
+  *Contract text for `ui/src/features/edit-canvas/SPEC.md`* (added under
+  "Emulated instances and traffic lines" when T14 is built, marked "engine
+  built, canvas not built"; this task writes no canvas code):
+  > - **Parameters** (T14, T15): a line row opens one block per app of its
+  >   mix that declares tunables (`GET /api/traffic-apps`, `tunables`, typed).
+  >   The form comes from the types, with no per-app code:
+  >   - `int` or `number`: a number field with min, max and unit;
+  >   - `text`: a text field;
+  >   - `bool`: a switch;
+  >   - `choice`: a select;
+  >   - `list`: a list editor (add, remove, reorder, a weight per element
+  >     when the list is weighted, up to `max_items`).
+  >
+  >   Each field shows its inherited value as the placeholder, labelled
+  >   "from mix" (`GET /api/personas`, `mix[].tunables`) or "default" (the
+  >   app's). Peer placeholders are never fields.
+  > - Editing writes only the names changed, under
+  >   `lines[i].tunables.<app id>.<name>`. Clearing a field removes its key,
+  >   and an app map or `tunables` left empty is removed too. A line nobody
+  >   edited therefore writes no `tunables` key, and the file stays
+  >   byte-identical.
+  > - `variants` (T17a) is a number per app, 1..32, written to
+  >   `lines[i].variants.<app id>` and hidden for an app that opens with a
+  >   server message.
+  > - Row reasons mirror TGN-110, TGN-120 and TGN-130 per field, in the
+  >   rules' own text.
+  > - On a deployed twin, a parameter change applies at the next tfc
+  >   deploy. That restarts the line, and its open flows end; the panel says
+  >   so. te is never written.
+
+  *What changes live and what needs a reload.*
+
+  | change | how it reaches a running twin | on the generator |
+  |---|---|---|
+  | a line's `rate_cps` | live: `POST /api/deploys/{id}/traffic-lines/{line}` (built) | the multiplier only; open flows are kept |
+  | a line's `tunables` or `variants` | re-apply the tfc profile (`POST /api/tfc`, or Deploy tfc) | The VM and TRex keep running (TRex's config holds only ports and addresses), and the new document is pushed. The controller removes and reloads each line whose rendered line changed, at its recorded multiplier. That cuts the line's open flows and restarts its counters. |
+  | a mix's `tunables` or `variants`, or an app's defaults | edit the persona or `app.yaml`, then re-apply each twin | as above, for every line that plays that mix; nothing reaches a running twin before its next apply |
+
+  *Today a re-apply also pauses the lines that did not change.*
+  `load-traffic-profile` sets every line of the generator to `loaded`, which
+  stops it and cuts its open flows, and `start-traffic` starts them again,
+  so every line on that generator stops for a few seconds.
+
+  **T14-R (recommended, inside T14's cost):** `load-traffic-profile` calls
+  `desire --state loaded --keep-running`, which leaves a line that is
+  already running in the running state. A line whose rendered bytes changed
+  is still reloaded by the controller's existing per-line sha check. With
+  T14-R, a parameter change restarts only its own line. Without it, every
+  re-apply pauses every line on the generator, as it does today.
+
+  *Deploy gate.* One override line goes into the gate profile and must show
+  up in both engines' table:
+  - after T17a, `dns-lookup`'s query names set on the `name-resolution` line
+    (axquery's `dns_query` hint; the Zeek path's DNS identity);
+  - an HTTP override such as `path` would show in Zeek's `http.uri` only,
+    because axquery reads only Host (G4).
+
+  *Tests:*
+  - **Parser:** each shape refusal; empty maps dropped.
+  - **Persona loader:** `tunables` and `variants` read; an unknown key still
+    refused.
+  - **Resolution, one test per layer:** default only, mix over default,
+    line over mix; a list replaced whole; peer placeholders untouched; the
+    pinned names.
+  - **Validator:** one test per code, and per `why` row of the value table;
+    the rule-count asserts.
+  - **Planner:**
+    - a profile with `tunables: {}` plans identically to one without;
+    - both goldens unchanged;
+    - an override changes only its own line's templates, and every other
+      line is byte-identical;
+    - TGN-040 sees a resolved `resp_bytes`;
+    - PSN-150 is checked with a mix value.
+  - **API:** a body with tunables reaches the parser and plans; a body
+    without them dumps no key; `PersonaMixEntryDTO` carries the mix layer.
+  - **T14-R:** against the faked TRex, a re-apply with one changed line
+    removes and reloads only that line, and the others see no stop.
+
+  *Cost:* about 1 day, including T14-R (about 2 h).
 - **T15 Tunable metadata.** A tunable may also declare `label`, `unit` and a
   list type (several values for one name, such as paths, query names or an
   SNI list), so the canvas can draw a form with no per-app UI code and the
   planner can expand a list into template variants with the app's rate split
   across them. Today a tunable allows only `default`, `min`, `max`,
-  `choices`. **Direction agreed 2026-12-01; exact `app.yaml` schema diff for
-  sign-off.**
+  `choices`. **Direction agreed 2026-12-01; signed off 2026-12-02 (below).**
 
-  **T15 (proposal, 2026-12-01; not built, for sign-off): tunable metadata
-  and lists.**
+  **T15 (signed off by the user 2026-12-02 as proposed; not built): tunable
+  metadata and lists.** Build order: T15, T17a, T14, T16 (T14's `variants`
+  and the deploy gate's both-engine override need T17a).
 
   *Schema diff* (`app.yaml` `tunables:`, fitted to `trafficgen/apps.py`):
   ```diff
@@ -1077,11 +1337,11 @@ are not split into a second file.
   +    choices: Optional[list[Any]] = None
   +    item_type: Optional[str] = None   # lists: text | int
   +    max_items: Optional[int] = None   # lists
-  +    draw: Optional[dict[str, Any]] = None   # T17a, if signed off
+  +    draw: Optional[dict[str, Any]] = None   # T17a
    class TrafficAppDTO(BaseModel):
   -    tunables: dict[str, dict[str, Any]] = {}
   +    tunables: dict[str, TrafficTunableDTO] = {}
-  +    variants: int = 1                 # T17a, if signed off
+  +    variants: int = 1                 # T17a
   ```
   `type` is `choice` when `choices` is set, `list` when `list` is, else from
   the default (`bool`, `int`, `number`, `text`). Example:
@@ -1164,8 +1424,8 @@ are not split into a second file.
   bodies). The step language fills placeholders in text only, and a text
   value cannot move a BER, DNS, MySQL or Content-Length length field.
 
-  **T17a (proposal, 2026-12-01, amended the same day with variants; not
-  built, for sign-off): byte templates, and per-variant randomness.**
+  **T17a (signed off by the user 2026-12-02 as amended; not built): byte
+  templates, and per-variant randomness.** Built after T15, before T14.
 
   *Byte templates.* Two step actions, `send_bytes` and `reply_bytes`, whose
   value is a list of parts rendered at plan time into the `send` / `reply`
