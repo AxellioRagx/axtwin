@@ -408,6 +408,11 @@ Measured 2026-11-24 on dev45, TRex v3.08, `three-tier-dc-manual` (design §10.1)
   rates, and Zeek over the tapped sample writes `smtp`, `syslog`, `snmp`,
   `ntp`, `dns` (every qtype), `http`, `ldap`, `ldap_search`, `ssl` (every
   SNI) and `mysql` logs from the emulated addresses (design doc §10.3).
+  2026-12-02 (templates, T14-T17a; `tfc/trafficgen-gate2.yaml`): a line
+  `tunables` override (a DNS name and answer) reported by both discovery
+  engines, drawn DNS variants, `per_host_every`, a live schedule factor and
+  think-time jitter. A re-apply reloaded only the changed line. Design doc
+  §14.7.
 
 ## Notes
 
