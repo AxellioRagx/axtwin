@@ -821,7 +821,13 @@ _COMMAND_TEMPLATES: dict[str, _CommandTemplate] = {
         # is one row, the two packages are ~150 KB, and a per-knob package
         # list would be a second place for the GSSAPI mode to be half-set-up.
         extra_packages=("libsasl2-modules", "libsasl2-modules-gssapi-mit"),
-        env=(("LDAPNOINIT", "1"),),  # ignore ldap.conf/.ldaprc (LES-201)
+        # LDAPNOINIT: ignore ldap.conf/.ldaprc (LES-201). KRB5CCNAME: the SAME
+        # per-instance cache the `kerberos` row's kinit writes -- without it a
+        # `ldap_sasl: gssapi` bind looks in root's default /tmp/krb5cc_0, finds
+        # no ticket and exits 254 every firing (measured live on dc-baseline-ad,
+        # dev45 2026-12-02, while kinit/kvno in the same persona succeeded).
+        # Harmless for a simple bind: `-x` never reads a ccache.
+        env=(("LDAPNOINIT", "1"), ("KRB5CCNAME", "FILE:{dir}/krb5cc")),
     ),
     "kerberos": _CommandTemplate(
         binary="kinit", package="krb5-user", default_port=88,

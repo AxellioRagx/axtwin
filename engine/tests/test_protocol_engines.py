@@ -368,6 +368,22 @@ def test_ldap_simple_bind_by_default_and_gssapi_when_asked():
     assert "ldap://dc01.twin.invalid:389" in gssapi
 
 
+def test_ldap_gssapi_reads_the_same_ccache_kinit_writes():
+    """A gssapi bind must see the persona's own ticket: the kerberos row's
+    kinit writes FILE:<dir>/krb5cc, and an ldap row without that KRB5CCNAME
+    looked in root's default cache, found nothing and exited 254 every firing
+    (live on dc-baseline-ad, dev45 2026-12-02)."""
+    p = _persona(
+        Emit(proto="kerberos", peer_role="sink"), Emit(proto="ldap", peer_role="sink"),
+        knobs={"ldap_sasl": "gssapi", "target_name": "dc01.twin.invalid",
+               "auth_user": "alice", "auth_realm": "TWIN.INVALID",
+               "auth_credential": "default"},
+    )
+    emits = _emits_of(render_command_client(p, instance_id="h1-ad", peers={"sink": _PEER}, seed=1))
+    by_proto = {e["proto"]: e for e in emits}
+    assert by_proto["ldap"]["env"]["KRB5CCNAME"] == by_proto["kerberos"]["env"]["KRB5CCNAME"]
+
+
 def test_ldap_gssapi_does_not_canonicalize_the_sasl_host_via_reverse_dns():
     """dev45 2026-09-21: without `-N`, OpenLDAP reverse-resolves the host
     before building the SPN. A twin serves no PTR records, so it asked for a
