@@ -91,6 +91,9 @@ if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
     systemctl disable --now systemd-resolved
 fi
 rm -f /etc/resolv.conf
-printf 'nameserver %s\nsearch svc.axr.lab corp.axr.lab\n' "$AXR_RESOLVER_IP" > /etc/resolv.conf
+# dns01 first; 1.1.1.1 as fallback because hosts are provisioned one at a time and
+# dns01 may not be up yet (a later apt -- e.g. the default node-exporter install --
+# otherwise hangs on name resolution; measured on the first deploy, 2026-12-02).
+printf 'nameserver %s\nnameserver 1.1.1.1\noptions timeout:2 attempts:2\nsearch svc.axr.lab corp.axr.lab\n' "$AXR_RESOLVER_IP" > /etc/resolv.conf
 
 echo "axr-serve: collector ready (syslog 514/udp+tcp -> /var/log/remote; NTP 123/udp for 10.200.0.0/16)"
