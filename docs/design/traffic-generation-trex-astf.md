@@ -1893,6 +1893,82 @@ and by its declared `proto`. Evidence: `~/.axrange/gate-trafficgen-batch1/accept
   no MySQL client, so the `web-tier` persona's declared 3306 traffic to
   `db-tier` cannot happen (no 3306 flow in five hours on axquery).
 
+**Deploy gate of T14-T17a (dev45, 2026-12-02, after the code review's
+fixes).** Twin `three-tier-dc-manual-9ec60e20`.
+`catalog/twins/three-tier-dc-manual/tfc/trafficgen-gate2.yaml` is the batch-1
+profile plus one line per new feature:
+- a `tunables` override on name-resolution: `intranet_name:
+  payroll.corp.example`, `intranet_ip: 203.0.113.77`;
+- `variants: {dns-lookup: 2}` on the same line;
+- `per_host_every: 10s` on web-browse;
+- `schedule: [{every: 1m, mult: [1, 0.25]}]` on infra-telemetry;
+- `think_ms: 200, think_jitter_ms: 800` on api-east-west.
+
+Evidence is in `~/.axrange/gate-trafficgen-templates/`.
+
+- **Deploy:** exit 0 in 3 min 20 s, three generators, all 7 lines running at
+  plan. Web-browse ran at 20.0 cps from `per_host_every` (200 users / 10 s);
+  the DNS line plays 14 templates (7 forms x 2 variants).
+- **Schedule, live:** the controller's `schedule_factor` went 0.25 (3.46
+  cps), then 1.0 (14.8 cps) a minute later, against 15 cps planned.
+- **T14-R, live:** a re-apply with only the DNS override changed took 35 s.
+  The DNS line was reloaded (its counter restarted at 283); the other six kept
+  counting (sql-oltp 4,195 to 5,134, web-browse 4,501 to 5,474), and the
+  scheduled line kept its phase.
+- **Variants, live:** Zeek's `dns.log` shows exactly two transaction ids per
+  form: the default and one drawn (for example `payroll.corp.example` A 23100
+  and 6870).
+- **Jitter, live:** rest-api-call connections lasted 0.2 to 1.0 s (median
+  0.597 s, stdev 0.234 s; uniform 200 + 0..800 ms predicts 0.6 and 0.231).
+  Two flows read 3 ms, but they have no SYN and started before the capture.
+- **The loop fix, astf-sim on a gate generator:**
+  - an HTTP keep-alive session looping 3 requests with jittered think time:
+    25 connections, bytes balanced both ways (4,850 and 5,475), all `SF`, 5
+    requests per connection in order in `http.log`;
+  - a UDP exchange looping 4 rounds with 6 s gaps: 60 packets each way, no
+    keepalive drops.
+- **Limits:** about 4.5 min of traffic, at most 90 cps planned. Host CPU
+  peaked at 40.1 %, routers at 5.6 % of a core, generators at 72 %; the
+  watchdog never tripped. The sensor received 87,807 packets in the 60 s
+  window.
+- **After:** the gate deploy was destroyed (no generators remain) and
+  `tfc/default.yaml` was re-applied (`tfc-three-tier-dc-manual-9ec60e20-8c0a9bc2`).
+- **Through the engines** (the 60 s window, both plugins, `--scope` as in
+  §14.4):
+  - **The override is visible in both.** axquery shows `dns_query:
+    payroll.corp.example` on 453 flows. The Zeek path shows it as a DNS
+    identity (`payroll.corp.example` -> 203.0.113.77, and on AAAA) that
+    `--scope` drops, because the answer is outside the twin (G3).
+  - Every other row matches the first acceptance: 10 of 11 apps as
+    intended in each engine; sql-query is `other` on axquery (G2).
+  - The rewritten byte-template apps carry the same fields as before
+    (SNMP community and sysDescr, LDAP base and filter, NTP stratum).
+
+| app | engine | label reported (flows) | fields populated | verdict |
+|---|---|---|---|---|
+| dns-lookup | axquery | `dns` 1200 | port 53/udp; bytes out/in median 84/100; dns_query: payroll.corp.example (453), mail.corp.example (226), files.corp.example (214), … | intended (table: dns) |
+| dns-lookup | Zeek path | `dns` 1179 | port 53/udp; bytes out/in median 38/54; query names only via DNS identity (A/AAAA answers): files.corp.example, mail.corp.example, payroll.corp.example; kept by --scope 0 | intended (table: dns) |
+| http-browse | axquery | `http` 762 | port 80/tcp; bytes out/in median 767/8967; http_host: rack2-web (762) | intended (table: http) |
+| http-browse | Zeek path | `http` 747, `(none)` 18 | port 80/tcp; bytes out/in median 269/8299; host: rack2-web (1396); uri: /index.html (747), / (109), /static/css/site.css (108), …; method: GET (1288), POST (108); status_code: 200 (1301), 302 (109) | partly (747/765) (table: http) |
+| http-session | axquery | `http` 110 | port 80/tcp; bytes out/in median 5120/333762; http_host: rack2-web (110) | intended (table: http) |
+| http-session | Zeek path | `http` 109 | port 80/tcp; bytes out/in median 1752/318508; host: rack2-web (1396); uri: /index.html (747), / (109), /static/css/site.css (108), …; method: GET (1288), POST (108); status_code: 200 (1301), 302 (109) | intended (table: http) |
+| ldap-search | axquery | `ldap` 300 | port 389/tcp; bytes out/in median 575/633; ldap_base_dn: DC=corp,DC=example (300) | intended (table: cldap, ldap, ldap_tcp, ldap_udp) |
+| ldap-search | Zeek path | `ldap_tcp` 295 | port 389/tcp; bytes out/in median 217/275; base_object: DC=corp,DC=example (295); filter: (&(objectClass=user)(sAMAccountName=j.do (295); opcode: bind simple (295), unbind (295); object: CN=svc-portal,OU=Service Accounts,DC=cor (295) | intended (table: cldap, ldap, ldap_tcp, ldap_udp) |
+| ntp-sync | axquery | `ntp` 86 | port 123/udp; bytes out/in median 94/94 | intended (table: ntp) |
+| ntp-sync | Zeek path | `ntp` 86 | port 123/udp; bytes out/in median 48/48; version: 4 (172); mode: 3 (86), 4 (86); stratum: 0 (86), 2 (86) | intended (table: ntp) |
+| rest-api-call | axquery | `http` 300 | port 8080/tcp; bytes out/in median 1041/796; http_host: api-servers (300) | intended (table: http) |
+| rest-api-call | Zeek path | `http` 295, `(none)` 2 | port 8080/tcp; bytes out/in median 613/508; host: api-servers (585); uri: /api/v1/orders (295), /api/v1/orders/90413 (290); method: POST (295), GET (290); status_code: 201 (295), 200 (290) | partly (295/297) (table: http) |
+| smtp-send | axquery | `smtp` 300 | port 25/tcp; bytes out/in median 5125/1026 | intended (table: smtp) |
+| smtp-send | Zeek path | `smtp` 295 | port 25/tcp; bytes out/in median 4207/318; helo: ws-0142.corp.example (295); mailfrom: j.doe@corp.example (295); rcptto: it-reports@corp.example (295); subject: Weekly status (295) | intended (table: smtp) |
+| snmp-poll | axquery | `snmp` 85 | port 161/udp; bytes out/in median 90/170 | intended (table: snmp) |
+| snmp-poll | Zeek path | `snmp` 82 | port 161/udp; bytes out/in median 44/124; version: 2c (82); community: corp-ro (82); display_string: Linux sw-access-01 6.1.0-28-amd64 #1 SMP (82) | intended (table: snmp) |
+| sql-query | axquery | `other` 1200 | port 3306/tcp; bytes out/in median 813/1037 | NOT intended (table: mysql) |
+| sql-query | Zeek path | `mysql` 1180 | port 3306/tcp; bytes out/in median 245/539 | intended (table: mysql) |
+| syslog-msg | axquery | `syslog` 237 | port 514/udp; bytes out/in median 149/0 | intended (table: syslog) |
+| syslog-msg | Zeek path | `syslog` 233 | port 514/udp; bytes out/in median 0/0; facility: CRON (150), LOCAL0 (83); severity: INFO (233) | intended (table: syslog) |
+| tls-session | axquery | `tls` 328 | port 443/tcp; bytes out/in median 1118/16268; sni: intranet.corp.example (96), sso.corp.example (82), wiki.corp.example (76), …; cert_issuer: axrange lab CA (168); cert_subject: intranet.corp.example (54), sso.corp.example (48), wiki.corp.example (34), … | intended (table: quic, ssl, tls) |
+| tls-session | Zeek path | `ssl` 324, `(none)` 4 | port 443/tcp; bytes out/in median 480/15270; server_name: intranet.corp.example (94), sso.corp.example (82), wiki.corp.example (75), …; version: TLSv12 (167), TLSv13 (159) | partly (324/328) (table: quic, ssl, tls) |
+
 **Gaps between the two engines**, measured on the same traffic; added to as
 later steps find more:
 
@@ -1900,7 +1976,7 @@ later steps find more:
 |---|---|---|---|---|
 | G1 | Label spelling | TLS `ssl`, LDAP `ldap_tcp` | TLS `tls`, LDAP `ldap` | covered by `_IR_PROTO_ALIASES` |
 | G2 | MySQL | `mysql` (alias added 2026-12-01) | `other` (unidentified), on the TRex bytes and on 40 genuine MariaDB 10.11 sessions alike | axquery names no MySQL: a cast from axquery cannot tell a MySQL edge from any unnamed TCP; the Zeek path can |
-| G3 | DNS query names | only as name -> address bindings from A/AAAA answers; PTR, SRV and NXDOMAIN carry none; dropped by `--scope` when the answer is outside the twin (`dns-lookup` answers are 203.0.113.x / 2001:db8::, so none survive) | `dns_query` on every DNS flow, every qtype | a Zeek-path imprint at twin scope learns no names from `dns-lookup`; open (answers as tunables, Step 3) |
+| G3 | DNS query names | only as name -> address bindings from A/AAAA answers; PTR, SRV and NXDOMAIN carry none; dropped by `--scope` when the answer is outside the twin (`dns-lookup` answers are 203.0.113.x / 2001:db8::, so none survive) | `dns_query` on every DNS flow, every qtype | a Zeek-path imprint at twin scope learns no names from `dns-lookup` at its defaults. Since T17a the answers are tunables, so a line can give an in-twin answer address; that this keeps the name through `--scope` is not yet tested |
 | G4 | HTTP fields | host, uri, method, status, user agent, referrer, body lengths, MIME types, file names; the `Server:` header as software inventory (`nginx/1.22.1`) | Host only (`http_host`) | a path, user agent or banner is visible through Zeek only; an axquery imprint can fill Host and nothing else |
 | G5 | TLS fields | SNI and version per connection; certificate subject and issuer once per server (`known_certs`), not per flow; JA3/JA3S empty | SNI per flow; certificate issuer and subject on TLS 1.2 flows only (1.3 encrypts the certificate: 129 of 243); no version | TLS version reaches discovery through Zeek only |
 | G6 | LDAP fields | base, filter, scope, result count, bind DN, operations | base DN only | filter and bind DN through Zeek only |
