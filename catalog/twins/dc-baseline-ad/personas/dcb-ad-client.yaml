@@ -1,0 +1,36 @@
+# dc-baseline-ad -- a Linux member's Active Directory chatter at dc01
+# (`drive: command`, adapted from twins/svc-engines/personas/svc-engines-ad-client.yaml).
+#
+# kinit + kvno (AS-REQ/TGS-REQ for cifs/dc01), ldapsearch -Y GSSAPI (a
+# Kerberos-authenticated LDAP bind and subtree search), smbclient -k reading
+# SYSVOL\axr-probe.bin (prepare-dc.ps1 writes it), rpcclient srvinfo.
+# Authenticates as the domain user alice with the lab DEFAULT_PASSWORD
+# (te.yaml's identity block gives her no explicit password, so the two agree).
+persona:
+  id: dcb-ad-client
+  category: identity
+  label: "AD member client (Linux)"
+  blurb: "Kerberos, LDAP, SMB (SYSVOL) and RPC from a Linux workstation to the domain controller."
+  os_family: linux
+  drive: command
+  emits:
+    - { proto: kerberos, ports: [88], peer_role: domain-controller, direction: EW, cadence: "cyclic:300s", volume: low }
+    - { proto: ldap, ports: [389], peer_role: domain-controller, direction: EW, cadence: "cyclic:180s", volume: low }
+    - { proto: smb, ports: [445], peer_role: domain-controller, direction: EW, cadence: "cyclic:240s", volume: low }
+    - { proto: rpc, ports: [445], peer_role: domain-controller, direction: EW, cadence: "cyclic:300s", volume: low }
+  requires: [domain-controller]
+  knobs:
+    auth_user: alice
+    auth_domain: corp
+    auth_realm: CORP.AXR.LAB
+    auth_credential: default
+    target_name: dc01.corp.axr.lab
+    kerberos_spn: cifs/dc01.corp.axr.lab
+    ldap_sasl: gssapi
+    ldap_base_dn: dc=corp,dc=axr,dc=lab
+    ldap_filter: (objectClass=user)
+    smb_share: SYSVOL
+    smb_file: axr-probe.bin
+    rpc_command: srvinfo
+    schedule: 24x7
+    seed_jitter: true

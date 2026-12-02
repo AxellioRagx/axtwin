@@ -1,0 +1,22 @@
+# dc-baseline-ad -- bulk SMB from the file server (`drive: command`).
+# smbclient -N //files01.svc.axr.lab/pub -c 'get bulk/bulk-01.dat' : a real
+# NEGOTIATE / SESSION_SETUP / TREE_CONNECT / READ. Anonymous (`pub` is guest-only),
+# so the byte volume never depends on an identity being right. One 256 MiB
+# bulk read every 15 min per instance -- the largest east-west byte flow.
+persona:
+  id: dcb-file-client
+  category: endpoint
+  label: "File share user (Linux)"
+  blurb: "Reads files from the departmental share over SMB3."
+  os_family: linux
+  drive: command
+  emits:
+    - { proto: smb, ports: [445], peer_role: file-server, direction: EW, cadence: "cyclic:900s", volume: med }
+  requires: [file-server]
+  knobs:
+    auth_credential: none
+    target_name: files01.svc.axr.lab
+    smb_share: pub
+    smb_file: bulk/bulk-01.dat
+    schedule: 24x7
+    seed_jitter: true

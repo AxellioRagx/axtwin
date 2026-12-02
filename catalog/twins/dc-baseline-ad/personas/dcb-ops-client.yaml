@@ -1,0 +1,36 @@
+# dc-baseline-ad -- the Linux admin workstation's everyday traffic
+# (`drive: command`: real clients, real protocol on the wire).
+#
+# Peers are addressed by the orchestrator-resolved IP: this persona has five
+# different peer roles, so a persona-wide `target_name` would be wrong for
+# four of them. Name-bound protocols live in dcb-ad-client / dcb-file-client.
+persona:
+  id: dcb-ops-client
+  category: endpoint
+  label: "Ops workstation (real clients)"
+  blurb: "An admin's Linux box: browses the intranet portal, looks names up, ssh-es and polls the file server."
+  os_family: linux
+  drive: command
+  emits:
+    # curl -k https://<web>/ : a real TLS handshake + HTTP/1.1 to nginx.
+    - { proto: https, ports: [443], peer_role: web-tier, direction: EW, cadence: "cyclic:40s", volume: med }
+    - { proto: http, ports: [80], peer_role: web-tier, direction: EW, cadence: "cyclic:90s", volume: low }
+    # dig @dns01 www.svc.axr.lab
+    - { proto: dns, ports: [53], peer_role: dns-resolver, direction: EW, cadence: "cyclic:30s", volume: low }
+    # sshpass -f <0600 file> ssh axr@files01 uptime -- a session that completes.
+    - { proto: ssh, ports: [22], peer_role: file-server, direction: EW, cadence: "cyclic:300s", volume: low }
+    # snmpget v2c sysDescr.0 against files01's read-only agent.
+    - { proto: snmp, ports: [161], peer_role: file-server, direction: EW, cadence: "cyclic:180s", volume: low }
+    - { proto: icmp, ports: [0], peer_role: web-tier, direction: EW, cadence: "cyclic:120s", volume: low }
+  requires: [web-tier, dns-resolver, file-server]
+  knobs:
+    dns_qname: "www.svc.axr.lab."
+    # ssh: the LOCAL `axr` account serve-files.sh creates, password = the lab
+    # DEFAULT_PASSWORD, resolved at run time (never a literal here).
+    ssh_user: axr
+    ssh_remote_command: "uptime"
+    auth_credential: default
+    snmp_community_source: public
+    snmp_oid: "1.3.6.1.2.1.1.1.0"
+    schedule: 24x7
+    seed_jitter: true

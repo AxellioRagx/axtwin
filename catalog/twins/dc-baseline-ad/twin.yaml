@@ -1,0 +1,18 @@
+# The root manifest: which file is each tier's default.
+twin:
+  id: dc-baseline-ad
+  description: >
+    Three-tier DC (modelled on three-tier-dc-manual: 2 core + 2 aggregation
+    VyOS L3 switches, OSPF area 0, dual-homed racks) with a real Active
+    Directory domain (corp.axr.lab), real app servers, real protocol clients
+    and TRex ASTF generator lines for baseline volume. ops-ws01 carries a
+    Sandcat agent for Caldera experiments.
+  cluster: dev45
+  containment: uncontained
+  tiers:
+    te:
+      default: te.yaml
+    tfc:
+      default: tfc/default.yaml
+    tap:
+      default: tap/default.yaml

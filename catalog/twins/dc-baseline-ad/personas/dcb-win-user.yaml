@@ -1,0 +1,33 @@
+# dc-baseline-ad -- the joined Windows workstation (`drive: command`, Windows
+# table: built-in tools only -- klist, gpupdate, net use + Copy-Item,
+# Get-WmiObject, w32tm, Resolve-DnsName, Invoke-WebRequest). Runs as SYSTEM,
+# i.e. the machine account, which is what a member's background AD traffic is.
+# Names resolve through dc01 (the member's DNS); dc01 forwards svc.axr.lab
+# names on to dns01, so the intranet portal is reachable by name.
+persona:
+  id: dcb-win-user
+  category: endpoint
+  label: "Office user (Windows, real clients)"
+  blurb: "A domain-joined Windows desktop: Kerberos, Group Policy, SYSVOL, DCOM, time and the intranet portal."
+  os_family: windows
+  drive: command
+  emits:
+    - { proto: dns, ports: [53], peer_role: domain-controller, direction: EW, cadence: "cyclic:60s", volume: low }
+    - { proto: kerberos, ports: [88], peer_role: domain-controller, direction: EW, cadence: "cyclic:300s", volume: low }
+    - { proto: ldap, ports: [389], peer_role: domain-controller, direction: EW, cadence: "cyclic:600s", volume: low }
+    - { proto: smb, ports: [445], peer_role: domain-controller, direction: EW, cadence: "cyclic:300s", volume: low }
+    - { proto: rpc, ports: [135], peer_role: domain-controller, direction: EW, cadence: "cyclic:600s", volume: low }
+    - { proto: ntp, ports: [123], peer_role: domain-controller, direction: EW, cadence: "cyclic:900s", volume: low }
+    - { proto: https, ports: [443], peer_role: web-tier, direction: EW, cadence: "cyclic:45s", volume: med }
+    - { proto: http, ports: [80], peer_role: web-tier, direction: EW, cadence: "cyclic:120s", volume: low }
+  requires: [domain-controller, web-tier]
+  knobs:
+    ad_domain: corp.axr.lab
+    dc_name: dc01.corp.axr.lab
+    fileserver: dc01.corp.axr.lab
+    smb_share: SYSVOL
+    dns_qname: dc01.corp.axr.lab.
+    web_names: [www.svc.axr.lab, web01.svc.axr.lab, web02.svc.axr.lab]
+    force_kerberos_tcp: true
+    schedule: business-hours
+    seed_jitter: true

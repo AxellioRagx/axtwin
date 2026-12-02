@@ -1,0 +1,280 @@
+# dc-baseline-ad -- the twin config (te tier). Written by hand, 2026-12-02,
+# using three-tier-dc-manual as the reference fabric.
+#
+# Fabric (unchanged in shape from the reference): core-1/core-2 (uplinks on the
+# internet segment) and agg-1/agg-2, VyOS, OSPF area 0, full mesh core<->agg
+# plus agg-1<->agg-2. Four dual-homed racks behind the agg pair:
+#
+#   rack1-lan  10.200.0.0/24  web/app     web01, web02 (nginx 80/443; the app
+#                                         queries db01 over real MySQL)
+#   rack2-lan  10.200.1.0/24  data        db01 (MariaDB), files01 (Samba,
+#                                         snmpd, ssh)
+#   rack3-lan  10.200.2.0/24  infra       dc01 (AD DS + DNS, corp.axr.lab),
+#                                         dns01 (bind9: svc.axr.lab + the AD
+#                                         zone forwarded to dc01), mon01
+#                                         (rsyslog + chrony collector)
+#   users-lan  10.200.3.0/24  users       ops-ws01 (Linux admin workstation,
+#                                         SANDCAT AGENT), ops-ws02 (Linux),
+#                                         ws-win01 (Windows, joined)
+#
+# Name service: Linux hosts resolve through dns01 (authoritative for
+# svc.axr.lab, forwards corp.axr.lab to dc01, everything else upstream);
+# dc01 forwards non-AD names to dns01. Every Linux server ships syslog to
+# mon01 and takes NTP from it -- real rsyslog/chrony traffic, not emulated.
+#
+# Egress: no `egress:` block -- the routers keep the permissive LAN->WAN
+# masquerade (every package install needs it, and so does ops-ws01's Sandcat
+# agent, which beacons to Caldera on the lab LAN at O2_CALDERA_URL).
+twin_config:
+  id: dc-baseline-ad
+  description: "Three-tier DC (2 core + 2 agg VyOS, OSPF) with real AD (corp.axr.lab), real app servers and clients, TRex baseline lines; Sandcat on ops-ws01"
+
+  segments:
+    - { name: internet, cidr: 10.250.0.0/24, zone_type: vlan, gateway: 10.250.0.1, source: authored, ospf_area: 0 }
+    - { name: agg-1--core-1, cidr: 10.254.0.0/30, zone_type: vlan, ospf_area: 0, source: authored }
+    - { name: agg-2--core-1, cidr: 10.254.0.4/30, zone_type: vlan, ospf_area: 0, source: authored }
+    - { name: agg-1--core-2, cidr: 10.254.0.8/30, zone_type: vlan, ospf_area: 0, source: authored }
+    - { name: agg-2--core-2, cidr: 10.254.0.12/30, zone_type: vlan, ospf_area: 0, source: authored }
+    - { name: agg-1--agg-2, cidr: 10.254.0.16/30, zone_type: vlan, ospf_area: 0, source: authored }
+    - { name: rack1-lan, cidr: 10.200.0.0/24, zone_type: vlan, gateway: 10.200.0.1, ospf_area: 0, source: authored }
+    - { name: rack2-lan, cidr: 10.200.1.0/24, zone_type: vlan, gateway: 10.200.1.1, ospf_area: 0, source: authored }
+    - { name: rack3-lan, cidr: 10.200.2.0/24, zone_type: vlan, gateway: 10.200.2.1, ospf_area: 0, source: authored }
+    - { name: users-lan, cidr: 10.200.3.0/24, zone_type: vlan, gateway: 10.200.3.1, ospf_area: 0, source: authored }
+
+  nodes:
+    # ---- fabric -------------------------------------------------------------
+    - name: core-1
+      role: l3-switch
+      kind: router
+      image: vyos@2026.06
+      nets:
+        - { segment: internet, ip: 10.250.0.1 }
+        - { segment: agg-1--core-1, ip: 10.254.0.1 }
+        - { segment: agg-2--core-1, ip: 10.254.0.5 }
+      routing: { region: dc, role: spine, loopback: 10.255.0.1/32 }
+      source: authored
+    - name: core-2
+      role: l3-switch
+      kind: router
+      image: vyos@2026.06
+      nets:
+        - { segment: internet, ip: 10.250.0.2 }
+        - { segment: agg-1--core-2, ip: 10.254.0.9 }
+        - { segment: agg-2--core-2, ip: 10.254.0.13 }
+      routing: { region: dc, role: spine, loopback: 10.255.0.2/32 }
+      source: authored
+    - name: agg-1
+      role: l3-switch
+      kind: router
+      image: vyos@2026.06
+      nets:
+        - { segment: agg-1--core-1, ip: 10.254.0.2 }
+        - { segment: agg-1--core-2, ip: 10.254.0.10 }
+        - { segment: agg-1--agg-2, ip: 10.254.0.17 }
+        - { segment: rack1-lan, ip: 10.200.0.1 }
+        - { segment: rack2-lan, ip: 10.200.1.1 }
+        - { segment: rack3-lan, ip: 10.200.2.1 }
+        - { segment: users-lan, ip: 10.200.3.1 }
+      routing: { region: dc, role: leaf, loopback: 10.255.0.3/32 }
+      source: authored
+    - name: agg-2
+      role: l3-switch
+      kind: router
+      image: vyos@2026.06
+      nets:
+        - { segment: agg-2--core-1, ip: 10.254.0.6 }
+        - { segment: agg-2--core-2, ip: 10.254.0.14 }
+        - { segment: agg-1--agg-2, ip: 10.254.0.18 }
+        - { segment: rack1-lan, ip: 10.200.0.2 }
+        - { segment: rack2-lan, ip: 10.200.1.2 }
+        - { segment: rack3-lan, ip: 10.200.2.2 }
+        - { segment: users-lan, ip: 10.200.3.2 }
+      routing: { region: dc, role: leaf, loopback: 10.255.0.4/32 }
+      source: authored
+    - { name: rack1-tor, role: l2-switch, kind: switch, net: rack1-lan, source: authored }
+    - { name: rack2-tor, role: l2-switch, kind: switch, net: rack2-lan, source: authored }
+    - { name: rack3-tor, role: l2-switch, kind: switch, net: rack3-lan, source: authored }
+    - { name: users-tor, role: l2-switch, kind: switch, net: users-lan, source: authored }
+
+    # ---- rack1: web / app ---------------------------------------------------
+    - name: web01
+      role: web-tier
+      image: debian-12-cloud@v1
+      resources: { cpu: 1, ram: 2Gi, disk: 20Gi }
+      nets: [{ segment: rack1-lan, ip: 10.200.0.11 }]
+      install:
+        - { pkg: nginx }
+        - { pkg: openssl }
+        - { script: scripts/serve-web.sh }
+      listen:
+        - { port: 80, proto: tcp }
+        - { port: 443, proto: tcp }
+      source: authored
+    - name: web02
+      role: web-tier
+      image: debian-12-cloud@v1
+      resources: { cpu: 1, ram: 2Gi, disk: 20Gi }
+      nets: [{ segment: rack1-lan, ip: 10.200.0.12 }]
+      install:
+        - { pkg: nginx }
+        - { pkg: openssl }
+        - { script: scripts/serve-web.sh }
+      listen:
+        - { port: 80, proto: tcp }
+        - { port: 443, proto: tcp }
+      source: authored
+
+    # ---- rack2: data --------------------------------------------------------
+    - name: db01
+      role: db-tier
+      image: debian-12-cloud@v1
+      resources: { cpu: 2, ram: 4Gi, disk: 20Gi }
+      nets: [{ segment: rack2-lan, ip: 10.200.1.10 }]
+      install:
+        - { pkg: mariadb-server }
+        - { script: scripts/serve-db.sh }
+      listen:
+        - { port: 3306, proto: tcp }
+      source: authored
+    - name: files01
+      role: file-server
+      image: debian-12-cloud@v1
+      resources: { cpu: 2, ram: 4Gi, disk: 40Gi }
+      nets: [{ segment: rack2-lan, ip: 10.200.1.11 }]
+      install:
+        - { pkg: samba }
+        - { pkg: samba-common-bin }
+        - { pkg: snmpd }
+        - { script: scripts/serve-files.sh }
+      listen:
+        - { port: 445, proto: tcp }
+        - { port: 161, proto: udp }
+        - { port: 22, proto: tcp }
+      source: authored
+
+    # ---- rack3: infra -------------------------------------------------------
+    - name: dc01
+      role: domain-controller
+      image: windows-server-2022@v1
+      requires: [windows, kernel:powershell-5plus, kernel:dotnet-clr]
+      resources: { cpu: 4, ram: 8Gi, disk: 60Gi }
+      nets: [{ segment: rack3-lan, ip: 10.200.2.10 }]
+      install:
+        - { role: adds }
+        - { script: scripts/prepare-dc.ps1 }
+      provides: [{ domain: corp.axr.lab }]
+      listen:
+        - { port: 53, proto: tcp }
+        - { port: 53, proto: udp }
+        - { port: 88, proto: tcp }
+        - { port: 88, proto: udp }
+        - { port: 123, proto: udp }
+        - { port: 135, proto: tcp }
+        - { port: 389, proto: tcp }
+        - { port: 389, proto: udp }
+        - { port: 445, proto: tcp }
+        - { port: 3268, proto: tcp }
+      source: authored
+    - name: dns01
+      role: dns-resolver
+      image: debian-12-cloud@v1
+      resources: { cpu: 1, ram: 2Gi, disk: 20Gi }
+      nets: [{ segment: rack3-lan, ip: 10.200.2.11 }]
+      install:
+        - { pkg: bind9 }
+        - { pkg: bind9-utils }
+        - { pkg: bind9-dnsutils }
+        - { script: scripts/serve-resolver.sh }
+      listen:
+        - { port: 53, proto: udp }
+        - { port: 53, proto: tcp }
+      source: authored
+    - name: mon01
+      role: monitoring-collector
+      image: debian-12-cloud@v1
+      resources: { cpu: 1, ram: 2Gi, disk: 20Gi }
+      nets: [{ segment: rack3-lan, ip: 10.200.2.12 }]
+      install:
+        - { pkg: rsyslog }
+        - { pkg: chrony }
+        - { script: scripts/serve-collector.sh }
+      listen:
+        - { port: 514, proto: udp }
+        - { port: 514, proto: tcp }
+        - { port: 123, proto: udp }
+      source: authored
+
+    # ---- users --------------------------------------------------------------
+    # ops-ws01: the Linux admin workstation and the CALDERA FOOTHOLD. It holds
+    # every real client the personas use, a Kerberos realm config, the ssh
+    # login path to files01 -- what an attacker landing on an admin box would
+    # find. `default_agents_on: [adversary]` plants Sandcat at deploy time,
+    # group "red", beaconing to the adapter's O2_CALDERA_URL.
+    - name: ops-ws01
+      role: ops-workstation
+      image: debian-12-cloud@v1
+      resources: { cpu: 2, ram: 4Gi, disk: 20Gi }
+      nets: [{ segment: users-lan, ip: 10.200.3.11 }]
+      default_agents_on: [adversary]
+      install:
+        - { pkg: dnsutils }
+        - { pkg: curl }
+        - { pkg: krb5-user }
+        - { pkg: ldap-utils }
+        - { pkg: libsasl2-modules }
+        - { pkg: libsasl2-modules-gssapi-mit }
+        - { pkg: smbclient }
+        - { pkg: openssh-client }
+        - { pkg: sshpass }
+        - { pkg: snmp }
+        - { script: scripts/prepare-client.sh }
+      source: authored
+    - name: ops-ws02
+      role: ops-workstation
+      image: debian-12-cloud@v1
+      resources: { cpu: 2, ram: 4Gi, disk: 20Gi }
+      nets: [{ segment: users-lan, ip: 10.200.3.12 }]
+      install:
+        - { pkg: dnsutils }
+        - { pkg: curl }
+        - { pkg: krb5-user }
+        - { pkg: ldap-utils }
+        - { pkg: libsasl2-modules }
+        - { pkg: libsasl2-modules-gssapi-mit }
+        - { pkg: smbclient }
+        - { pkg: openssh-client }
+        - { pkg: sshpass }
+        - { pkg: snmp }
+        - { script: scripts/prepare-client.sh }
+      source: authored
+    - name: ws-win01
+      role: corp-workstation
+      image: win11-finance@v4
+      requires: [windows, kernel:powershell-5plus, kernel:dotnet-clr]
+      resources: { cpu: 2, ram: 4Gi, disk: 40Gi }
+      nets: [{ segment: users-lan, ip: 10.200.3.21 }]
+      joins: corp.axr.lab
+      install: [{ script: scripts/enable-rdp.ps1 }]
+      listen:
+        - { port: 135, proto: tcp }
+        - { port: 3389, proto: tcp }
+      source: authored
+
+  identity:
+    domain: corp.axr.lab
+    users:
+      - { id: alice, groups: [Domain Users], ou: Finance }
+      - { id: bob-admin, groups: [Domain Admins], ou: IT }
+
+  fabric:
+    regions:
+      - { id: dc, igp: ospf }
+  links:
+    - { a: { device: agg-1, port: eth1 }, b: { device: rack1-tor, port: P1 }, mode: trunk, native: rack1-lan, vlans: [rack1-lan], source: authored }
+    - { a: { device: agg-2, port: eth1 }, b: { device: rack1-tor, port: P2 }, mode: trunk, native: rack1-lan, vlans: [rack1-lan], source: authored }
+    - { a: { device: agg-1, port: eth2 }, b: { device: rack2-tor, port: P1 }, mode: trunk, native: rack2-lan, vlans: [rack2-lan], source: authored }
+    - { a: { device: agg-2, port: eth2 }, b: { device: rack2-tor, port: P2 }, mode: trunk, native: rack2-lan, vlans: [rack2-lan], source: authored }
+    - { a: { device: agg-1, port: eth3 }, b: { device: rack3-tor, port: P1 }, mode: trunk, native: rack3-lan, vlans: [rack3-lan], source: authored }
+    - { a: { device: agg-2, port: eth3 }, b: { device: rack3-tor, port: P2 }, mode: trunk, native: rack3-lan, vlans: [rack3-lan], source: authored }
+    - { a: { device: agg-1, port: eth4 }, b: { device: users-tor, port: P1 }, mode: trunk, native: users-lan, vlans: [users-lan], source: authored }
+    - { a: { device: agg-2, port: eth4 }, b: { device: users-tor, port: P2 }, mode: trunk, native: users-lan, vlans: [users-lan], source: authored }
