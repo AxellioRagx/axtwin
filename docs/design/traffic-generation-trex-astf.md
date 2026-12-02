@@ -1,8 +1,8 @@
 # Traffic generation with TRex ASTF: emulated instances and traffic lines
 
 **Status:** phase 2 built; phase 3 (canvas) built minimal 2026-11-24 (§4.4); the first traffic-app
-batch built 2026-12-01 (§10.3); T16, rate and cadence on lines, proposed (§14.3); traffic apps as
-templates, direction agreed 2026-12-01, T15, T17a and T14 signed off 2026-12-02 (§14.3).
+batch built 2026-12-01 (§10.3); traffic apps as
+templates, direction agreed 2026-12-01, T14, T15, T16 and T17a signed off 2026-12-02 (§14.3).
 What is signed off and built lives in
 `engine/src/axrange/trafficgen/SPEC.md`; this doc keeps the decisions still open (§9), the
 spike record (§10) and the later phases (§11). Retire it when §9 is closed
@@ -1322,11 +1322,11 @@ are not split into a second file.
   alternative to `rate_cps` (emulated hosts divided by the interval, at plan
   time), and in-flow cadence through tunables plus two step-language
   additions (a random delay, a bounded loop). Needs the low-rate spike
-  (one flow per 10 s, 60 s, 600 s) first. **Proposal below (2026-12-02), for
-  sign-off.**
+  (one flow per 10 s, 60 s, 600 s) first. **Signed off 2026-12-02 (below).**
 
-  **T16 (proposal, 2026-12-02; not built, for sign-off): rate and cadence on
-  a line.** This supersedes §9's 2026-12-01 text and the earlier task's
+  **T16 (signed off by the user 2026-12-02 as proposed, with the `ms` +
+  `jitter` delay, the planner's `max_concurrent` default and the controller
+  restart on a new `tg.py`; not built): rate and cadence on a line.** This supersedes §9's 2026-12-01 text and the earlier task's
   Part B. The content is the same (`schedule`, `per_host_every`, the two step
   additions), with the line's `tunables` moved to T14. The low-rate spike
   (S7, §10.3) is done and sets the floor below. Every TRex call named here
