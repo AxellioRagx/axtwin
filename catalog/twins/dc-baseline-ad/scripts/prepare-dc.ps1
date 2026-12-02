@@ -141,3 +141,64 @@ if ($len -lt 1MB) {
     throw "prepare-dc: $probeFile is only $len bytes -- the SMB emit would read nothing"
 }
 Write-Output "prepare-dc: SYSVOL probe file ready ($probeFile, $len bytes)"
+
+# ---------------------------------------------------------------------------
+# dc-baseline-ad additions (2026-12-02, measured on the first deploy): the
+# Windows `command` table runs as SYSTEM, i.e. as the member's COMPUTER account,
+# and two of its rows need rights a computer account does not have by default.
+
+# 6. A writable share for the Windows SMB row. It WRITES a payload and reads it
+#    back (a write is never cached), and SYSVOL is read-only to members -- the
+#    row failed "Access ... is denied" every firing. `axrdrop`: Domain Computers
+#    get Change on the share and Modify on the folder.
+$dropPath = 'C:\axr-drop'
+New-Item -ItemType Directory -Force -Path $dropPath | Out-Null
+$acl = Get-Acl $dropPath
+$rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    'CORP\Domain Computers', 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+$acl.AddAccessRule($rule)
+Set-Acl -Path $dropPath -AclObject $acl
+if (-not (Get-SmbShare -Name 'axrdrop' -ErrorAction SilentlyContinue)) {
+    New-SmbShare -Name 'axrdrop' -Path $dropPath -ChangeAccess 'CORP\Domain Computers' `
+        -FullAccess 'CORP\Domain Admins' | Out-Null
+}
+Write-Output "prepare-dc: share \\$env:COMPUTERNAME\axrdrop ready (Domain Computers: change)"
+
+# 7. Remote WMI for the Windows RPC row (Get-WmiObject -ComputerName <dc>):
+#    DCOM remote launch/activation comes with 'Distributed COM Users', and the
+#    namespace needs Enable + Remote Enable for the same group. Without both the
+#    row's DCOM session reaches the DC and is refused ("Access is denied").
+$dcomUsers = 'Distributed COM Users'
+$dc = 'Domain Computers'
+if (-not (Get-ADGroupMember -Identity $dcomUsers | Where-Object { $_.Name -eq $dc })) {
+    Add-ADGroupMember -Identity $dcomUsers -Members $dc
+}
+$sid = (Get-ADGroup -Identity $dc).SID.Value
+# __SystemSecurity's methods are invoked on its singleton path, not on the
+# object Get-WmiObject returns (that has no GetSecurityDescriptor method here).
+$sdd = (Invoke-WmiMethod -Namespace 'root\cimv2' -Path '__systemsecurity=@' -Name GetSecurityDescriptor).Descriptor
+if (-not ($sdd.DACL | Where-Object { $_.Trustee.SIDString -eq $sid })) {
+    $trustee = ([wmiclass]'Win32_Trustee').CreateInstance()
+    $trustee.SIDString = $sid
+    $ace = ([wmiclass]'Win32_ACE').CreateInstance()
+    $ace.AccessMask = 0x21       # WBEM_ENABLE (0x1) | WBEM_REMOTE_ACCESS (0x20)
+    $ace.AceFlags = 0x2          # CONTAINER_INHERIT
+    $ace.AceType = 0             # ACCESS_ALLOWED
+    $ace.Trustee = $trustee
+    $sdd.DACL += $ace.psobject.ImmediateBaseObject
+    $res = Invoke-WmiMethod -Namespace 'root\cimv2' -Path '__systemsecurity=@' -Name SetSecurityDescriptor `
+        -ArgumentList $sdd.psobject.ImmediateBaseObject
+    if ($res.ReturnValue -ne 0) { throw "prepare-dc: SetSecurityDescriptor on root\cimv2 returned $($res.ReturnValue)" }
+}
+Write-Output "prepare-dc: remote WMI on root\cimv2 granted to $dc"
+
+# 8. Time: the PDC syncs from mon01 (chrony, 10.200.2.12), not the local CMOS
+#    clock. The dev45 template's RTC carries the host's LOCAL time, so a fresh DC
+#    ran 7 h behind UTC and served that to the domain (measured 2026-12-02:
+#    dc01 14:51 UTC vs real 21:51). Members follow the DC through the domain
+#    hierarchy. A DC's default MaxNeg/PosPhaseCorrection (48 h) allows the step.
+w32tm /config /manualpeerlist:"10.200.2.12,0x8" /syncfromflags:manual /reliable:yes /update | Out-Null
+Restart-Service w32time
+Start-Sleep -Seconds 3
+w32tm /resync /force | Out-Null
+Write-Output ("prepare-dc: time source " + (w32tm /query /source).Trim() + "; UTC now " + (Get-Date).ToUniversalTime().ToString('u'))

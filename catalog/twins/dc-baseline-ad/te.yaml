@@ -254,7 +254,9 @@ twin_config:
       resources: { cpu: 2, ram: 4Gi, disk: 40Gi }
       nets: [{ segment: users-lan, ip: 10.200.3.21 }]
       joins: corp.axr.lab
-      install: [{ script: scripts/enable-rdp.ps1 }]
+      install:
+        - { script: scripts/enable-rdp.ps1 }
+        - { script: scripts/trust-web-certs.ps1 }
       listen:
         - { port: 135, proto: tcp }
         - { port: 3389, proto: tcp }

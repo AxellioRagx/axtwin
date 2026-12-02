@@ -25,7 +25,9 @@ persona:
     ad_domain: corp.axr.lab
     dc_name: dc01.corp.axr.lab
     fileserver: dc01.corp.axr.lab
-    smb_share: SYSVOL
+    # axrdrop, not SYSVOL: the Windows smb row WRITES, and SYSVOL is read-only
+    # to members (prepare-dc.ps1 step 6 creates the share).
+    smb_share: axrdrop
     dns_qname: dc01.corp.axr.lab.
     web_names: [www.svc.axr.lab, web01.svc.axr.lab, web02.svc.axr.lab]
     force_kerberos_tcp: true
