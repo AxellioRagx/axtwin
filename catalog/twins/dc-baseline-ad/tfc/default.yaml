@@ -12,12 +12,14 @@
 #
 # 2. EMULATED volume on TRex ASTF generator VMs (emulated + lines). Emulated
 #    hosts get addresses inside the twin's own segments, so the capture sees
-#    a busy datacenter: two hundred internet users on the portal, an app farm
+#    a busy datacenter: 230 internet users on the portal, an app farm
 #    on the database, workstations on DNS/LDAP/SMTP, infra telemetry. Every
 #    line crosses the fabric (client and server on different segments), so
 #    the tapped rack spans see both directions via the router legs. Lines
 #    can't target the real VMs yet (validator rule TGN-020), so their servers
 #    are emulated as well.
+#
+# Scaled up 2026-12-02 (user asked for a busier baseline): 621 emulated hosts.
 #
 # Schedules make the baseline breathe: the portal and the database follow a
 # diurnal curve (peak 15:00 UTC), workstation lines drop off out of hours.
@@ -35,40 +37,40 @@ traffic-profile:
     - { role: ops-workstation, persona: dcb-file-client, schedule: 24x7, seed: 20261204 }
     - { role: corp-workstation, persona: dcb-win-user, seed: 20261205 }
 
-  budget: { cps: 150, mbps: 100 }
+  budget: { cps: 320, mbps: 200 }
 
   emulated:
-    - { group: internet-users, external: true, segment: internet,  role: internet-user,        count: 200 }
-    - { group: web-farm,       external: true, segment: rack1-lan, role: web-tier,             count: 8 }
-    - { group: app-servers,    external: true, segment: rack1-lan, role: web-tier,             count: 6 }
-    - { group: api-servers,    external: true, segment: rack2-lan, role: web-tier,             count: 3 }
-    - { group: db-pool,        external: true, segment: rack2-lan, role: db-tier,              count: 2 }
-    - { group: infra-hosts,    external: true, segment: rack2-lan, role: generic-endpoint,     count: 25 }
-    - { group: dns-pool,       external: true, segment: rack3-lan, role: dns-resolver,         count: 2 }
+    - { group: internet-users, external: true, segment: internet,  role: internet-user,        count: 230 }
+    - { group: web-farm,       external: true, segment: rack1-lan, role: web-tier,             count: 20 }
+    - { group: app-servers,    external: true, segment: rack1-lan, role: web-tier,             count: 30 }
+    - { group: api-servers,    external: true, segment: rack2-lan, role: web-tier,             count: 8 }
+    - { group: db-pool,        external: true, segment: rack2-lan, role: db-tier,              count: 4 }
+    - { group: infra-hosts,    external: true, segment: rack2-lan, role: generic-endpoint,     count: 120 }
+    - { group: dns-pool,       external: true, segment: rack3-lan, role: dns-resolver,         count: 3 }
     - { group: dc-pool,        external: true, segment: rack3-lan, role: domain-controller,    count: 2 }
-    - { group: mail-relay,     external: true, segment: rack3-lan, role: mail-server,          count: 1 }
-    - { group: collector-pool, external: true, segment: rack3-lan, role: monitoring-collector, count: 1 }
-    - { group: emp-ws,         external: true, segment: users-lan, role: corp-workstation,     count: 60 }
+    - { group: mail-relay,     external: true, segment: rack3-lan, role: mail-server,          count: 2 }
+    - { group: collector-pool, external: true, segment: rack3-lan, role: monitoring-collector, count: 2 }
+    - { group: emp-ws,         external: true, segment: users-lan, role: corp-workstation,     count: 200 }
 
   lines:
     # N-S: internet users browsing the portal (http-browse, http-session,
-    # tls-session); each user loads a page about every 15 s at the peak.
+    # tls-session); each user loads a page about every 10 s at the peak.
     - from: internet-users
       to: web-farm
       mix: web-browse
-      per_host_every: 15s
+      per_host_every: 10s
       schedule: [ { diurnal: { peak: 1, trough: 0.25, peak_at: "15:00", step: 1h } } ]
     # E-W: the app farm on the database (login, SELECT, UPDATE, quit).
     - from: app-servers
       to: db-pool
       mix: sql-oltp
-      rate_cps: 18
+      rate_cps: 45
       schedule: [ { diurnal: { peak: 1, trough: 0.3, peak_at: "15:00", step: 1h } } ]
     # E-W: service-to-service REST, with think time spread by jitter.
     - from: app-servers
       to: api-servers
       mix: api-east-west
-      rate_cps: 6
+      rate_cps: 20
       tunables:
         rest-api-call: { think_ms: 150, think_jitter_ms: 600 }
     # Workstations: name lookups (A/AAAA/PTR/SRV/NXDOMAIN forms, drawn
@@ -76,7 +78,7 @@ traffic-profile:
     - from: emp-ws
       to: dns-pool
       mix: name-resolution
-      rate_cps: 12
+      rate_cps: 40
       tunables:
         dns-lookup: { intranet_name: intranet.corp.axr.lab, intranet_ip: 10.200.0.11 }
       variants: { dns-lookup: 2 }
@@ -85,7 +87,7 @@ traffic-profile:
     - from: emp-ws
       to: dc-pool
       mix: directory-lookup
-      rate_cps: 4
+      rate_cps: 12
       schedule: [ { daily: "07:00", mult: 1 }, { daily: "19:00", mult: 0.2 } ]
     # Workstations: outbound mail, one message per user every ~10 min.
     - from: emp-ws
@@ -98,5 +100,5 @@ traffic-profile:
     - from: infra-hosts
       to: collector-pool
       mix: infra-telemetry
-      rate_cps: 10
+      rate_cps: 40
       schedule: [ { every: 1m, mult: [1, 1, 1, 1, 2] } ]
