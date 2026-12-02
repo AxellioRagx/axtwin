@@ -55,7 +55,9 @@ def compose_surface_ir(manifest: SurfaceManifest) -> dict[str, Any]:
         net = dict(manifest.transport)
         net.setdefault("id", "o2-transport")
         net["transport"] = True
-        net.setdefault("egress", True)
+        # No egress: the transport carries mirrored capture; a PVE SNAT on it
+        # routed the o2 fabric to the corp LAN (twin-egress-containment §1.2).
+        net.setdefault("egress", False)
         networks.append(net)
 
     return {

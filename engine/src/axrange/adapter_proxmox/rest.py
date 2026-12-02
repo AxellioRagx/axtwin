@@ -26,6 +26,11 @@ import urllib.request
 from typing import Any
 
 from axrange.adapter_proxmox.config import AdapterConfig
+from axrange.adapter_proxmox.containment import (
+    WAN_NET_ID,
+    duplicate_nat_deletions,
+    is_engine_bridge,
+)
 from axrange.adapter_proxmox.ssh import MIRROR_TRANSPORT_MTU
 from axrange.adapter_proxmox.naming import (
     bridge_name_for_net,
@@ -555,7 +560,16 @@ class RestBackend:
         if gateway:
             body["gateway"] = gateway
         if inp.get("snat"):
-            body["snat"] = 1
+            # Containment R3 (docs/design/twin-egress-containment.md §7.1):
+            # PVE SNATs a subnet out the host's own uplink, which is the corp
+            # LAN, and stacks the rule on every SDN reload. Refused outright;
+            # real egress, if ever, is the opt-in R7 path, never PVE SNAT.
+            raise AdapterError(
+                f"create-subnet: refusing snat on {net_id!r} ({cidr}): PVE SNAT "
+                "routes the segment to the corp LAN through the host uplink "
+                "(twin-egress-containment R3)",
+                error_class="containment-violation",
+            )
         try:
             self.client.request(
                 "POST", f"/cluster/sdn/vnets/{vnet_id}/subnets", body=body
@@ -675,7 +689,39 @@ done
 exit 0
 """
         run_ssh(self.cfg, scan_cmd, timeout_s=60)
-        return {"applied": True}
+        deduped = self._dedupe_nat_postrouting()
+        return {"applied": True, "nat_duplicates_removed": deduped}
+
+    def _dedupe_nat_postrouting(self) -> int:
+        """Delete stacked copies of SNAT/MASQUERADE rules in nat POSTROUTING.
+
+        PVE's SDN renders a subnet's `snat` as a `post-up` hook that every
+        `reloadnetworkall` re-runs without its `post-down`, so each apply adds
+        a copy (246 on dev45, 2026-12-02). One copy of each rule survives; the
+        dedupe makes the apply idempotent and decides nothing about which
+        rules should exist (twin-egress-containment R3). Best-effort: a read
+        or delete failure never fails the apply.
+        """
+        import shlex
+
+        from axrange.adapter_proxmox.ssh import run_ssh
+
+        try:
+            rules = run_ssh(self.cfg, "iptables -t nat -S POSTROUTING", timeout_s=15) or ""
+        except AdapterError:
+            return 0
+        deletions = duplicate_nat_deletions(rules)
+        if not deletions:
+            return 0
+        script = "\n".join(
+            "iptables -t nat -D " + " ".join(shlex.quote(a) for a in spec) + " || true"
+            for spec in deletions
+        )
+        try:
+            run_ssh(self.cfg, script, timeout_s=60)
+        except AdapterError:
+            return 0
+        return len(deletions)
 
     # ---- OP-HOST infra ------------------------------------------------
 
@@ -916,6 +962,23 @@ exit 0
             raise AdapterError(
                 "attach-vm-to-vnet: vnet_id missing",
                 error_class="adapter-input",
+            )
+        # Containment R2 (docs/design/twin-egress-containment.md §7.1): a
+        # data-plane NIC lands only on an engine-owned bridge. The router
+        # `__wan__` uplink is the one exception until decision D1 moves it to
+        # the sink segment; the `o2` tier is management plane and exempt.
+        net_id = str(inp.get("net_id") or op.scope.get("net") or "")
+        if (
+            (ctx.tier or "te") != "o2"
+            and net_id != WAN_NET_ID
+            and not is_engine_bridge(str(vnet_id))
+        ):
+            raise AdapterError(
+                f"attach-vm-to-vnet: refusing to put {op.scope.get('host')!r} leg "
+                f"{net_id!r} on bridge {vnet_id!r}, which no engine tier owns: a "
+                "twin data-plane NIC on a host bridge can reach the corp LAN "
+                "(twin-egress-containment R2)",
+                error_class="containment-violation",
             )
         # vnet_id is the SDN vnet's bridge (PVE materializes a bridge named
         # after the vnet). Under SDN-native the vnet carries the VLAN (VLAN

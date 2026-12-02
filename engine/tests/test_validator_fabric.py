@@ -60,7 +60,10 @@ def test_fabric_base_is_clean(manifests):
     result = validate_full(text=_base(), manifests=manifests)
     fab = {i for i in _ids(result) if i.startswith("FAB")}
     assert not fab, f"valid fabric should raise no FAB findings, got {fab}"
-    assert result.disposition.value == "PASS"
+    # Only NET-170 (each router's corp uplink, twin-egress-containment, a
+    # warning until decision D1) keeps it from a bare PASS.
+    assert not result.errors
+    assert {f.rule_id for f in result.warnings} <= {"NET-170"}
 
 
 def test_fab_010_routing_on_host(manifests):

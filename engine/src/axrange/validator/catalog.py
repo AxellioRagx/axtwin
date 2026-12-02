@@ -469,6 +469,22 @@ _RULES_LIST: list[Rule] = [
            "VyOS router on the network."
        ),
        message_template="{detail}"),
+    # NET-160 / NET-170: twin egress containment
+    # (`docs/design/twin-egress-containment.md` §7.1, 2026-12-02). NET 14 -> 16.
+    _R("NET-160", RuleCategory.NETWORK_SANITY, ERR, 3,
+       "No network declares egress: true (PVE SNAT routes the segment to the corp LAN through the host uplink)",
+       message_template="Network '{net_id}' declares egress: true: a PVE SNAT subnet egresses through the host's uplink, which is the corp LAN (containment R3). Remove it; a twin's outside is its internet-sink segment",
+       related=("NET-170",)),
+    _R("NET-170", RuleCategory.NETWORK_SANITY, WARN, 3,
+       "A router's uplink leg lands on the host's corp bridge (the twin egresses to corp through it)",
+       description=(
+           "Every kind: router node gets a planner-synthesized __wan__ leg on "
+           "the host uplink bridge, so the twin reaches the corp LAN through "
+           "the router's masquerade. Warning until decision D1 (design §7.2) "
+           "moves the uplink to the twin's sink segment; then an error."
+       ),
+       message_template="Router '{node_id}' gets an uplink leg on host bridge '{bridge}' (the corp LAN): the twin behind it is not contained (containment R1/R2, pending decision D1)",
+       related=("NET-160",)),
     # NET-110 "Tapped segment has at least one node attached" RETIRED
     # 2026-07-28 (`docs/WORK_ORDER_tap_eligibility.md`, Authority: user) --
     # `networks[].tap` no longer exists to check; a tap plan's `segment`
@@ -907,7 +923,7 @@ assert _BY_CAT[RuleCategory.INCLUDE_CONSISTENCY] == 5, _BY_CAT
 assert _BY_CAT[RuleCategory.REFERENCE_INTEGRITY] == 29, _BY_CAT  # -REF-200; +REF-270/280 device tree; +REF-290/300 default-agent controls
 assert _BY_CAT[RuleCategory.CAPABILITY] == 6, _BY_CAT
 assert _BY_CAT[RuleCategory.LIFECYCLE] == 6, _BY_CAT
-assert _BY_CAT[RuleCategory.NETWORK_SANITY] == 14, _BY_CAT  # -NET-110; +NET-120/130/140 device tree; +NET-150 vrrp (D5)
+assert _BY_CAT[RuleCategory.NETWORK_SANITY] == 16, _BY_CAT  # -NET-110; +NET-120/130/140 device tree; +NET-150 vrrp (D5); +NET-160/170 containment
 assert _BY_CAT[RuleCategory.OVERLAY] == 4, _BY_CAT
 assert _BY_CAT[RuleCategory.ACTIVITY] == 7, _BY_CAT  # +ACT-060/070, schedule executor 2026-07-10
 assert _BY_CAT[RuleCategory.DEFENSE] == 5, _BY_CAT
@@ -921,4 +937,4 @@ assert _BY_CAT[RuleCategory.NATIVE_SWITCH] == 8, _BY_CAT  # NSW-020..090, 2026-1
 # +TGN-100 (template ceilings), trafficgen T15, 2026-12-02; +PSN-160, TGN-110..130
 # (override layers), trafficgen T14, 2026-12-02; +TGN-080 (lowest rate), trafficgen T16, 2026-12-02.
 assert _BY_CAT[RuleCategory.PERSONA] == 28, _BY_CAT
-assert sum(_BY_CAT.values()) == 150  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02)
+assert sum(_BY_CAT.values()) == 152  # +NET-160/170 containment (2026-12-02); 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02)

@@ -802,7 +802,9 @@ def emit_ops(
                         "net_id": net_id,
                         "cidr": net.cidr,
                         "gateway": net.gateway,
-                        "snat": bool(net.egress),
+                        # A transport net carries mirrored capture and never
+                        # SNATs, whatever it says (twin-egress-containment R3).
+                        "snat": bool(net.egress) and not net.transport,
                     },
                 )
             )

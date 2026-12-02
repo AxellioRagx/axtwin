@@ -819,7 +819,10 @@ def test_fixture_twin_config_expands_and_validates_cleanly(manifests):
     y.dump(ir_dict, buf)
     result = validate_full(text=buf.getvalue(), manifests=manifests)
     assert not result.errors, [(f.rule_id, f.message) for f in result.errors]
-    assert not result.warnings, [(f.rule_id, f.message) for f in result.warnings]
+    # NET-170 (a router's corp uplink, twin-egress-containment) is the one
+    # warning every router twin carries until decision D1; anything else is real.
+    others = [f for f in result.warnings if f.rule_id != "NET-170"]
+    assert not others, [(f.rule_id, f.message) for f in others]
     assert result.passes_run == [1, 2, 3]
 
 

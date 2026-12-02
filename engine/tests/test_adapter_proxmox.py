@@ -1521,7 +1521,7 @@ def test_apply_sdn_config_waits_for_reload_task(monkeypatch):
     backend = RestBackend(AdapterConfig(), client=client)
     op = _net_op("apply-sdn-config", {"scenario": "demo"}, {})
     out = backend.op_apply_sdn_config(op, op.inputs_resolved, _net_ctx())
-    assert out == {"applied": True}
+    assert out == {"applied": True, "nat_duplicates_removed": 0}
     # Waited on exactly the reload task, on the node from the UPID.
     assert waited == [("nodeX", "UPID:nodeX:0001:reloadnetworkall::root@pam:")]
 
@@ -2046,24 +2046,21 @@ def test_load_config_external_sensors_blank_id_fails_loud(tmp_path, monkeypatch)
         load_config(p)
 
 
-def test_create_subnet_posts_gateway_and_snat():
-    """Router slice Phase 1 — create-subnet POSTs a PVE SDN subnet with the
-    network's gateway + SNAT to the vnet, for internet/apt egress."""
+def test_create_subnet_refuses_snat():
+    """Twin egress containment R3 (docs/design/twin-egress-containment.md):
+    a PVE SNAT subnet routes the segment to the corp LAN through the host
+    uplink, so create-subnet refuses `snat` and posts nothing."""
     client = _RecordingRest()
     backend = RestBackend(AdapterConfig(), client=client)
     op = _net_op(
         "create-subnet", {"net": "corp"},
         {"net_id": "corp", "cidr": "10.10.0.0/24", "gateway": "10.10.0.1", "snat": True},
     )
-    out = backend.op_create_subnet(op, op.inputs_resolved, _net_ctx())
+    with pytest.raises(AdapterError) as ei:
+        backend.op_create_subnet(op, op.inputs_resolved, _net_ctx())
+    assert ei.value.error_class == "containment-violation"
     vnet = vnet_id_for_net("corp", plan_id="p1")
-    posts = client.posts_to(f"/cluster/sdn/vnets/{vnet}/subnets")
-    assert len(posts) == 1
-    body = posts[0]
-    assert body["subnet"] == "10.10.0.0/24"
-    assert body["gateway"] == "10.10.0.1"
-    assert body["snat"] == 1
-    assert out["vnet_id"] == vnet
+    assert client.posts_to(f"/cluster/sdn/vnets/{vnet}/subnets") == []
 
 
 def test_create_subnet_no_snat_when_not_requested():
@@ -2348,13 +2345,13 @@ def test_attach_vm_to_vnet_carries_deterministic_mac():
     backend = RestBackend(AdapterConfig(), client=client)
     op = _net_op(
         "attach-vm-to-vnet", {"host": "h-a", "net": "corp"},
-        {"vmid": 12345, "vnet_id": "vncorp1", "nic_index": 0, "vlan": None},
+        {"vmid": 12345, "vnet_id": "tevc0ffe", "nic_index": 0, "vlan": None},
     )
     out = backend.op_attach_vm_to_vnet(op, op.inputs_resolved, _net_ctx())
     assert out["nic_attached"] is True
     put = next(b for m, p, b in client.calls if m == "PUT")
     expected_mac = mac_for_nic("p1", "h-a", 0)
-    assert put["net0"] == f"virtio={expected_mac},bridge=vncorp1"
+    assert put["net0"] == f"virtio={expected_mac},bridge=tevc0ffe"
 
 
 def test_attach_vm_to_vnet_mac_is_deterministic_across_runs():
@@ -2363,7 +2360,7 @@ def test_attach_vm_to_vnet_mac_is_deterministic_across_runs():
     discovery + DHCP lease stability otherwise)."""
     op = _net_op(
         "attach-vm-to-vnet", {"host": "h-a", "net": "corp"},
-        {"vmid": 12345, "vnet_id": "vncorp1", "nic_index": 0, "vlan": None},
+        {"vmid": 12345, "vnet_id": "tevc0ffe", "nic_index": 0, "vlan": None},
     )
     client1 = _RecordingRest()
     RestBackend(AdapterConfig(), client=client1).op_attach_vm_to_vnet(
@@ -2384,11 +2381,11 @@ def test_attach_vm_to_vnet_mac_differs_per_nic_index():
     backend = RestBackend(AdapterConfig(), client=client)
     op0 = _net_op(
         "attach-vm-to-vnet", {"host": "fw", "net": "corp"},
-        {"vmid": 700, "vnet_id": "vncorp1", "nic_index": 0, "vlan": None},
+        {"vmid": 700, "vnet_id": "tevc0ffe", "nic_index": 0, "vlan": None},
     )
     op1 = _net_op(
         "attach-vm-to-vnet", {"host": "fw", "net": "dmz"},
-        {"vmid": 700, "vnet_id": "vndmz01", "nic_index": 1, "vlan": None},
+        {"vmid": 700, "vnet_id": "tevd0d01", "nic_index": 1, "vlan": None},
     )
     backend.op_attach_vm_to_vnet(op0, op0.inputs_resolved, _net_ctx())
     backend.op_attach_vm_to_vnet(op1, op1.inputs_resolved, _net_ctx())

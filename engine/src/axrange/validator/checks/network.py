@@ -443,6 +443,40 @@ def check_net_150(ctx: ValidatorContext) -> list[Finding]:
     return findings
 
 
+# Twin egress containment (docs/design/twin-egress-containment.md §7.1). The
+# router uplink bridge is the planner's constant; it is restated here, not
+# imported, because the validator does not import the planner.
+_CORP_UPLINK_BRIDGE = "vmbr0"
+
+
+def check_net_160(ctx: ValidatorContext) -> list[Finding]:
+    """No network declares `egress: true` (R3): PVE SNATs such a segment out
+    the host's own uplink, which is the corp LAN, so the twin reaches corp."""
+    findings: list[Finding] = []
+    if ctx.ir.layers is None:
+        return findings
+    for i, net in enumerate(ctx.ir.layers.infra.networks):
+        if net.egress:
+            findings.append(make_finding(
+                "NET-160", net_id=net.id, location=f"layers.infra.networks[{i}].egress"))
+    return findings
+
+
+def check_net_170(ctx: ValidatorContext) -> list[Finding]:
+    """A router gets an uplink leg on the host's corp bridge (R1/R2), until
+    decision D1 moves it to the twin's sink segment. A warning: it names the
+    leak on every validate; it becomes an error when D1 is built."""
+    findings: list[Finding] = []
+    if ctx.ir.layers is None:
+        return findings
+    for i, node in enumerate(ctx.ir.layers.infra.nodes):
+        if node_kind(node) == "router":
+            findings.append(make_finding(
+                "NET-170", node_id=node.id, bridge=_CORP_UPLINK_BRIDGE,
+                location=f"layers.infra.nodes[{i}]"))
+    return findings
+
+
 CHECKS: list[Check] = [
     check_net_010,
     check_net_020,
@@ -458,4 +492,6 @@ CHECKS: list[Check] = [
     check_net_130,
     check_net_140,
     check_net_150,
+    check_net_160,
+    check_net_170,
 ]

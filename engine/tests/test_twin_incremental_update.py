@@ -198,8 +198,10 @@ layers:
 bindings: []
 """
 
-# BASE with `egress: true` flipped ON for `corp` (which already has a
-# `gateway:`) -- the "flip egress on" MUST-FIX 1 SILENT failure shape (code
+# BASE with a subnet flipped ON for `corp` (which already has a `gateway:`).
+# Was `egress: true`; NET-160 now refuses that (docs/design/twin-egress-
+# containment.md R3), and `transport: true` emits the same `create-subnet`
+# op (gateway, no SNAT), which is all these tests need -- the "flip egress on" MUST-FIX 1 SILENT failure shape (code
 # review): classifies as `added: ['create-subnet[corp]']` ALONE (`mutated:
 # []`); apply-sdn-config's own inputs never mention subnets, so before the
 # fix every op reported COMPLETED and the deploy stayed green with NO
@@ -216,7 +218,7 @@ layers:
         cidr: 10.20.0.0/24
         vlan: 20
         gateway: 10.20.0.1
-        egress: true
+        transport: true
       - id: dmz
         cidr: 10.21.0.0/24
         vlan: 21

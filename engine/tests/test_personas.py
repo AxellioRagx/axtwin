@@ -1348,7 +1348,7 @@ def test_psn_rule_count_is_unchanged_by_the_command_drive_kind():
     makes the intent explicit and greppable."""
     psn = [r for r in list_rules() if r.category == RuleCategory.PERSONA]
     assert len(psn) == 28  # 11 PSN + PSN-120..160 + TGN-010..080, TGN-100..130 (trafficgen, 2026-11-24..12-02), none from a drive kind
-    assert len(list_rules()) == 150  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (2026-11-12) + NET-150 (2026-11-21) + trafficgen's 10 (2026-11-24) + REF-290/300 (2026-11-25) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02); the PSN count is what these tests pin
+    assert len(list_rules()) == 152  # +NET-160/170 (2026-12-02); 114 + the device tree's 7 (2026-11-07) + native switches' 9 (2026-11-12) + NET-150 (2026-11-21) + trafficgen's 10 (2026-11-24) + REF-290/300 (2026-11-25) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02); the PSN count is what these tests pin
 
 
 # --- render: determinism, compilability, one template per proto ------------
@@ -2343,7 +2343,7 @@ def test_psn_030_accepts_browser_and_the_rule_count_is_unchanged():
     assert "browser" in DRIVE_KINDS
     bad = Persona(id="x", os_family="linux", drive="teleport")
     assert "PSN-030" in {f.rule_id for f in validate_persona(bad)}
-    assert len(list_rules()) == 150  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (2026-11-12) + NET-150 (2026-11-21) + trafficgen's 10 (2026-11-24) + REF-290/300 (2026-11-25) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02); the PSN count is what these tests pin
+    assert len(list_rules()) == 152  # +NET-160/170 (2026-12-02); 114 + the device tree's 7 (2026-11-07) + native switches' 9 (2026-11-12) + NET-150 (2026-11-21) + trafficgen's 10 (2026-11-24) + REF-290/300 (2026-11-25) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02); the PSN count is what these tests pin
     assert len([r for r in list_rules() if r.category == RuleCategory.PERSONA]) == 28  # +PSN-120..160, TGN-010..080, TGN-100..130 (trafficgen)
 
 
@@ -3216,7 +3216,7 @@ def test_windows_command_engine_adds_no_drive_kind_and_no_psn_rule():
 
     # `trex-astf` (2026-11-16) is a separate, later widening; E6 still minted no kind.
     assert DRIVE_KINDS == ("scripted", "replay", "real-service", "command", "browser", "trex-astf")
-    assert len(list_rules()) == 150  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (2026-11-12) + NET-150 (2026-11-21) + trafficgen's 10 (2026-11-24) + REF-290/300 (2026-11-25) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02); the PSN count is what these tests pin
+    assert len(list_rules()) == 152  # +NET-160/170 (2026-12-02); 114 + the device tree's 7 (2026-11-07) + native switches' 9 (2026-11-12) + NET-150 (2026-11-21) + trafficgen's 10 (2026-11-24) + REF-290/300 (2026-11-25) + PSN-150 (2026-12-01) + TGN-080, TGN-100, PSN-160, TGN-110..130 (2026-12-02); the PSN count is what these tests pin
     # A windows `drive: command` persona is VALID against the catalog rules --
     # nothing in the validator had to learn about this engine.
     p = _win_persona(Emit(proto="kerberos", peer_role="domain-controller"))
