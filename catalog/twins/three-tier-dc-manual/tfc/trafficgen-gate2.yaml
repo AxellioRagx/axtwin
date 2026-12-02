@@ -1,0 +1,54 @@
+# Traffic profile: three-tier-dc-manual / trafficgen-gate2 (written by hand;
+# the deploy gate of traffic apps as templates, 2026-12-02, design doc §14.3
+# T14-T17a). The batch-1 gate profile (every catalog app, routed lines between
+# emulated groups) with one line per new feature:
+#   name-resolution  T14 line tunables (an intranet name and address both
+#                    discovery engines report) and T17a variants (drawn ids)
+#   web-browse       T16 per_host_every (200 users, one page each every 10 s)
+#   infra-telemetry  T16 schedule (full rate, then a quarter, a minute each)
+#   api-east-west    T14 + T16 think time with jitter (spread connection times)
+traffic-profile:
+  target: three-tier-dc-manual
+  assignments:
+    - role: web-tier
+      persona: web-tier
+    - role: db-tier
+      persona: db-tier
+  budget: { cps: 120, mbps: 80 }
+  emulated:
+    - { group: rack1-web, count: 20 }
+    - { group: rack3-db, count: 1 }
+    - { group: rack2-web, count: 5 }
+    - { group: internet-users, external: true, segment: internet, role: internet-user, count: 200 }
+    - { group: mail-clients, external: true, segment: rack1-lan, role: corp-workstation, count: 10 }
+    - { group: mail-relay, external: true, segment: rack3-lan, role: mail-server, count: 1 }
+    - { group: dns-clients, external: true, segment: rack1-lan, role: corp-workstation, count: 10 }
+    - { group: dns-resolvers, external: true, segment: rack3-lan, role: dns-resolver, count: 2 }
+    - { group: ldap-clients, external: true, segment: rack1-lan, role: web-tier, count: 4 }
+    - { group: dc, external: true, segment: rack3-lan, role: domain-controller, count: 1 }
+    - { group: infra-hosts, external: true, segment: rack2-lan, role: generic-endpoint, count: 10 }
+    - { group: collector, external: true, segment: rack3-lan, role: monitoring-collector, count: 1 }
+    - { group: api-servers, external: true, segment: rack3-lan, role: web-tier, count: 2 }
+  lines:
+    - { from: rack1-web, to: rack3-db, mix: sql-oltp, rate_cps: 20 }
+    - { from: internet-users, to: rack2-web, mix: web-browse, per_host_every: 10s }
+    - { from: mail-clients, to: mail-relay, mix: mail, rate_cps: 5 }
+    - from: dns-clients
+      to: dns-resolvers
+      mix: name-resolution
+      rate_cps: 20
+      tunables:
+        dns-lookup: { intranet_name: payroll.corp.example, intranet_ip: 203.0.113.77 }
+      variants: { dns-lookup: 2 }
+    - { from: ldap-clients, to: dc, mix: directory-lookup, rate_cps: 5 }
+    - from: infra-hosts
+      to: collector
+      mix: infra-telemetry
+      rate_cps: 15
+      schedule: [ { every: 1m, mult: [1, 0.25] } ]
+    - from: rack1-web
+      to: api-servers
+      mix: api-east-west
+      rate_cps: 5
+      tunables:
+        rest-api-call: { think_ms: 200, think_jitter_ms: 800 }
