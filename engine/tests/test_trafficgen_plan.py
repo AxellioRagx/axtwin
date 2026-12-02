@@ -137,3 +137,65 @@ def test_a_profile_without_lines_plans_nothing():
     spec = parse_traffic_profile({"traffic-profile": {"assignments": [{"role": "web-tier", "persona": "web-tier"}]}})
     p = plan_profile(spec, TwinView.from_te_path(FIX / "te.yaml"))
     assert (p.instances, p.generators, p.routes) == ({}, [], [])
+
+
+# --- T15: a list tunable expands into variants (design §14.3) ------------------
+def _apps_with(app_id, name, items, weights=()):
+    from dataclasses import replace
+
+    from axrange.trafficgen.apps import Tunable, list_apps
+
+    apps = dict(list_apps()[0])
+    a = apps[app_id]
+    apps[app_id] = replace(a, tunables={**a.tunables, name: Tunable(
+        name=name, default=tuple(items), item_type="text", weights=tuple(weights), max_items=16)})
+    return apps
+
+
+def _web_templates(apps, app_id):
+    from ruamel.yaml import YAML
+
+    raw = YAML(typ="safe").load((FIX / "tfc" / "default.yaml").read_text())
+    plan = plan_profile(parse_traffic_profile(raw), TwinView.from_te_path(FIX / "te.yaml"), apps=apps)
+    web = plan.generators[1].document["lines"][0]
+    return web, [t for t in web["templates"] if t["app"] == app_id]
+
+
+def test_a_list_plays_every_element_as_its_own_template():
+    web, ts = _web_templates(_apps_with("http-browse", "path", ["/a.html", "/b.html", "/c.html"]), "http-browse")
+    assert [t["variant"] for t in ts] == [0, 1, 2]
+    assert [bytes.fromhex(t["program"][0]["send"]).split(b" ")[1] for t in ts] == [b"/a.html", b"/b.html", b"/c.html"]
+    assert [t["share"] for t in ts] == [round(7 / 11 / 3, 6)] * 3            # the app's share, split evenly
+    assert len({tuple(t["l7_offsets"]) for t in web["templates"][:4]}) == 1  # one association over the port
+
+
+def test_a_weighted_list_splits_the_share_by_weight():
+    _, ts = _web_templates(_apps_with("http-browse", "path", ["/a", "/b"], weights=[3, 1]), "http-browse")
+    assert [t["share"] for t in ts] == [round(7 / 11 * 3 / 4, 6), round(7 / 11 / 4, 6)]
+
+
+def test_lists_of_unequal_length_pair_round_robin_and_keep_element_shares():
+    from axrange.trafficgen.apps import ListValue, expand_variants, list_apps
+
+    a = list_apps()[0]["http-browse"]
+    vals = {**a.values(), "path": ListValue(("/a", "/b"), (3.0, 1.0)), "page_title": ListValue(("X", "Y", "Z"))}
+    exp = expand_variants(a, a.forms[0], vals)
+    assert [(v["path"], v["page_title"]) for v, _ in exp] == [("/a", "X"), ("/b", "Y"), ("/a", "Z")]
+    share = {}
+    for v, f in exp:
+        share[v["path"]] = share.get(v["path"], 0) + f
+    assert share == pytest.approx({"/a": 0.75, "/b": 0.25}) and sum(f for _, f in exp) == pytest.approx(1)
+
+
+def test_a_list_used_only_after_the_first_message_is_refused():
+    with pytest.raises(TrafficGenPlanError, match=r"http-session plays 2 variants .* \['download_name'\]"):
+        _web_templates(_apps_with("http-session", "download_name", ["a.pdf", "b.pdf"]), "http-session")
+
+
+def test_a_one_element_list_plans_the_same_bytes_as_its_scalar():
+    from ruamel.yaml import YAML
+
+    raw = YAML(typ="safe").load((FIX / "tfc" / "default.yaml").read_text())
+    plan = plan_profile(parse_traffic_profile(raw), TwinView.from_te_path(FIX / "te.yaml"),
+                        apps=_apps_with("http-browse", "path", ["/index.html"]))
+    assert plan.to_json() + "\n" == GOLDEN.read_text()

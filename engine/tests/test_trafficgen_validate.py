@@ -261,3 +261,58 @@ def test_psn_mix_rules(apps, extra, code):
 def test_psn_120_a_trex_persona_with_neither_form(apps):
     p = load_persona({"persona": {"id": "z", "os_family": "linux", "drive": "trex-astf"}})
     assert [f.rule_id for f in validate_persona(p, apps=apps)] == ["PSN-120"]
+
+
+# --- T15: TGN-100, templates per line and per generator -----------------------
+def _listy_apps(apps, n, lists=(("http-browse", "path"),)):
+    """`apps` with each (app, tunable) made an n-element text list."""
+    from dataclasses import replace
+
+    from axrange.trafficgen.apps import Tunable
+
+    out = dict(apps)
+    for app_id, name in lists:
+        a = out[app_id]
+        out[app_id] = replace(a, tunables={**a.tunables, name: Tunable(
+            name=name, default=tuple(f"v{i}" for i in range(n)), item_type="text", max_items=32)})
+    return out
+
+
+_WIDE = (("http-browse", "path"), ("http-session", "home_path"), ("rest-api-call", "api_path"),
+         ("syslog-msg", "hostname"))
+
+
+def _wide_mix(apps_ids):
+    return load_persona({"persona": {"id": "wide", "os_family": "linux", "drive": "trex-astf",
+                                     "emits": [{"proto": "http", "ports": [80], "peer_role": "web-tier"}],
+                                     "mix": [{"app": a, "weight": 1} for a in apps_ids]}})
+
+
+def _on_web_line(mix_id):
+    return _spec(lambda tp: tp["lines"].__setitem__(1, {**tp["lines"][1], "mix": mix_id}))
+
+
+def test_tgn_100_a_line_over_128_templates(twin, apps):
+    many = _listy_apps(apps, 32, _WIDE)
+    under = {**PERSONAS, "wide": _wide_mix(["http-browse", "http-session", "rest-api-call", "tls-session"])}
+    assert "TGN-100" not in _codes(_on_web_line("wide"), twin, many, personas=under)    # 32 x 3 + 8 = 104
+    over = {**PERSONAS, "wide": _wide_mix(["http-browse", "http-session", "rest-api-call", "tls-session",
+                                           "syslog-msg"])}                               # + 2 forms x 32 = 168
+    f = [x for x in check_lines(_on_web_line("wide"), twin, over, many, generator_image="trex-astf@v1")
+         if x.rule_id == "TGN-100"]
+    assert [x.message for x in f] == ["line 'internet-users--rack2-web--wide' plans 168 templates (ceiling 128)"]
+
+
+def test_tgn_100_a_generator_over_its_ceiling(twin, apps, monkeypatch):
+    from axrange.trafficgen import validate as v
+
+    monkeypatch.setattr(v, "GENERATOR_TEMPLATE_CEILING", 9)      # the real 1,024 needs nine wide lines
+    f = [x for x in check_lines(_spec(), twin, PERSONAS, apps, generator_image="trex-astf@v1") if x.rule_id == "TGN-100"]
+    assert [x.message for x in f] == ["generator 'gen-internet--rack2-lan' plans 10 templates (ceiling 9)"]
+
+
+def test_the_template_count_follows_forms_and_variants(apps):
+    from axrange.trafficgen.validate import line_template_count
+
+    assert line_template_count(PERSONAS["web-browse"], apps) == 10              # 1 + 1 + 8 TLS forms
+    assert line_template_count(PERSONAS["web-browse"], _listy_apps(apps, 5)) == 14

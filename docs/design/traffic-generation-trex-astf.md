@@ -1202,6 +1202,17 @@ are not split into a second file.
   metadata and lists.** Build order: T15, T17a, T14, T16 (T14's `variants`
   and the deploy gate's both-engine override need T17a).
 
+  *Built 2026-12-02* as below, with two details settled in the build: V is
+  per form, the longest list *that form uses* (a form using no list stays
+  one template, so a list in one of `dns-lookup`'s forms cannot collide the
+  others), and the loader runs every declared default through the same
+  value check T14's layers will use (`apps.check_value`: type, bounds,
+  choices, and text with no control characters, at most 256 characters).
+  `TGN-100` is in the catalog (145 rules) and `docs/contracts/VALIDATOR.md`.
+  `GET /api/traffic-apps` serves typed tunables and leaves unset keys out.
+  Both golden plans are unchanged; a one-element list plans the scalar's
+  bytes. `variants` and `draw` on the DTO come with T17a.
+
   *Schema diff* (`app.yaml` `tunables:`, fitted to `trafficgen/apps.py`):
   ```diff
   --- engine/src/axrange/trafficgen/apps.py

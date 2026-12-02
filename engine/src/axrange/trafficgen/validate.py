@@ -17,16 +17,22 @@ from axrange.validator.finding import Finding
 
 #: Header and framing overhead added to an app's payload bytes for the Mbps estimate.
 _WIRE_OVERHEAD = 1.15
+#: T15 ceilings (design §14.3, measured on v3.08): templates per line, per generator.
+LINE_TEMPLATE_CEILING, GENERATOR_TEMPLATE_CEILING = 128, 1024
 
 
-def form_bytes(app: Any, form: Any) -> int:
-    """Payload bytes one connection of one form carries, with tunable
-    defaults: every send/reply step (padded size when larger) and every recv;
-    for a replayed capture, the capture file's size (an upper bound)."""
+_PEER_STANDINS = {"server_name": "x" * 24, "server_ip": "255.255.255.255", "client_ip": "255.255.255.255"}
+
+
+def form_bytes(app: Any, form: Any, vals: Optional[dict[str, Any]] = None) -> int:
+    """Payload bytes one connection of one form carries, with `vals` (scalar
+    values; default the tunable defaults): every send/reply step (padded size
+    when larger) and every recv; for a replayed capture, the capture file's
+    size (an upper bound)."""
     if form.kind == "pcap":
         return form.pcap.stat().st_size if form.pcap else 0
-    vals = app.default_values({"server_name": "x" * 24, "server_ip": "255.255.255.255",
-                               "client_ip": "255.255.255.255"})
+    if vals is None:
+        vals = app.default_values(_PEER_STANDINS)
     total = 0
     for st in form.program:
         n = 0
@@ -44,9 +50,27 @@ def form_bytes(app: Any, form: Any) -> int:
 
 def app_bytes(app: Any) -> int:
     """Payload bytes of one connection of `app`: its forms' bytes weighted by
-    their share of the app's rate."""
+    their share of the app's rate, each form's variants (T15) by theirs."""
+    from axrange.trafficgen.apps import expand_variants
+
     total_w = sum(f.weight for f in app.forms) or 1.0
-    return int(round(sum(form_bytes(app, f) * f.weight for f in app.forms) / total_w))
+    vals = app.values(_PEER_STANDINS)
+    return int(round(sum(form_bytes(app, f, v) * frac * f.weight
+                         for f in app.forms for v, frac in expand_variants(app, f, vals)) / total_w))
+
+
+def line_template_count(persona: Any, apps: dict[str, Any]) -> int:
+    """Templates one line of `persona` plans: every form of every installed
+    mix app, times its variants (T15)."""
+    from axrange.trafficgen.apps import expand_variants
+
+    n = 0
+    for app_id, _ in mix_shares(persona):
+        a = apps.get(app_id)
+        if a is not None:
+            vals = a.values()
+            n += sum(len(expand_variants(a, f, vals)) for f in a.forms)
+    return n
 
 
 def mix_shares(persona: Any) -> list[tuple[str, float]]:
@@ -150,6 +174,26 @@ def check_lines(
         mbps = estimate_mbps(spec.lines, personas, apps)
         if mbps > spec.budget.mbps:
             out.append(make_finding("TGN-040", what="Mbps (estimated)", planned=f"{mbps:.1f}", budget=f"{spec.budget.mbps:g}"))
+
+    # TGN-100: templates per line and per generator (T15 ceilings).
+    from axrange.trafficgen.plan import generator_host_id
+
+    per_gen: dict[str, int] = {}
+    for i, ln in enumerate(spec.lines):
+        p = personas.get(ln.mix)
+        if not is_app_mix(p):
+            continue
+        n = line_template_count(p, apps)
+        if n > LINE_TEMPLATE_CEILING:
+            out.append(make_finding("TGN-100", what=f"line '{ln.id}'", n=n, ceiling=LINE_TEMPLATE_CEILING))
+        ends = [emulated.get(ln.from_group), emulated.get(ln.to_group)]
+        segs = [group_segment(twin, e) if e is not None else None for e in ends]
+        if all(segs):
+            gid = generator_host_id(segs[0], segs[1])
+            per_gen[gid] = per_gen.get(gid, 0) + n
+    for gid, n in sorted(per_gen.items()):
+        if n > GENERATOR_TEMPLATE_CEILING:
+            out.append(make_finding("TGN-100", what=f"generator '{gid}'", n=n, ceiling=GENERATOR_TEMPLATE_CEILING))
 
     # TGN-050: addresses -- never a real one, and the segment has room.
     bad_start: set[str] = set()

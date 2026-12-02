@@ -25,7 +25,13 @@ names an installed app" are validator checks):
   only on send/reply steps, `fill` given whenever `size` is;
 * a UDP program has no `recv` steps (UDP carries whole messages);
 * tunables are `{default, min, max}` or `{default, choices}`; a numeric
-  default lies inside its bounds; a default is one of its choices;
+  default lies inside its bounds; a default is one of its choices; optional
+  `label` (1..40 characters) and `unit` (`bytes` | `ms` | `s` | `count`, numeric
+  only); a list tunable (`list: text | int`, design §14.3 T15) has a non-empty
+  default of scalars or `{value, weight}`, at most `max_items` (1..32, default
+  16) long, every element inside `min` / `max` / `choices`; at most one list
+  per app is weighted, and an app that opens with a server message declares no
+  list (its variants could not share a port, PSN-150);
 * every `{placeholder}` a step uses is a tunable or a peer placeholder.
 """
 from __future__ import annotations
@@ -72,12 +78,131 @@ class Form:
 
 
 @dataclass(frozen=True)
+class ListValue:
+    """A list tunable's value (T15): its elements and, when weighted, one
+    weight per element (`()`: unweighted, every element weighs 1)."""
+    items: tuple[Any, ...]
+    weights: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
 class Tunable:
     name: str
-    default: Any
+    default: Any                          # a list tunable: the elements (a tuple)
     min: Optional[float] = None
     max: Optional[float] = None
     choices: tuple[Any, ...] = ()
+    label: str = ""                       # for a form; "" -> derived from the name
+    unit: Optional[str] = None            # bytes | ms | s | count
+    item_type: Optional[str] = None       # set for a list: text | int
+    weights: tuple[float, ...] = ()       # a list's per-element weights (all 1 when not given)
+    max_items: int = 0                    # a list's longest allowed value
+
+    @property
+    def is_list(self) -> bool:
+        return self.item_type is not None
+
+    def value(self) -> Any:
+        """The declared default as a value: a `ListValue` for a list."""
+        return ListValue(tuple(self.default), self.weights) if self.is_list else self.default
+
+    def kind(self) -> str:
+        """T15's API type: `list`, `choice`, else from the default (`bool`,
+        `int`, `number`, `text`)."""
+        if self.is_list:
+            return "list"
+        if self.choices:
+            return "choice"
+        return value_kind(self.default)
+
+    def display_label(self) -> str:
+        return self.label or self.name.replace("_", " ").capitalize()
+
+
+#: T15: a list's longest allowed value, and its default `max_items`.
+MAX_LIST_ITEMS, DEFAULT_MAX_ITEMS = 32, 16
+UNITS = ("bytes", "ms", "s", "count")
+LIST_TYPES = ("text", "int")
+#: T14: the longest text value any layer may set (design §14.3).
+MAX_TEXT = 256
+
+
+def value_kind(v: Any) -> str:
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, int):
+        return "int"
+    if isinstance(v, float):
+        return "number"
+    return "text"
+
+
+def _scalar_why(t: Tunable, v: Any, kind: str) -> Optional[str]:
+    """Why `v` is not a valid scalar of `kind` for `t` (bounds, choices), or None."""
+    if kind == "bool":
+        return None if isinstance(v, bool) else "is not true or false"
+    if kind == "int":
+        if isinstance(v, bool) or not isinstance(v, int):
+            return "is not an integer"
+    elif kind == "number":
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return "is not a number"
+    elif kind == "text":
+        if not isinstance(v, str):
+            return "is not text"
+        bad = next((i for i, ch in enumerate(v) if ord(ch) < 32 or ord(ch) == 127), None)
+        if bad is not None:
+            return f"has a control character ({v[bad]!r} at {bad})"
+        if len(v) > MAX_TEXT:
+            return f"is {len(v)} characters (at most {MAX_TEXT})"
+    if kind in ("int", "number"):
+        if t.min is not None and v < t.min:
+            return f"is below min {t.min:g}"
+        if t.max is not None and v > t.max:
+            return f"is above max {t.max:g}"
+    if t.choices and v not in t.choices:
+        return f"is not one of {list(t.choices)}"
+    return None
+
+
+def parse_list(t: Tunable, raw: Any) -> tuple[Optional[ListValue], Optional[str]]:
+    """A raw list value (scalars or `{value, weight}`) for list tunable `t`
+    -> (`ListValue`, None), or (None, why it is refused)."""
+    if not isinstance(raw, (list, tuple)):
+        return None, f"is one value; this tunable is a list of {t.item_type}"
+    if not raw:
+        return None, "is an empty list"
+    cap = t.max_items or DEFAULT_MAX_ITEMS
+    if len(raw) > cap:
+        return None, f"has {len(raw)} items (max_items {cap})"
+    items, weights, weighted = [], [], False
+    for i, e in enumerate(raw):
+        w: Any = 1.0
+        if isinstance(e, dict):
+            if set(e) - {"value", "weight"} or "value" not in e:
+                return None, f"item {i} must be a scalar or {{value, weight}}"
+            weighted = True
+            e, w = e["value"], e.get("weight", 1)
+            if isinstance(w, bool) or not isinstance(w, (int, float)) or w <= 0:
+                return None, f"item {i}: weight {w!r} is not > 0"
+        why = _scalar_why(t, e, "int" if t.item_type == "int" else "text")
+        if why:
+            return None, f"item {i} {why}"
+        items.append(e)
+        weights.append(float(w))
+    return ListValue(tuple(items), tuple(weights) if weighted else ()), None
+
+
+def check_value(t: Tunable, v: Any) -> Optional[str]:
+    """Why `v` is not a value tunable `t` accepts (design §14.3 T14's table),
+    or None. One rule set for a declared default, a mix's value and a line's."""
+    if t.is_list:
+        return parse_list(t, v)[1]
+    if isinstance(v, (list, tuple, ListValue)):
+        return "is a list; this tunable takes one value"
+    if t.choices:
+        return None if v in t.choices else f"is not one of {list(t.choices)}"
+    return _scalar_why(t, v, value_kind(t.default))
 
 
 @dataclass(frozen=True)
@@ -101,21 +226,66 @@ class TrafficApp:
         """Every `{name}` the programs' text steps, sizes and delays use."""
         out: set[str] = set()
         for f in self.forms:
-            for st in f.program:
-                for k in ("send_text", "reply_text", "size", "recv", "delay_ms"):
-                    v = st.get(k)
-                    if isinstance(v, str):
-                        out |= _fields(v)
+            out |= form_placeholders(f)
         return out
 
     def form(self, name: str) -> Optional[Form]:
         return next((f for f in self.forms if f.name == name), None)
 
     def default_values(self, peer: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        """Tunable defaults plus the peer placeholders (`peer`, or stand-ins)."""
-        vals: dict[str, Any] = {k: t.default for k, t in self.tunables.items()}
+        """Tunable defaults plus the peer placeholders (`peer`, or stand-ins);
+        a list tunable gives its first element (variant 0)."""
+        vals: dict[str, Any] = {k: (t.default[0] if t.is_list else t.default) for k, t in self.tunables.items()}
         vals.update(peer or {"server_name": "server", "server_ip": "192.0.2.2", "client_ip": "192.0.2.1"})
         return vals
+
+    def values(self, peer: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Like `default_values`, with each list as its whole `ListValue`
+        (what `expand_variants` takes)."""
+        vals: dict[str, Any] = {k: t.value() for k, t in self.tunables.items()}
+        vals.update(peer or {"server_name": "server", "server_ip": "192.0.2.2", "client_ip": "192.0.2.1"})
+        return vals
+
+
+def form_placeholders(form: Form) -> set[str]:
+    """Every `{name}` one form's program uses."""
+    out: set[str] = set()
+    for st in form.program:
+        for k in ("send_text", "reply_text", "size", "recv", "delay_ms"):
+            v = st.get(k)
+            if isinstance(v, str):
+                out |= _fields(v)
+    return out
+
+
+def expand_variants(app: TrafficApp, form: Form, values: dict[str, Any],
+                    variants: int = 1) -> list[tuple[dict[str, Any], float]]:
+    """T15: one form of `app` on a line as V variants, each `(scalar values,
+    fraction of the form's share)`; the fractions sum to 1.
+
+    V = max(the longest list the form uses, `variants`, 1). Variant i fills
+    every list with element i mod its length (round robin, every element
+    played). When a list is weighted, variant i's weight is its element's
+    weight divided by the number of variants carrying that element, so an
+    element's share of the form is its weight's share whatever V is. A form
+    that uses no list is one variant (unless `variants` says more)."""
+    used = form_placeholders(form)
+    lists = {k: v for k, v in values.items() if isinstance(v, ListValue) and k in used}
+    n = max([len(lv.items) for lv in lists.values()] + [variants, 1])
+    weighted = next((lv for lv in lists.values() if lv.weights), None)
+    base = {k: (v.items[0] if isinstance(v, ListValue) else v) for k, v in values.items()}
+    out: list[tuple[dict[str, Any], float]] = []
+    for i in range(n):
+        vals = dict(base)
+        for k, lv in lists.items():
+            vals[k] = lv.items[i % len(lv.items)]
+        w = 1.0
+        if weighted is not None:
+            j = i % len(weighted.items)
+            w = weighted.weights[j] / len(range(j, n, len(weighted.items)))
+        out.append((vals, w))
+    total = sum(w for _, w in out)
+    return [(v, w / total) for v, w in out]
 
 
 def render_steps(program: tuple[dict[str, Any], ...] | list[dict[str, Any]],
@@ -208,10 +378,61 @@ def _load_tunable(name: str, raw: Any) -> Tunable:
         raise AppSchemaError(f"tunables: {name!r} is not a valid name (lowercase, digits, _)")
     if not isinstance(raw, dict) or "default" not in raw:
         raise AppSchemaError(f"tunables.{name} must be a mapping with a default")
-    unknown = sorted(set(raw) - {"default", "min", "max", "choices"})
+    unknown = sorted(set(raw) - {"default", "min", "max", "choices", "label", "unit", "list", "max_items"})
     if unknown:
         raise AppSchemaError(f"tunables.{name} has unknown key(s) {unknown}")
+    label = raw.get("label", "")
+    if "label" in raw and (not isinstance(label, str) or not 1 <= len(label.strip()) <= 40):
+        raise AppSchemaError(f"tunables.{name}.label must be text of 1..40 characters")
+    unit = raw.get("unit")
+    if unit is not None and unit not in UNITS:
+        raise AppSchemaError(f"tunables.{name}.unit must be one of {list(UNITS)}, got {unit!r}")
+    if "list" in raw:
+        return _load_list_tunable(name, raw, label.strip(), unit)
+    if "max_items" in raw:
+        raise AppSchemaError(f"tunables.{name}: max_items is for a list tunable (list: text | int)")
     d = raw["default"]
+    if unit is not None and value_kind(d) not in ("int", "number"):
+        raise AppSchemaError(f"tunables.{name}: unit is for a numeric tunable")
+    t = _load_scalar_tunable(name, raw, d)
+    t = Tunable(name=name, default=t.default, min=t.min, max=t.max, choices=t.choices,
+                label=label.strip(), unit=unit)
+    why = check_value(t, t.default)
+    if why:
+        raise AppSchemaError(f"tunables.{name}: default {d!r} {why}")
+    return t
+
+
+def _load_list_tunable(name: str, raw: dict[str, Any], label: str, unit: Optional[str]) -> Tunable:
+    item_type = raw["list"]
+    if item_type not in LIST_TYPES:
+        raise AppSchemaError(f"tunables.{name}.list must be one of {list(LIST_TYPES)}, got {item_type!r}")
+    if unit is not None and item_type != "int":
+        raise AppSchemaError(f"tunables.{name}: unit is for a numeric tunable or an int list")
+    mi = raw.get("max_items", DEFAULT_MAX_ITEMS)
+    if isinstance(mi, bool) or not isinstance(mi, int) or not 1 <= mi <= MAX_LIST_ITEMS:
+        raise AppSchemaError(f"tunables.{name}.max_items must be an integer 1..{MAX_LIST_ITEMS}, got {mi!r}")
+    lo, hi = raw.get("min"), raw.get("max")
+    choices = raw.get("choices")
+    if (lo is not None or hi is not None) and item_type != "int":
+        raise AppSchemaError(f"tunables.{name}: min/max bound an int list's elements")
+    if choices is not None and (item_type != "text" or not isinstance(choices, list) or not choices):
+        raise AppSchemaError(f"tunables.{name}.choices: a text list's allowed elements (a non-empty list)")
+    for what, b in (("min", lo), ("max", hi)):
+        if b is not None and (isinstance(b, bool) or not isinstance(b, (int, float))):
+            raise AppSchemaError(f"tunables.{name}.{what} must be a number")
+    if lo is not None and hi is not None and lo > hi:
+        raise AppSchemaError(f"tunables.{name}: min {lo} > max {hi}")
+    t = Tunable(name=name, default=(), min=lo, max=hi, choices=tuple(choices or ()), label=label,
+                unit=unit, item_type=item_type, max_items=mi)
+    lv, why = parse_list(t, raw["default"])
+    if why:
+        raise AppSchemaError(f"tunables.{name}: default {why}")
+    return Tunable(name=name, default=lv.items, min=lo, max=hi, choices=t.choices, label=label,
+                   unit=unit, item_type=item_type, weights=lv.weights, max_items=mi)
+
+
+def _load_scalar_tunable(name: str, raw: dict[str, Any], d: Any) -> Tunable:
     choices = raw.get("choices")
     if choices is not None:
         if "min" in raw or "max" in raw:
@@ -273,6 +494,9 @@ def load_app(path: str | Path) -> TrafficApp:
     clash = sorted(set(tunables) & PEER_PLACEHOLDERS)
     if clash:
         raise AppSchemaError(f"tunables {clash} shadow peer placeholders {sorted(PEER_PLACEHOLDERS)}")
+    weighted = sorted(n for n, t in tunables.items() if t.weights)
+    if len(weighted) > 1:
+        raise AppSchemaError(f"tunables {weighted}: at most one list per app carries weights")
     src = body.get("source")
     if not isinstance(src, dict):
         raise AppSchemaError("app.source is required (a mapping with program, pcap or forms)")
@@ -300,6 +524,10 @@ def load_app(path: str | Path) -> TrafficApp:
     missing = sorted(app.placeholders() - set(tunables) - PEER_PLACEHOLDERS)
     if missing:
         raise AppSchemaError(f"placeholder(s) {missing} are neither tunables nor peer placeholders")
+    lists = sorted(n for n, t in tunables.items() if t.is_list)
+    if lists and server_first(app):
+        raise AppSchemaError(f"tunables {lists}: an app that opens with a server message declares no list "
+                             "(its variants could not share a port, PSN-150)")
     if len(forms) > 1:
         from axrange.trafficgen.l7 import l7_offsets
 
@@ -312,6 +540,12 @@ def load_app(path: str | Path) -> TrafficApp:
             raise AppSchemaError("app.source.forms: two forms open with the same bytes; the server could not "
                                  "tell them apart")
     return app
+
+
+def server_first(app: TrafficApp) -> bool:
+    """True when a program form opens with a server message: such an app's
+    templates cannot share a port with another of its own (PSN-150)."""
+    return any(f.kind == "program" and form_first_message(app, f) is None for f in app.forms)
 
 
 def _load_source(what: str, kind: str, raw: Any, name: str, weight: float, path: Path, transport: str) -> Form:

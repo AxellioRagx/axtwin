@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 from axrange.trafficgen.addresses import Allocator, Instance, allocate, group_segment
-from axrange.trafficgen.apps import render_steps
+from axrange.trafficgen.apps import expand_variants, render_steps
 from axrange.trafficgen.l7 import first_client_message, l7_offsets, pcap_first_client_payload
 from axrange.trafficgen.twin import TwinView
 from axrange.trafficgen.validate import mix_shares
@@ -159,6 +159,27 @@ def _associate_by_content(line_id: str, templates: list[dict[str, Any]], apps: d
             t["l7_offsets"] = offs
 
 
+def _check_variants(line_id: str, app: Any, form: Any, expanded: list[tuple[dict[str, Any], float]]) -> None:
+    """T15: a form's variants share its port and server range, so the server
+    tells them apart only by the client's first message (PSN-150). Variants
+    that open alike fail the plan, naming the lists not in that message."""
+    if len(expanded) < 2:
+        return
+    firsts = [first_client_message(render_steps(form.program, v)) for v, _ in expanded]
+    if len(set(firsts)) == len(firsts):
+        return
+    v0 = expanded[0][0]
+    late = []
+    for k in sorted(v0):
+        others = {v[k] for v, _ in expanded} - {v0[k]}
+        if others and first_client_message(render_steps(form.program, {**v0, k: next(iter(others))})) == firsts[0]:
+            late.append(k)
+    name = app.id + (f"/{form.name}" if app.source_kind == "forms" else "")
+    raise TrafficGenPlanError(
+        f"line {line_id!r}: {name} plays {len(expanded)} variants on one port but list(s) {late} are not in the "
+        "client's first message, so variants open alike and the server could not tell them apart (PSN-150)")
+
+
 def _ip_range(insts: list[Instance]) -> list[str]:
     return [insts[0].ip, insts[-1].ip]
 
@@ -222,10 +243,17 @@ def plan_lines(spec: Any, twin: TwinView, personas: dict[str, Any], apps: dict[s
             templates = []
             for app_id, share in mix_shares(p):
                 app = apps[app_id]
-                vals = app.default_values(values_base)
+                vals = app.values(values_base)
                 total_w = sum(f.weight for f in app.forms)
                 for form in app.forms:
-                    templates.append(_template(app, form, share * form.weight / total_w, ln, vals))
+                    fshare = share * form.weight / total_w
+                    expanded = expand_variants(app, form, vals)
+                    _check_variants(ln.id, app, form, expanded)
+                    for i, (v, frac) in enumerate(expanded):
+                        t = _template(app, form, fshare * frac, ln, v)
+                        if len(expanded) > 1:
+                            t["variant"] = i
+                        templates.append(t)
             _associate_by_content(ln.id, templates, apps)
             doc_line = {
                 "id": ln.id, "from": ln.from_group, "to": ln.to_group, "mix": ln.mix,

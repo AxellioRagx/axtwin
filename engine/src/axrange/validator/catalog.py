@@ -803,6 +803,13 @@ _RULES_LIST: list[Rule] = [
        "The target platform has a generator image",
        description="The `generator` image profile (catalog/image-profiles.yaml) must resolve for the target's platform.",
        message_template="no generator image for this target's platform (image profile 'generator'); traffic lines cannot be planned"),
+    # T15 (design docs/design/traffic-generation-trex-astf.md §14.3, signed off 2026-12-02).
+    _R("TGN-100", RuleCategory.PERSONA, ERR, 4,
+       "A line plans at most 128 templates and a generator at most 1,024",
+       description="An app's forms times their variants (list tunables, T15) are a line's templates. The ceilings "
+                   "are what TRex v3.08 loaded and ran with no rate-ratio abort and flat CPU on a generator-sized "
+                   "VM (design §14.3); a generator's cost is per flow, not per template.",
+       message_template="{what} plans {n} templates (ceiling {ceiling})"),
 ]
 
 
@@ -882,5 +889,6 @@ assert _BY_CAT[RuleCategory.NATIVE_SWITCH] == 8, _BY_CAT  # NSW-020..090, 2026-1
 # peer_scope enums) with the high-volume persona wave, 2026-07-28; +PSN-120..140
 # (app mixes) and TGN-010..070 (traffic lines), trafficgen T1/T2, 2026-11-24; +PSN-150
 # (templates sharing a port), 2026-12-01.
-assert _BY_CAT[RuleCategory.PERSONA] == 22, _BY_CAT
-assert sum(_BY_CAT.values()) == 144  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01)
+# +TGN-100 (template ceilings), trafficgen T15, 2026-12-02.
+assert _BY_CAT[RuleCategory.PERSONA] == 23, _BY_CAT
+assert sum(_BY_CAT.values()) == 145  # 114 + the device tree's 7 (2026-11-07) + native switches' 9 (NSW-020..090, CLU-080, 2026-11-12) + NET-150 vrrp (D5, 2026-11-21) + trafficgen's 10 (2026-11-24) + PSN-150 (2026-12-01) + TGN-100 (2026-12-02)

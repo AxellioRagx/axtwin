@@ -27,9 +27,12 @@ phases (canvas, discovery, client-only lines): `docs/design/traffic-generation-t
   `update-traffic`, `stop-traffic` (catalog `OP-TFC-030`…`070`; `OP-TFC-020`
   is `assign-role`), all over the guest agent through an in-VM
   wrapper (`trafficgen/guest_tg.py`).
-- **API**, read-only: `GET /api/traffic-apps`, `GET /api/traffic-apps/{id}`;
-  `GET /api/personas` adds `mix` and `real_server_ok` to each persona (empty /
-  false for non-mixes).
+- **API**, read-only: `GET /api/traffic-apps`, `GET /api/traffic-apps/{id}`
+  (each tunable typed for a form, T15: `type` int | number | text | bool |
+  choice | list, `label`, `unit`, `default`, `min`, `max`, `choices`, and for a
+  list `item_type`, `max_items`, default `[{value, weight}]`; unset keys are
+  left out); `GET /api/personas` adds `mix` and `real_server_ok` to each
+  persona (empty / false for non-mixes).
 
 ## Config
 
@@ -93,12 +96,33 @@ app:
       - { reply_text: "HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: {resp_bytes}\r\n\r\n" }
       - { reply: "3c68746d6c3e", size: "{resp_bytes}", fill: "3c703e" }
     # pcap: capture.pcap         # one flow, beside app.yaml, replayed as captured
-  tunables:                      # name -> {default, min, max} | {default, choices}
+  tunables:                      # name -> {default, min, max} | {default, choices}, + label, unit, list
     path:       { default: "/index.html" }
-    resp_bytes: { default: 8192, min: 64, max: 1048576 }
+    resp_bytes: { default: 8192, min: 64, max: 1048576, label: "Response size", unit: bytes }
     think_ms:   { default: 0, min: 0, max: 60000 }
   provenance: "Hand-written request/response, nginx-shaped."
 ```
+
+**Tunables** (T15, design doc §14.3). `label` (1..40 characters; the API
+derives one from the name when absent) and `unit` (`bytes` | `ms` | `s` |
+`count`, numeric tunables and int lists only) are for a form. A **list**
+tunable (`list: text | int`, `max_items` 1..32, default 16) holds several
+values for one name; its `default` is a non-empty list of scalars or `{value,
+weight}` (weight > 0); `min` / `max` bound an int list's elements and
+`choices` a text list's. At most one list per app is weighted, and an app that
+opens with a server message declares none. Every value, a declared default
+included, goes through one check (`apps.check_value`): the type, bounds and
+choices, and text with no control characters, at most 256 characters.
+
+**Variants** (T15). On a line, each form of an app is planned as V variants,
+V = the longest list that form uses (1 when it uses none). Variant i fills
+every list with element i mod its length (round robin), and its template
+carries `"variant": i` (only when V > 1). Shares: an unweighted list splits
+the form's share evenly; with a weighted list each element gets its weight's
+share of the form whatever V is. Variants share the form's port and servers,
+so they must differ in the client's first message; when they do not (a list
+used only later, say a download name) the plan fails naming the list
+(PSN-150's reason). A one-element list plans the same bytes as the scalar.
 
 **Forms.** `source.forms` (instead of `program` / `pcap`) lists several
 variants of one conversation: `[{name, weight (default 1), program | pcap}]`.
@@ -158,6 +182,7 @@ tfc plan), against the twin's te file read through `trafficgen.twin.TwinView`.
 | TGN-050 | emulated addresses fit their segment and collide with no real address |
 | TGN-060 | an app mix is not bound to a role or node in `assignments[]` (real VMs, no emulated instances); checked on every tfc profile: Check / Save (`POST /api/validate`, the document PUT), `tfc validate`, and at resolve, so every apply refuses it |
 | TGN-070 | the target's platform has a generator image |
+| TGN-100 | a line plans at most 128 templates and a generator at most 1,024 (forms x variants; T15, measured on v3.08) |
 
 App-file shape errors are warnings from the registry (`list_apps`), and
 `AppSchemaError` from `load_app`.

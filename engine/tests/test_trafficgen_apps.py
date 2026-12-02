@@ -206,7 +206,9 @@ def test_get_traffic_apps_lists_what_is_installed(env):  # noqa: F811
     assert set(by) == CATALOG_APPS and j["warnings"] == []
     assert by["sql-query"]["used_by"] == ["sql-oltp"]
     assert by["dns-lookup"]["used_by"] == ["name-resolution"]
-    assert by["http-browse"]["tunables"]["resp_bytes"] == {"default": 8192, "min": 128, "max": 1048576}
+    # T15: typed; the keys served before keep their meaning, unset ones stay out.
+    assert by["http-browse"]["tunables"]["resp_bytes"] == {"default": 8192, "min": 128, "max": 1048576,
+                                                           "type": "int", "label": "Resp bytes"}
     one = c.get("/api/traffic-apps/tls-session").json()
     assert one["source_kind"] == "forms" and one["port"] == 443 and len(one["forms"]) == 8
     assert c.get("/api/traffic-apps/sql-query").json()["forms"] == ["sql-query"]
@@ -223,3 +225,75 @@ def test_get_personas_carries_the_mix(env):  # noqa: F811
         ("http-browse", 0.6364, "http", 80), ("http-session", 0.0909, "http", 80), ("tls-session", 0.2727, "tls", 443)]
     assert wb["real_server_ok"] is False          # tls-session is not
     assert by["web-tier"]["mix"] == [] and by["web-tier"]["real_server_ok"] is False
+
+
+# --- T15: tunable metadata and lists (design §14.3) ---------------------------
+LISTY = GOOD.replace('    path: {{ default: "/" }}\n', '''    path:
+      label: "Pages fetched"
+      list: text
+      max_items: 4
+      default:
+        - {{ value: /index.html, weight: 3 }}
+        - /news/
+''').replace("n: {{ default: 100, min: 10, max: 1000 }}", 'n: {{ default: 100, min: 10, max: 1000, label: "Body size", unit: bytes }}')
+
+
+def test_a_list_tunable_loads_with_its_weights_and_metadata(tmp_path):
+    a = load_app(_write(tmp_path, "probe", LISTY.format(id="probe")))
+    p, n = a.tunables["path"], a.tunables["n"]
+    assert (p.item_type, p.default, p.weights, p.max_items, p.label) == ("text", ("/index.html", "/news/"), (3.0, 1.0), 4, "Pages fetched")
+    assert (p.kind(), n.kind(), n.unit, n.display_label()) == ("list", "int", "bytes", "Body size")
+    assert a.tunables["n"].weights == () and a.default_values()["path"] == "/index.html"   # variant 0
+
+
+def test_an_unweighted_list_has_no_weights(tmp_path):
+    a = load_app(_write(tmp_path, "probe", LISTY.replace("{{ value: /index.html, weight: 3 }}", "/index.html").format(id="probe")))
+    assert a.tunables["path"].weights == ()
+
+
+@pytest.mark.parametrize("edit,msg", [
+    (lambda s: s.replace("max_items: 4", "max_items: 1"), "has 2 items (max_items 1)"),
+    (lambda s: s.replace("max_items: 4", "max_items: 33"), "max_items must be an integer 1..32"),
+    (lambda s: s.replace("list: text", "list: float"), "list must be one of"),
+    (lambda s: s.replace("weight: 3", "weight: 0"), "weight 0 is not > 0"),
+    (lambda s: s.replace("        - /news/\n", "        - {{ value: /news/, share: 1 }}\n"), "item 1 must be a scalar or"),
+    (lambda s: s.replace('label: "Pages fetched"', 'label: "' + "x" * 41 + '"'), "label must be text of 1..40"),
+    (lambda s: s.replace("unit: bytes", "unit: parsecs"), "unit must be one of"),
+    (lambda s: s.replace("list: text", "list: text\n      unit: ms"), "unit is for a numeric tunable or an int list"),
+    (lambda s: s.replace('"Pages fetched"', '"Pages fetched"\n      min: 1'), "min/max bound an int list's elements"),
+    (lambda s: s.replace("      max_items: 4\n", "      max_items: 4\n      choices: [/index.html]\n"), "item 1 is not one of"),
+    (lambda s: s.replace('    n: {{ default: 100', '    m: {{ default: 1, max_items: 2 }}\n    n: {{ default: 100'), "max_items is for a list tunable"),
+    (lambda s: s.replace('    n: {{ default: 100', '    m: {{ default: "x", unit: ms }}\n    n: {{ default: 100'), "unit is for a numeric tunable"),
+    (lambda s: s.replace('    n: {{ default: 100', '    m: {{ default: "a\\r\\nb" }}\n    n: {{ default: 100'), "has a control character"),
+    (lambda s: s.replace('    n: {{ default: 100', '    m: {{ list: int, default: [{{ value: 1, weight: 2 }}, 2] }}\n    n: {{ default: 100'),
+     "at most one list per app carries weights"),
+])
+def test_list_and_metadata_shape_errors(tmp_path, edit, msg):
+    with pytest.raises(AppSchemaError, match=re.escape(msg)):
+        load_app(_write(tmp_path, "probe", edit(LISTY).format(id="probe")))
+
+
+def test_an_app_that_opens_with_a_server_message_declares_no_list(tmp_path):
+    text = LISTY.replace('      - {{ send_text: "GET', '      - {{ reply: "323230" }}\n      - {{ send_text: "GET')
+    with pytest.raises(AppSchemaError, match="opens with a server message declares no list"):
+        load_app(_write(tmp_path, "probe", text.format(id="probe")))
+
+
+def test_the_api_types_every_catalog_tunable(env):  # noqa: F811
+    settings, _ = env
+    c, _, _ = _client(settings)
+    by = {a["id"]: a for a in c.get("/api/traffic-apps").json()["apps"]}
+    kinds = {t["type"] for a in by.values() for t in a["tunables"].values()}
+    assert kinds <= {"int", "number", "text", "bool", "choice", "list"} and {"int", "text"} <= kinds
+    assert by["http-browse"]["tunables"]["page_title"] == {"type": "text", "label": "Page title", "default": "Intranet"}
+
+
+def test_the_api_serves_a_list_with_its_weights(env, tmp_path, monkeypatch):  # noqa: F811
+    _write(tmp_path, "probe", LISTY.format(id="probe"))
+    monkeypatch.setenv("AXRANGE_TRAFFIC_APPS_DIR", str(tmp_path))
+    settings, _ = env
+    c, _, _ = _client(settings)
+    t = c.get("/api/traffic-apps/probe").json()["tunables"]
+    assert t["path"] == {"type": "list", "item_type": "text", "label": "Pages fetched", "max_items": 4,
+                         "default": [{"value": "/index.html", "weight": 3.0}, {"value": "/news/", "weight": 1.0}]}
+    assert t["n"] == {"type": "int", "label": "Body size", "unit": "bytes", "default": 100, "min": 10, "max": 1000}

@@ -6688,17 +6688,18 @@ def _persona_mix_fields(p: Any, apps: dict[str, Any], warnings: list[str]) -> di
     return {"mix": rows, "real_server_ok": all(r.installed and r.real_server_ok for r in rows)}
 
 
+def _traffic_tunable_dto(t: Any) -> dtos.TrafficTunableDTO:
+    default = ([{"value": v, "weight": (t.weights[i] if t.weights else 1.0)} for i, v in enumerate(t.default)]
+               if t.is_list else t.default)
+    return dtos.TrafficTunableDTO(
+        type=t.kind(), label=t.display_label(), unit=t.unit, default=default, min=t.min, max=t.max,
+        choices=list(t.choices) if t.choices else None,
+        item_type=t.item_type, max_items=t.max_items if t.is_list else None,
+    )
+
+
 def _traffic_app_dto(a: Any, used_by: list[str]) -> dtos.TrafficAppDTO:
-    tun = {}
-    for n, t in a.tunables.items():
-        d: dict[str, Any] = {"default": t.default}
-        if t.choices:
-            d["choices"] = list(t.choices)
-        if t.min is not None:
-            d["min"] = t.min
-        if t.max is not None:
-            d["max"] = t.max
-        tun[n] = d
+    tun = {n: _traffic_tunable_dto(t) for n, t in a.tunables.items()}
     return dtos.TrafficAppDTO(
         id=a.id, label=a.label, blurb=a.blurb, proto=a.proto, transport=a.transport,
         port=a.port, real_server_ok=a.real_server_ok, source_kind=a.source_kind,

@@ -2454,6 +2454,22 @@ class PersonaDTO(BaseModel):
     real_server_ok: bool = False
 
 
+class TrafficTunableDTO(BaseModel):
+    """One app tunable, typed for a form (trafficgen T15, design §14.3). The
+    keys served before T15 (`default`, `min`, `max`, `choices`) keep their
+    meaning; unset ones are left out of the response."""
+
+    type: str                         # int | number | text | bool | choice | list
+    label: str                        # as declared, or derived from the name
+    unit: Optional[str] = None        # bytes | ms | s | count
+    default: Any                      # a list: [{"value": v, "weight": w}, ...]
+    min: Optional[float] = None
+    max: Optional[float] = None
+    choices: Optional[list[Any]] = None
+    item_type: Optional[str] = None   # lists: text | int
+    max_items: Optional[int] = None   # lists
+
+
 class TrafficAppDTO(BaseModel):
     """`GET /api/traffic-apps[/{id}]` (`trafficgen/SPEC.md`): one installed
     traffic app (`catalog/traffic/apps/<id>/app.yaml`), read-only."""
@@ -2467,7 +2483,7 @@ class TrafficAppDTO(BaseModel):
     real_server_ok: bool
     source_kind: str  # program | pcap | forms
     forms: list[str] = []  # form names (a single-source app has one, named after it)
-    tunables: dict[str, dict[str, Any]] = {}
+    tunables: dict[str, TrafficTunableDTO] = {}
     provenance: str = ""
     used_by: list[str] = []  # app-mix persona ids that name it
 
