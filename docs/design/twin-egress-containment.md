@@ -243,6 +243,17 @@ contained.
    `-s 10.255.251.0/24 -o vmbr0 -j SNAT` rules until none remain. Then re-check
    capture on XPress-SW-A (§10).
    - Revert: `pvesh set … --snat 1` and apply SDN.
+   - **Applied 2026-12-02 16:36.**
+     - The SDN apply removed no stacked copy itself, which confirms the
+       `post-down` cause. 246 deletions brought the count to 0, and the
+       generated `sdn` file has no SNAT line.
+     - `o2v7dc98` keeps `10.255.251.1/24`, and `ip route get 10.255.251.21` is
+       unchanged.
+     - XPress-SW-A `gre-cap` RX climbed 2,868,374,271 → 2,868,395,423 in 20 s
+       before the change and 2,868,432,336 → 2,868,453,944 in 20 s after it.
+     - dev45 `tcpdump "proto gre and host 10.255.251.21"` shows
+       `10.255.251.1 > 10.255.251.21` out `o2v7dc98` carrying twin flows
+       (`10.200.1.4:3306`, syslog to `10.200.2.13:514`).
 2. **Proposed stopgap, needs the user's go:** set `link_down=1` on the four
    routers' `vmbr0` NICs (`qm set <vmid> --net0 <same>,link_down=1`). This
    closes the bridged leak right away; revert by dropping `link_down`.
