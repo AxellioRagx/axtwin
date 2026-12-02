@@ -28,8 +28,8 @@ from typing import Any, Optional
 
 from axrange.trafficgen.addresses import Allocator, Instance, allocate, group_segment
 from axrange.trafficgen.apps import (MAX_DRAW_ATTEMPTS, ListValue, drawn_tunables, expand_variants,
-                                     form_placeholders, render_steps, resolve_values, resolve_variants,
-                                     variant_values)
+                                     form_placeholders, other_value, render_steps, resolve_values,
+                                     resolve_variants, variant_values)
 from axrange.trafficgen.parts import PartError
 from axrange.trafficgen.l7 import first_client_message, l7_offsets, pcap_first_client_payload
 from axrange.trafficgen.twin import TwinView
@@ -197,7 +197,7 @@ def _distinct_variants(line_id: str, app: Any, form: Any, values: dict[str, Any]
             used = form_placeholders(form)
             varying = [k for k in sorted(used) if isinstance(values.get(k), ListValue)] + drawn
             late = [k for k in varying
-                    if _first(line_id, app, form, {**v0, k: _other(values.get(k), v0[k])}) == seen[0]]
+                    if _first(line_id, app, form, {**v0, k: other_value(values.get(k), v0[k])}) == seen[0]]
             name = app.id + (f"/{form.name}" if app.source_kind == "forms" else "")
             what = (f"list(s)/draw(s) {late} are not in the client's first message" if late else
                     "its first message holds no list or drawn value")
@@ -207,20 +207,6 @@ def _distinct_variants(line_id: str, app: Any, form: Any, values: dict[str, Any]
         seen.append(m)
         out.append((v, frac))
     return out
-
-
-def _other(value: Any, current: Any) -> Any:
-    """A value different from `current` for probing the first message: another
-    list element, else a perturbed scalar."""
-    if isinstance(value, ListValue):
-        return next((x for x in value.items if x != current), current)
-    if isinstance(current, bool):
-        return not current
-    if isinstance(current, int):
-        return current + 1 if current < 1 else current - 1
-    if isinstance(current, str) and current:
-        return current[:-1] + ("0" if current[-1] != "0" else "1")
-    return current
 
 
 def program_seconds(steps: list[dict[str, Any]]) -> float:

@@ -240,6 +240,39 @@ def test_the_generic_profile_maps_the_steps_to_the_release_calls(tmp_path):
     assert pc.calls[1][1] == ("r0", 3) and pc.calls[5][1] == (1000000, 1500000)
     assert [c[0] for c in ps.calls] == ["recv", "set_var", "set_label", "recv", "send", "jmp_nz"]
     assert ps.calls[-1][1] == ("r0", "r0:")
+    # v3.08 waits for a running total of received bytes; the last receive before the loop
+    # and the last in its body reset it, so every pass waits for its own bytes.
+    assert pc.calls[4][2] == {"clear": True} and ps.calls[0][2] == {"clear": True} and ps.calls[3][2] == {"clear": True}
+
+
+def _targets(calls):
+    """The receive watermarks the release computes (`trex_astf_profile.py` recv: total += n;
+    a clear resets it), in program order."""
+    total, out = 0, []
+    for name, a, kw in calls:
+        if name in ("recv", "recv_msg"):
+            total += a[0]
+            out.append(total)
+            if kw.get("clear"):
+                total = 0
+    return out
+
+
+def test_every_pass_of_a_loop_waits_for_its_own_bytes(tmp_path):
+    a = _app(tmp_path)
+    pc, ps = astf_profile._program_pair(_FakeApi(), render_steps(a.program, a.default_values()), "tcp")
+    assert _targets(ps.calls) == [7, 1]        # HELLO\r\n, then 1 byte per pass (not 8, met after pass 1)
+    assert _targets(pc.calls) == [1]           # 1 reply byte per pass
+    after = LOOP + '\n      - { send: "5a5a" }\n      - { reply: "59" }'
+    a2 = _app(tmp_path, after)
+    pc, ps = astf_profile._program_pair(_FakeApi(), render_steps(a2.program, a2.default_values()), "tcp")
+    assert _targets(ps.calls) == [7, 1, 2] and _targets(pc.calls) == [1, 1]   # after the loop: from zero
+
+
+def test_a_programs_without_a_loop_keeps_its_receives_unmarked(tmp_path):
+    dns = list_apps()[0]["sql-query"]
+    pc, ps = astf_profile._program_pair(_FakeApi(), render_steps(dns.program, dns.default_values()), "tcp")
+    assert all(not c[2] for p in (pc, ps) for c in p.calls if c[0] == "recv")
 
 
 def test_a_udp_program_with_delays_gets_a_keepalive(tmp_path):
@@ -247,6 +280,10 @@ def test_a_udp_program_with_delays_gets_a_keepalive(tmp_path):
     a = _app(tmp_path, udp, transport="udp")
     pc, ps = astf_profile._program_pair(_FakeApi(), render_steps(a.program, a.default_values()), "udp")
     assert pc.calls[0] == ("set_keepalive_msg", (6500,), {}) and ps.calls[0] == ("set_keepalive_msg", (6500,), {})
+    back = udp.replace('            - { send: "51" }\n            - { reply: "52" }\n', '            - { send: "51" }\n            - { reply: "52" }\n            - { delay_ms: 4000 }\n')
+    a3 = _app(tmp_path, back, transport="udp")
+    pc, _ = astf_profile._program_pair(_FakeApi(), render_steps(a3.program, a3.default_values()), "udp")
+    assert pc.calls[0] == ("set_keepalive_msg", (4000 + 1500 + 5000,), {})   # back-to-back delays add up
     dns = list_apps()[0]["dns-lookup"]
     pc, _ = astf_profile._program_pair(_FakeApi(), render_steps(dns.forms[0].program, dns.default_values()), "udp")
     assert all(c[0] != "set_keepalive_msg" for c in pc.calls)                  # no delay: unchanged
@@ -285,3 +322,51 @@ def test_the_adopting_apps_take_a_jitter(twin):
     assert {"delay_ms": [20, 50]} in prog
     for app_id in ("http-session", "rest-api-call", "sql-query"):
         assert list_apps()[0][app_id].tunables["think_jitter_ms"].default == 0
+
+
+def test_a_leading_repeat_of_delays_only_is_not_server_first():
+    assert first_client_message([{"repeat": 2, "steps": [{"delay_ms": 5}]}, {"send": "41"}]) == b"A"
+
+
+def test_provision_waits_for_stats_written_after_the_restart(tmp_path, monkeypatch):
+    for name, rel in (("STATS", "stats.json"), ("DOC", "doc.json")):
+        monkeypatch.setattr(guest_tg, name, str(tmp_path / rel))
+    (tmp_path / "doc.json").write_text("{}")
+    monkeypatch.setattr(guest_tg, "time", type("T", (), {"time": staticmethod(lambda: 100.0),
+                                                         "sleep": staticmethod(lambda s: None)}))
+    old = {"namespaces_ok": True, "trex_connected": True, "doc_sha": guest_tg.doc_sha(), "at": 99.0}
+    guest_tg.write_json(guest_tg.STATS, old)
+    clock = iter([100.0, 100.0, 200.0])                  # the deadline passes on the third read
+    monkeypatch.setattr(guest_tg, "time", type("T", (), {"time": staticmethod(lambda: next(clock)),
+                                                         "sleep": staticmethod(lambda s: None)}))
+    with pytest.raises(SystemExit, match="not ready"):
+        guest_tg.wait_ready(since=100.0, timeout=50)
+    guest_tg.write_json(guest_tg.STATS, {**old, "at": 101.0})
+    monkeypatch.setattr(guest_tg, "time", type("T", (), {"time": staticmethod(lambda: 100.0),
+                                                         "sleep": staticmethod(lambda s: None)}))
+    assert guest_tg.wait_ready(since=100.0, timeout=50)["at"] == 101.0
+
+
+def test_a_cap_survives_a_schedule_step(vm):  # noqa: F811
+    _sched_doc(vm, [{"kind": "cycle", "every_s": 60, "mults": [1.0, 0.5]}])
+    _desire(vm, {LINE: {"state": "running", "mult": 1.0}})
+    vm.ctl.step(now=0)
+    vm.client.open_flows = 10_000                          # over max_concurrent: capped
+    vm.ctl.step(now=2)
+    capped = vm.client.running[LINE]
+    assert capped == pytest.approx(0.8)
+    vm.ctl.step(now=61)                                    # factor 0.5: the cap scales, it is not forgotten
+    assert vm.client.running[LINE] <= capped * 0.5 + 1e-9
+
+
+def test_the_schedule_clock_starts_when_the_line_runs_and_gone_lines_are_pruned(vm):  # noqa: F811
+    _sched_doc(vm, [{"kind": "offset", "at_s": 100, "mult": 0.5}])
+    _desire(vm, {LINE: {"state": "loaded", "mult": 1.0}})
+    vm.ctl.step(now=0)
+    assert LINE not in (guest_tg.read_json(guest_tg.t0_path(), {}) or {})
+    _desire(vm, {LINE: {"state": "running", "mult": 1.0}})
+    vm.ctl.step(now=50)
+    assert guest_tg.read_json(guest_tg.t0_path())[LINE][0] == 50
+    guest_tg.write_json(guest_tg.t0_path(), {**guest_tg.read_json(guest_tg.t0_path()), "gone": [1, "x"]})
+    vm.ctl.step(now=60)
+    assert set(guest_tg.read_json(guest_tg.t0_path())) == {LINE}

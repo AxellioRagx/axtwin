@@ -33,76 +33,111 @@ def _bytes(hexstr):
 def _program_pair(api, steps, transport):
     """A client/server ASTFProgram pair from rendered steps: the client's sends
     are the server's receives and the server's replies the client's, mirrored
-    in order. TCP counts bytes; UDP carries whole messages."""
+    in order. TCP counts bytes; UDP carries whole messages.
+
+    The calls are collected first, then played onto the two programs, so a
+    `repeat` can mark receives: v3.08's `recv(n)` / `recv_msg(n)` wait for a
+    running total (`total_rcv_bytes`), and a loop replays the same command, so
+    the last receive before the loop and the last one in its body reset the
+    total (`clear=True`) and every pass waits for its own bytes (T16)."""
     stream = transport == "tcp"
-    pc, ps = api.ASTFProgram(stream=stream), api.ASTFProgram(stream=stream)
+    ops = {"c": [], "s": []}
+
+    def add(side, name, *a):
+        ops[side].append([name, a, {}])
+
     if not stream:
         # A UDP flow is dropped at its keepalive timeout; one with delays keeps it
-        # past the longest (T16; astf-sim: every flow dropped at a 6-7 s gap).
-        longest = _longest_delay_ms(steps)
-        if longest > 0:
-            pc.set_keepalive_msg(longest + 5000)
-            ps.set_keepalive_msg(longest + 5000)
+        # past the longest silence (T16; astf-sim: every flow dropped at a 6-7 s gap).
+        gap = _longest_gap_ms(steps)
+        if gap > 0:
+            add("c", "set_keepalive_msg", gap + 5000)
+            add("s", "set_keepalive_msg", gap + 5000)
 
-    def emit(prog, st, key):
+    def emit(side, st, key):
         data = _bytes(st[key])
         size = int(st.get("size") or 0)
         if not stream:
             if size > len(data):
                 data = (data + _bytes(st["fill"]) * (size // max(1, len(st["fill"]) // 2) + 1))[:size]
-            prog.send_msg(data)
+            add(side, "send_msg", data)
             return len(data)
         if size > len(data):
-            prog.send(data, size=size, fill=_bytes(st["fill"]))
+            ops[side].append(["send", (data,), {"size": size, "fill": _bytes(st["fill"])}])
             return size
-        prog.send(data)
+        add(side, "send", data)
         return len(data)
+
+    recv = "recv" if stream else "recv_msg"
 
     def play(steps):
         for st in steps:
             if "send" in st:
-                n = emit(pc, st, "send")
-                if stream:
-                    ps.recv(n)
-                else:
-                    ps.recv_msg(1)
+                n = emit("c", st, "send")
+                add("s", recv, n if stream else 1)
             elif "reply" in st:
-                n = emit(ps, st, "reply")
-                if stream:
-                    pc.recv(n)
-                else:
-                    pc.recv_msg(1)
+                n = emit("s", st, "reply")
+                add("c", recv, n if stream else 1)
             elif "recv" in st:
                 n = int(st["recv"])
-                pc.recv(n)
-                ps.send(b"\x00" * n)
+                add("c", "recv", n)
+                add("s", "send", b"\x00" * n)
             elif "delay_ms" in st:
                 d = st["delay_ms"]
                 if isinstance(d, list):          # T16: uniform in [lo, hi] ms
-                    pc.delay_rand(int(d[0]) * 1000, int(d[1]) * 1000)
+                    add("c", "delay_rand", int(d[0]) * 1000, int(d[1]) * 1000)
                 elif int(d) > 0:
-                    pc.delay(int(d) * 1000)
+                    add("c", "delay", int(d) * 1000)
             elif "repeat" in st:                 # T16: both programs loop the body n times
-                for p in (pc, ps):
-                    p.set_var("r0", int(st["repeat"]))
-                    p.set_label("r0:")
+                for side in ("c", "s"):
+                    add(side, "set_var", "r0", int(st["repeat"]))
+                    add(side, "set_label", "r0:")
                 play(st["steps"])
-                for p in (pc, ps):
-                    p.jmp_nz("r0", "r0:")
+                for side in ("c", "s"):
+                    add(side, "jmp_nz", "r0", "r0:")
 
     play(steps)
-    return pc, ps
+    progs = []
+    for side in ("c", "s"):
+        seq = ops[side]
+        names = [o[0] for o in seq]
+        if "set_label" in names:
+            start, end = names.index("set_label"), names.index("jmp_nz")
+            for lo, hi in ((0, start), (start, end)):
+                last = max((i for i in range(lo, hi) if names[i] in ("recv", "recv_msg")), default=None)
+                if last is not None:
+                    seq[last][2]["clear"] = True
+        prog = api.ASTFProgram(stream=stream)
+        for name, a, kw in seq:
+            getattr(prog, name)(*a, **kw)
+        progs.append(prog)
+    return progs[0], progs[1]
 
 
-def _longest_delay_ms(steps):
-    out = 0
+def _flat_delays(steps):
+    """The steps with a repeat's body written out twice (enough to see the
+    silence across a pass boundary): each item a delay's longest ms, or None
+    for a message."""
+    out = []
     for st in steps:
         if "delay_ms" in st:
             d = st["delay_ms"]
-            out = max(out, int(d[1]) if isinstance(d, list) else int(d))
+            out.append(int(d[1]) if isinstance(d, list) else int(d))
         elif "repeat" in st:
-            out = max(out, _longest_delay_ms(st["steps"]))
+            body = _flat_delays(st["steps"])
+            out += body * min(int(st["repeat"]), 2)
+        else:
+            out.append(None)
     return out
+
+
+def _longest_gap_ms(steps):
+    """The longest silence: the longest run of back-to-back delays."""
+    best = run = 0
+    for d in _flat_delays(steps):
+        run = run + d if d is not None else 0
+        best = max(best, run)
+    return best
 
 
 def build(doc, line_id, api, files_dir):

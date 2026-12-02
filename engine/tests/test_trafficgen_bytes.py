@@ -248,3 +248,8 @@ def test_the_api_serves_draws_and_variants(env, tmp_path, monkeypatch):  # noqa:
     assert j["variants"] == 3
     assert j["tunables"]["txid"] == {"type": "int", "label": "Txid", "default": 23100, "min": 0, "max": 65535,
                                      "draw": {"int": [0, 65535]}}
+
+
+def test_app_variants_need_a_first_message_that_varies(tmp_path):
+    with pytest.raises(AppSchemaError, match="nothing in probe/probe's first client message is drawn or listed"):
+        _probe(tmp_path, variants=2, draw="")

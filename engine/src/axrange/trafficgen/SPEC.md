@@ -160,7 +160,10 @@ no `recv`.
 jitter] (client `delay_rand`); jitter 0 renders a plain `delay`.
 `repeat: {times, steps}` loops its body n times on both programs (`set_var`,
 `set_label`, the mirrored body, `jmp_nz`): one per program, not nested, 1..10000,
-and `times: 1` renders the body inline. A UDP program with any delay gets
+and `times: 1` renders the body inline. v3.08's `recv(n)` / `recv_msg(n)` wait
+for a running total of what was received, and a loop replays the same
+command, so the last receive before the loop and the last one in its body pass
+`clear=True` (the total restarts and every pass waits for its own bytes). A UDP program with any delay gets
 `set_keepalive_msg(longest delay + 5 s)` on both programs (without it every
 flow is dropped at the first long gap); it is added by the generic profile in
 the generator, not in the document. `http-session`, `rest-api-call` and
@@ -229,7 +232,7 @@ tfc plan), against the twin's te file read through `trafficgen.twin.TwinView`.
 | PSN-160 | a mix entry's `tunables` / `variants` are its app's and pass their declaration; a mix names each app once (also run by `check_lines` on each line's mix) |
 | TGN-110 | every app a line's `tunables` / `variants` names is in the line's mix |
 | TGN-120 | every tunable a line sets is declared by its app (peer placeholders cannot be set) |
-| TGN-130 | every value a line sets passes its declaration (`apps.check_value`), variants are 1..32 (1 for a server-first app), and the layered values render valid messages |
+| TGN-130 | every value a line sets passes its declaration (`apps.check_value`), variants are 1..32 (1 for a server-first app or one that replays captures, and more only when a list or an unpinned draw reaches every form's first client message, the planner's own condition), and the layered values render valid messages |
 
 App-file shape errors are warnings from the registry (`list_apps`), and
 `AppSchemaError` from `load_app`.
@@ -288,7 +291,9 @@ open flows end, its counters restart). `load-traffic-profile` asks `desire
 --state loaded --keep-running`, so the lines that did not change keep running
 (T14-R). `provision-generator` restarts the controller when its code or the
 generic profile changed (`code.json` in the state directory), so an engine
-upgrade reaches a running generator; every line on it reloads once (T16). Example: `catalog/twins/three-tier-dc-manual/
+upgrade reaches a running generator; every line on it reloads once (T16).
+After any restart, provision waits only for stats the controller wrote after
+it (`wait_ready`), so an apply cannot pass on the old controller's numbers. Example: `catalog/twins/three-tier-dc-manual/
 tfc/trafficgen.yaml`; field rules in the design doc §9 T2.
 
 ### Generator image

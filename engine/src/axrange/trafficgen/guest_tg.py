@@ -164,6 +164,9 @@ def cmd_provision(a):
         sh("systemctl daemon-reload")
     restarted = old != cfg or sh("systemctl is-active --quiet %s" % TREX_UNIT, check=False).returncode != 0
     code, code_was = code_sha(), (read_json(CODE_STAMP, {}) or {}).get("sha")
+    # Stats written before a restart describe the old controller; the wait below
+    # takes only stats written after it (review 2026-12-02).
+    since = time.time()
     if restarted:
         sh("systemctl enable %s %s >/dev/null 2>&1; systemctl restart %s" % (TREX_UNIT, CTL_UNIT, TREX_UNIT))
         sh("systemctl restart %s" % CTL_UNIT)
@@ -174,17 +177,24 @@ def cmd_provision(a):
         if code != code_was or sh("systemctl is-active --quiet %s" % CTL_UNIT, check=False).returncode != 0:
             sh("systemctl restart %s" % CTL_UNIT)
     write_json(CODE_STAMP, {"sha": code})
-    deadline = time.time() + a.timeout
+    wait_ready(since, a.timeout)
+    out({"provisioned": True, "ifaces": ifnames, "trex_restarted": bool(restarted),
+         "trex_version": open("/opt/trex/VERSION").read().strip() if os.path.exists("/opt/trex/VERSION") else ""})
+
+
+def wait_ready(since, timeout):
+    """Wait for the controller's stats to show TRex connected, the namespaces up
+    and this document read, written at or after `since` (a restart's stats from
+    before it describe the old controller)."""
+    deadline = time.time() + timeout
     st = {}
     while time.time() < deadline:
         st = read_json(STATS, {}) or {}
-        if st.get("namespaces_ok") and st.get("trex_connected") and st.get("doc_sha") == doc_sha():
-            break
+        if (st.get("namespaces_ok") and st.get("trex_connected") and st.get("doc_sha") == doc_sha()
+                and float(st.get("at") or 0) >= since):
+            return st
         time.sleep(2)
-    else:
-        raise SystemExit("controller not ready in %ss: %s" % (a.timeout, json.dumps(st)[:400]))
-    out({"provisioned": True, "ifaces": ifnames, "trex_restarted": bool(restarted),
-         "trex_version": open("/opt/trex/VERSION").read().strip() if os.path.exists("/opt/trex/VERSION") else ""})
+    raise SystemExit("controller not ready in %ss: %s" % (timeout, json.dumps(st)[:400]))
 
 
 def code_sha():
@@ -360,6 +370,9 @@ class Controller(object):
             st["trex_connected"] = True
             desired = read_json(DESIRED, {"generation": 0, "lines": {}}) or {"generation": 0, "lines": {}}
             lines = {ln["id"]: ln for ln in doc["lines"]}
+            t0 = read_json(t0_path(), {}) or {}
+            if set(t0) - set(lines):             # lines gone while the controller was down
+                write_json(t0_path(), {k: v for k, v in t0.items() if k in lines})
             line_sha = {lid: hashlib.sha256(json.dumps(ln, sort_keys=True).encode()).hexdigest()
                         for lid, ln in lines.items()}
             g = c.get_stats(skip_zero=False)["global"]
@@ -383,20 +396,22 @@ class Controller(object):
                             c.stop(pid_input=lid, is_remove=True)
                         self._load(lid)
                         have = self.applied[lid] = {"sha": line_sha[lid], "state": "loaded", "mult": None}
-                    # T16: the schedule's factor on the asked multiplier (0 pauses the line).
+                    # T16: the schedule's factor on the asked multiplier (0 pauses the line);
+                    # its clock starts when the line is first asked to run.
                     sched = lines[lid].get("schedule") or []
                     factor = 1.0
-                    if sched:
+                    if sched and want["state"] == "running":
                         factor = mult_at(sched, 1.0, st["at"] - self._t0(lid, sched, st["at"]), int(st["at"] % 86400))
                         rec["schedule_factor"] = factor
                     asked = want["mult"] * factor
-                    # A cap lowers the multiplier below what was asked and remembers it;
-                    # a new ask, or recovery up to the ask, forgets it.
+                    # A cap lowers the multiplier below what was asked and remembers it, at
+                    # factor 1 (so a schedule step scales it rather than forgetting it); a
+                    # new ask, or recovery up to the ask, forgets it.
                     capst = self.eff.get(lid)
-                    if capst is not None and capst["want"] != asked:
+                    if capst is not None and capst["want"] != want["mult"]:
                         capst = None
                         self.eff.pop(lid, None)
-                    m_eff = capst["m"] if capst else asked
+                    m_eff = capst["m"] * factor if capst else asked
                     if want["state"] == "running" and factor <= 0:
                         if have["state"] == "running":
                             c.stop(pid_input=lid)        # paused by the schedule; stays loaded
@@ -409,13 +424,13 @@ class Controller(object):
                         if have["state"] == "running" and ((cap and open_flows > cap) or over_budget):
                             m_eff = max(0.05 * min(1.0, asked), round(m_eff * 0.8, 6))
                             rec["capped"] = "max_concurrent" if (cap and open_flows > cap) else "budget_mbps"
-                            self.eff[lid] = {"want": asked, "m": m_eff}
+                            self.eff[lid] = {"want": want["mult"], "m": m_eff / factor}
                         elif capst is not None and (not cap or open_flows < cap * 0.7) and not over_budget:
                             m_eff = min(asked, round(m_eff * 1.25, 6))
                             if m_eff >= asked:
                                 self.eff.pop(lid, None)
                             else:
-                                self.eff[lid] = {"want": asked, "m": m_eff}
+                                self.eff[lid] = {"want": want["mult"], "m": m_eff / factor}
                         # The profile's templates run at cps x cps_scale (TRex refuses a
                         # template under 0.5 cps); TRex's multiplier takes the scale back out.
                         scale = float(lines[lid].get("cps_scale") or 1)

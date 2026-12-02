@@ -1364,7 +1364,34 @@ are not split into a second file.
     (`0.05 x min(1, asked)`; 0.05 before). A schedule factor under 0.05
     would otherwise have been raised by the cap.
   - The status says `paused: schedule` while a factor of 0 holds.
-  - The live gate is in §14.7. This supersedes §9's 2026-12-01 text and the earlier task's
+  - The live gate is in §14.7.
+
+  *Code review of T14-T17a (2026-12-02, before the live gate).* Fixed:
+  - **A `repeat` loop stopped waiting after its first pass.** v3.08's
+    `recv(n)` waits for a running total (`total_rcv_bytes`), and a loop
+    replays the same command. The last receive before the loop and the last
+    in its body now pass `clear=True`, and a test computes the release's
+    watermarks.
+  - **An apply could pass on the old controller's stats** after a restart.
+    Provision now waits for stats written after the restart.
+  - **Check passed variants the planner refuses.** TGN-130, PSN-160 and the
+    loader now refuse more than one variant unless a list or an unpinned
+    draw reaches every form's first message. They also refuse variants for
+    an app that replays captures.
+  - **A schedule step dropped a remembered cap.** The cap is now kept at
+    factor 1 and scaled.
+  - **Smaller fixes:**
+    - the UDP keepalive covers back-to-back delays;
+    - the schedule clock starts when the line is first asked to run;
+    - `t0` entries for removed lines are pruned;
+    - a leading `repeat` holding only delays is not taken as server-first.
+
+  **Open, for your call:** the default `max_concurrent` (T16's formula,
+  `rate x max(10, 2 x D)`) ignores a schedule's peak. A scheduled line with
+  long flows (D = 8 s at a x3 peak) is held below its peak by the default
+  cap. Multiplying by the peak factor would fix it and leave unscheduled
+  lines (and the goldens) unchanged. Until then, give such a line an
+  explicit `max_concurrent`. This supersedes §9's 2026-12-01 text and the earlier task's
   Part B. The content is the same (`schedule`, `per_host_every`, the two step
   additions), with the line's `tunables` moved to T14. The low-rate spike
   (S7, §10.3) is done and sets the floor below. Every TRex call named here

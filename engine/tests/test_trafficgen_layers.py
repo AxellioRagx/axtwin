@@ -216,6 +216,25 @@ def test_tgn_130_variants(twin, apps):
                                       "server message (PSN-150)"]
     f = _findings(_spec(_set(WEB, variants={"http-browse": 40})), twin, apps)
     assert [x.message for x in f] == ["lines[1].variants.http-browse: 40 is outside 1..32"]
+    f = _findings(_spec(_set(WEB, variants={"http-browse": 4, "tls-session": 2})), twin, apps)
+    assert [x.message for x in f] == [
+        "lines[1].variants.http-browse: 4 asks for variants, but nothing in http-browse/http-browse's first client "
+        "message is drawn or listed, so its variants would open alike (PSN-150)",
+        "lines[1].variants.tls-session: 2 asks for variants, but tls-session replays captures, which cannot vary"]
+
+
+def test_tgn_130_variants_with_their_draw_pinned_by_the_line(twin, apps):
+    raw = YAML(typ="safe").load((FIX / "tfc" / "batch1.yaml").read_text())
+    infra = next(ln for ln in raw["traffic-profile"]["lines"] if ln["mix"] == "infra-telemetry")
+    infra["variants"] = {"snmp-poll": 3}
+    spec = parse_traffic_profile(raw)
+    i = next(k for k, ln in enumerate(spec.lines) if ln.mix == "infra-telemetry")
+    assert _findings(spec, twin, apps) == []                                     # the request id is drawn
+    infra["tunables"] = {"snmp-poll": {"request_id": 305419896}}
+    f = _findings(parse_traffic_profile(raw), twin, apps)
+    assert [x.message for x in f] == [f"lines[{i}].variants.snmp-poll: 3 asks for variants, but nothing in "
+                                      "snmp-poll/snmp-poll's first client message is drawn or listed, so its "
+                                      "variants would open alike (PSN-150)"]
 
 
 def test_tgn_130_values_that_render_no_valid_message(twin, apps):

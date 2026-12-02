@@ -240,7 +240,7 @@ def mix_value_findings(persona: Any, apps: dict[str, Any]) -> list[Finding]:
             if why:
                 bad(f"tunables.{name}: {show_value(v)} {why}")
         if e.variants is not None:
-            why = check_variants(app, e.variants)
+            why = check_variants(app, e.variants, e)
             if why:
                 bad(f"variants: {show_value(e.variants)} {why}")
         if len(out) == n0 and (e.tunables or e.variants):

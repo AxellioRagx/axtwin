@@ -338,15 +338,59 @@ def layered_problems(app: TrafficApp, entry: Any = None, line: Any = None) -> li
     return out
 
 
-def check_variants(app: TrafficApp, n: Any) -> Optional[str]:
-    """Why `n` is not a variants count `app` accepts, or None."""
+def check_variants(app: TrafficApp, n: Any, entry: Any = None, line: Any = None) -> Optional[str]:
+    """Why `n` is not a variants count `app` accepts with these layers, or
+    None. More than one variant needs every form to vary its client's first
+    message (a list or an unpinned draw in it), the planner's own condition."""
     if isinstance(n, bool) or not isinstance(n, int):
         return "is not an integer"
     if not 1 <= n <= MAX_VARIANTS:
         return f"is outside 1..{MAX_VARIANTS}"
     if n > 1 and server_first(app):
         return f"asks for variants, but {app.id} opens with a server message (PSN-150)"
+    if n > 1 and any(f.kind == "pcap" for f in app.forms):
+        return f"asks for variants, but {app.id} replays captures, which cannot vary"
+    if n > 1:
+        vals, pinned = resolve_values(app, entry, line)
+        flat = [f for f in app.forms if not first_message_varies(app, f, vals, pinned)]
+        if flat:
+            return (f"asks for variants, but nothing in {app.id}/{flat[0].name}'s first client message is "
+                    "drawn or listed, so its variants would open alike (PSN-150)")
     return None
+
+
+def other_value(value: Any, current: Any) -> Any:
+    """A value different from `current` for probing a message: another list
+    element, else a perturbed scalar."""
+    if isinstance(value, ListValue):
+        return next((x for x in value.items if x != current), current)
+    if isinstance(current, bool):
+        return not current
+    if isinstance(current, int):
+        return current + 1 if current < 1 else current - 1
+    if isinstance(current, str) and current:
+        return current[:-1] + ("0" if current[-1] != "0" else "1")
+    return current
+
+
+def first_message_varies(app: TrafficApp, form: Form, values: dict[str, Any],
+                         pinned: frozenset[str] = frozenset()) -> bool:
+    """True when a list or an unpinned draw `form` uses reaches its client's
+    first message, so its variants can open differently (T15, T17a)."""
+    from axrange.trafficgen.l7 import first_client_message
+
+    used = form_placeholders(form)
+    cands = [k for k in sorted(used) if isinstance(values.get(k), ListValue) and len(values[k].items) > 1]
+    cands += drawn_tunables(app, form, pinned)
+    if not cands:
+        return False
+    v0 = variant_values(app, form, values, 0)
+    try:
+        m0 = first_client_message(render_steps(form.program, v0))
+        return any(first_client_message(render_steps(form.program, {**v0, k: other_value(values.get(k), v0[k])})) != m0
+                   for k in cands)
+    except PartError:
+        return True                       # a render problem is reported on its own
 
 
 def form_placeholders(form: Form) -> set[str]:
@@ -737,6 +781,10 @@ def load_app(path: str | Path) -> TrafficApp:
     missing = sorted(app.placeholders() - set(tunables) - PEER_PLACEHOLDERS)
     if missing:
         raise AppSchemaError(f"placeholder(s) {missing} are neither tunables nor peer placeholders")
+    if variants > 1:
+        why = check_variants(app, variants)
+        if why and not server_first(app):
+            raise AppSchemaError(f"variants {variants} {why}")
     lists = sorted(n for n, t in tunables.items() if t.is_list)
     if (lists or variants > 1) and server_first(app):
         what = f"tunables {lists}" if lists else f"variants {variants}"

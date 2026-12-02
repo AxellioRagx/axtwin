@@ -294,7 +294,7 @@ def line_value_findings(index: int, ln: Any, persona: Any, apps: dict[str, Any])
                 out.append(make_finding("TGN-130", index=index, path=f"tunables.{app_id}.{name}",
                                         detail=f"{show_value(v)} {why}"))
         if app_id in ln.variants:
-            why = check_variants(a, ln.variants[app_id])
+            why = check_variants(a, ln.variants[app_id], _entry(persona, app_id), ln)
             if why:
                 out.append(make_finding("TGN-130", index=index, path=f"variants.{app_id}",
                                         detail=f"{show_value(ln.variants[app_id])} {why}"))
