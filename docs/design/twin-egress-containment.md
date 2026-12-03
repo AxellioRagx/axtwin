@@ -4,10 +4,12 @@
 2026-12-02 two-plane draft.
 
 - **Bug fixes (§8.1): built, committed, and applied live on dev45.**
-- **The re-architecture (§8.2: decisions D1–D12): waiting for the user's
-  sign-off.** That covers the lab-mgmt fabric, the proxy/jump host, the
-  dedicated CALDERA box, moving the router uplink to the sink, plane placement,
-  R8 and R10–R11. Nothing is cut over before sign-off.
+- **Management-plane leg (D3): built and live on dev45, 2026-12-03** (§8.3,
+  §10 step 5). lab-mgmt (`axlab0`, `10.255.240.0/24`) and `lab-proxy` exist;
+  o2-host and both XPress nodes are off corp. User go-ahead 2026-12-03 ("start
+  with management plane containment").
+- **Still for sign-off (§8.2):** D1/D6 (router uplink to the sink), D5 (the
+  dedicated CALDERA box and C2 leg), D4, D7–D12.
 - **Still open on the live twin:** `te-186106`'s four routers still bridge the
   twin onto corp. The `link_down` stopgap (§10 step 3) is staged for the
   operator to run; the session's permission layer refused it.
@@ -74,6 +76,9 @@ The brief's ground truth, re-checked, plus what the checks added.
 | V7 | **The orchestrator is `ragx-dev`** (VM 8100, `10.80.72.52`, on corp). It runs `axrange serve` and the CLI, and its `config/adapter.conf` holds the PVE API token and root SSH to dev45. The brief says o2-host is the orchestrator; on dev45, o2-host runs only the `axr-caldera` and `axr-prometheus` containers. Whether o2-host also holds PVE credentials is not yet checked (spike S5). | R9 is about CALDERA versus o2-host; the bigger crown jewel is ragx-dev itself (D2). |
 | V8 | The containers are `axr-caldera` and `axr-prometheus`. 7010/tcp, 7011/udp and 8888/tcp are published on `0.0.0.0` **and `[::]`**; 7012/tcp is exposed but not published. 9090/tcp is on `0.0.0.0` and `[::]`. | Today both the C2 contacts and the UI answer on corp, over both stacks. |
 | V9 | Native-switch D9 (`native-switches.md` §8): on OVS, `firewall=1` inserts `fwbr`/`fwln`, and the OVS port stops being `tap<vmid>i<n>`, which every SPAN mirror, `blocked` and `link_down` targets. | "`firewall=1` on twin legs" breaks capture; see D7. |
+| V11 | **S5 answered (2026-12-03): o2-host holds no PVE credentials.** No token, no `api2/json`/`:8006` reference under `/root`, `/home`, `/opt`, `/srv`, `/etc`; no private SSH keys (only `authorized_keys`). | o2-host moves to lab-mgmt as is; no rebuild. It still runs CALDERA (adversary-facing) until D5. |
+| V12 | XPress dependencies off corp: SW-B reads SW-A's store through `px.ini [axfsd] read_throttle_peer` (its `axfsd`/`axanalytics` hold `:443` to SW-A); NTP from public pools; DNS `10.80.64.2`; Grafana's update check to `34.120.177.193` (googleusercontent). SW-A also holds a passthrough **Napatech NT40E3-4** (4×10G capture card). | Only `read_throttle_peer` had to change. NTP comes from the proxy; DNS and the Grafana check are dropped by design. The Napatech is a capture input on a lab box (see §8.3). |
+| V13 | The XPress web UI builds API URLs as `${location.protocol}//${location.hostname}/…`, dropping the port. | Behind a non-443 proxy port it breaks; the proxy rewrites those two patterns (§8.3). |
 | V10 | `docs/design/attack-emulation-caldera.md`, named in the brief, does not exist. The Sandcat plant is `config_exec/render.py::render_sandcat_agent` (server = `adapter.conf` `O2_CALDERA_URL`). | n/a |
 
 ## 4. Target architecture
@@ -86,8 +91,8 @@ The brief's ground truth, re-checked, plus what the checks added.
           │ proxy / jump │  default-deny, per-backend allowlist, MFA, full log
           └──────┬───────┘  south leg: lab-mgmt          (only corp↔lab path)
                  │
-   lab-mgmt (host-internal bridge, no physical port, no corp route)
-     o2-host · Prometheus · CALDERA UI · XPress-SW-A/B mgmt · future sensors
+   lab-mgmt = axlab0, 10.255.240.0/24 (host-internal, no port, no host IP, no default route)
+     .1 lab-proxy · .10 o2-host (CALDERA, Prometheus) · .40 XPress-SW-B · .43 XPress-SW-A
                  │
           ┌──────┴───────┐  CALDERA box (dedicated VM, no PVE creds, no API route)
           │   CALDERA    │  ip_forward=0; UI on lab-mgmt; contacts on C2 IP only
@@ -196,13 +201,16 @@ another NIC does not shrink it; that is D11.
 | validator | `NET-160` (error): no `egress: true`. `NET-170` (warning): a router uplink on the corp bridge. 150 → 152 rules. | `aceb30e` |
 | adapter (host) | `apply-sdn-config` installs host containment on every apply and **fails the deploy if it doesn't install**: `disable_ipv6=1` and `forwarding=0` on every engine bridge, plus `table inet axr_contain`. That table drops anything new from an engine bridge toward the host, and anything the host would route into or out of one, for both IPv4 and IPv6. Drops are counted and rate-limit logged (`axr-contain-in`/`-fwd`). The table is replaced atomically, so it is idempotent. | `c67f774` |
 
+| adapter (host) | The host containment script installs itself (`/usr/local/sbin/axr-contain.sh`) and `axr-contain.service` (after `networking.service`), so a node reboot re-applies it. The 2026-12-03 power-outage reboot had dropped the runtime table. Also covers lab bridges (`axlab*`), which stay off the engine-bridge allowlist. | this change |
+| config_exec | A twin's Sandcat agent beacons only to `overlays.adversary[].server` or `O2_CALDERA_C2_URL`, **never** to `O2_CALDERA_URL`. That one is now the corp-side proxy, so the old fallback would have pointed twins at corp. Unset → `agent-no-server`. | this change |
+
 ### 8.2 [sign-off] Decisions
 
 | # | Decision | Recommendation |
 |---|---|---|
 | **D1** | **Router uplink to the sink:** drop `__wan__`; routers on the uplink segment default-route to the `role: sink` node; a twin with routers and no sink fails to plan; `NET-170` becomes an error; VyOS nameservers point at the twin's DNS node. | Yes, with D6 and D9. |
 | **D2** | **Where the orchestrator lives.** ragx-dev holds the PVE token and root SSH, and is on corp (V7). (a) Keep it there and harden it as a crown jewel. (b) Move orchestration to a lab-mgmt VM behind the jump, with ragx-dev driving it through the jump. | (a) for now: the hypervisor's own API is on corp regardless (D11). Revisit with D11. |
-| **D3** | **Stand up lab-mgmt + the proxy/jump host. This is the re-architecture.** lab-mgmt is a host-internal bridge (no physical port, no host IP, so the host does not route it). The proxy is a hardened VM: north leg corp, south leg lab-mgmt; reverse proxy for UIs and jump for SSH; per-backend allowlist, MFA, full logging; `ip_forward=0`. Then move o2-host, Prometheus, the CALDERA UI and XPress-SW-A/B management onto lab-mgmt. | Yes. It changes the out-of-band O2 stack and the XPress appliances' management addressing, so it needs the user's go and a maintenance window. |
+| **D3** | **[built 2026-12-03, §8.3]** **Stand up lab-mgmt + the proxy/jump host. This is the re-architecture.** lab-mgmt is a host-internal bridge (no physical port, no host IP, so the host does not route it). The proxy is a hardened VM: north leg corp, south leg lab-mgmt; reverse proxy for UIs and jump for SSH; per-backend allowlist, MFA, full logging; `ip_forward=0`. Then move o2-host, Prometheus, the CALDERA UI and XPress-SW-A/B management onto lab-mgmt. | Yes. It changes the out-of-band O2 stack and the XPress appliances' management addressing, so it needs the user's go and a maintenance window. |
 | **D4** | **Plane = tier, fail-closed** (§6.3); management components come from the lab manifest. An explicit `plane:` tag is allowed but may only say `data` in a twin. | Yes: no per-node field to forget, so it is fail-closed by construction. |
 | **D5** | **Dedicated CALDERA box (R6/R9):** a new VM, not o2-host. Leg 1 lab-mgmt (UI, reached only via the proxy); leg 2 the twin's C2 segment, wired by `tap deploy`. Contacts are published on the C2 IP only (no `0.0.0.0`/`[::]`). No PVE credentials, no route to the API (the host table already drops anything new from engine bridges; lab-mgmt carries no host IP). `firewall=1` on the C2 NIC (allow 7010–7012/8888 in, nothing out). | Yes. Its C2 NIC is not a mirror source; capture mirrors the router side of the C2 segment (V9). |
 | **D6** | **Host-only mgmt vnet for VyOS** (§6.2). | Yes, with D1. |
@@ -213,6 +221,86 @@ another NIC does not shrink it; that is D11.
 | **D11** | **Hypervisor management.** dev45's API/SSH stays on corp (nic0), behind host ACLs (allow corp only from ragx-dev and the proxy north leg). Moving it to lab-mgmt behind the jump needs a second host IP and a PVE cluster-network decision. | ACL now; relocation later. |
 | **D12** | **Boundary alerting (R12):** a small engine check (`axrange contain status`, also in `te info`) that reads the host-table counters, finds any `te-`/`tfc-`/`exr-` VM with a non-engine bridge, any engine bridge with `forwarding=1` or IPv6, and any SNAT rule, and exports them to Prometheus for an alert rule. | Yes, as one small read-only check. |
 
+### 8.3 The management-plane leg, as built (D3, 2026-12-03)
+
+Config in `o2/lab-proxy/` (templates, `lab.env`, idempotent `provision.sh`
+run from ragx-dev). Secrets live only in `~/.axrange/lab-pki` (0700, never in
+the repo): the lab CA (key included), the proxy's server cert, the `ops`
+client cert (`ops.p12` plus its password), the Prometheus basic-auth password,
+and the jump account's TOTP seed.
+
+- **lab-mgmt:** Linux bridge `axlab0` on dev45 (`/etc/network/interfaces`, PVE
+  network API). No physical port, no host IP, IPv6 off, `forwarding=0`, and
+  covered by `axr_contain`, so the host neither answers nor routes on it.
+  Members get static addresses and **no default route**, and no DNS.
+  `/etc/hosts` names the peers.
+- **lab-proxy** (VM 130, Debian 12, `onboot`). `eth0` is corp (DHCP,
+  `10.80.72.15`); `eth1` is lab `10.255.240.1`.
+  - **Forwarding:** `ip_forward=0` and IPv6 forwarding off; IPv6 is off on
+    `eth1`.
+  - **nftables, default-deny on both legs.** In from corp: 22, 8443, 8444,
+    8888, 9090. In from lab: only NTP. Out to lab: only each backend's own
+    ports (o2-host 22/8888/9090; XPress 22/443). Forward: drop. Every drop is
+    counted and logged.
+  - **Web:** nginx, one published port per backend.
+
+    | Port | Backend |
+    |---|---|
+    | 8443 | XPress-SW-B UI and `/axquery` |
+    | 8444 | XPress-SW-A UI |
+    | 8888 | CALDERA UI/API |
+    | 9090 | Prometheus |
+
+    Access needs a **client cert from the lab CA**, or the orchestrator's
+    source IP (`10.80.72.52`, which the engine's own calls come from). Then the
+    backend's own login applies; Prometheus has none, so the proxy asks for
+    basic auth (orchestrator exempt). The access log records the cert DN.
+  - **XPress UI rewrite (V13):** `sub_filter` turns `||location.hostname,` and
+    `window.location.hostname}/` into `location.host`, which keeps the port.
+  - **SSH:** a jump-only account `jump` (no shell, `PermitOpen` only the three
+    lab hosts' `:22`, no TTY or agent forwarding). It needs key + TOTP, except
+    key-only from the orchestrator. The admin account `axadmin` is reachable
+    only from the orchestrator, key-only. The guest agent stays as the
+    break-glass path.
+  - **chrony** serves time to lab-mgmt.
+  - **No credentials:** no PVE token and no orchestration keys on the proxy.
+- **o2-host** (VM 121) is now `10.255.240.10`.
+  - Network: netplan static, cloud-init network rendering disabled,
+    `ipconfig0` static to match.
+  - Time from timesyncd via the proxy.
+  - CALDERA and Prometheus are unchanged. Prometheus now scrapes the XPress
+    node_exporters (`:9101`) instead of the placeholder.
+- **XPress-SW-B / SW-A** (VMs 103/104) are now `.40` / `.43`. NetworkManager
+  is set to manual, never-default, IPv6 off, with chrony pointed at the proxy.
+  - SW-B's `read_throttle_peer` now points at `10.255.240.43`, and its
+    `axfsd`/`axanalytics` reconnected.
+  - The capture legs (`ens19` on the o2 net, SW-A's Napatech) are untouched.
+  - Pre-change copies are in `/root/axr-lab-pre-20261203/` on each node.
+- **ragx-dev:**
+  - `adapter.conf`: `O2_CALDERA_URL` and `O2_PROMETHEUS_URL` now point at
+    `https://10.80.72.15:8888` and `:9090` (backup at
+    `~/.axrange/adapter.conf.bak-20261203-pre-labmgmt`).
+  - The XPress-SW-Reader source endpoint is now
+    `https://10.80.72.15:8443/axquery`.
+  - SSH to lab hosts goes `-J jump@10.80.72.15`.
+
+**Residuals and notes:**
+- **CALDERA is still on o2-host, a lab-mgmt box.** Twins cannot reach it
+  today: there's no route, and agents now refuse without a C2 URL. D5 moves the
+  adversary-facing service onto its own box with a tapped C2 leg; until then,
+  no Sandcat beacons.
+- **XPress-SW-A snapshot `snap_20260722_autofs` still has `net0` on `vmbr0`.**
+  A rollback would put SW-A back on corp, so re-bridge after any rollback.
+- **The Napatech's physical ports** are a capture input into a lab box. They
+  should stay receive-only (SPAN/tap); cabling is outside this design.
+- **Dropped by design:** XPress Cockpit (`:9090` on SW-A) is not published. The
+  lab has no DNS or apt. Updates go through an explicit, temporary relay on the
+  proxy when needed, never a route.
+- **Rollback:** each VM's old `net0` is in `/root/axr-lab-move-20261203.log` on
+  dev45. Re-bridge it to `vmbr0`, then run `/usr/local/sbin/axr-lab-revert.sh`
+  on the XPress nodes, or restore `/root/50-cloud-init.yaml.pre-lab` on
+  o2-host.
+
 ## 9. Spikes
 
 - **S1 (D6):** VyOS on a host-only SDN vnet with SDN DHCP: does it get a lease,
@@ -220,13 +308,13 @@ another NIC does not shrink it; that is D11.
 - **S2 (D5):** a CALDERA VM with a C2 NIC on a tapped segment: does a Sandcat
   agent beacon over it, does XPress `gre-cap` climb, and does the UI still answer
   via lab-mgmt only?
-- **S3 (D3):** a proxy VM (nginx with mTLS/OIDC + an SSH jump) in front of the
+- **S3 (D3): done 2026-12-03** (built as §8.3: mTLS + backend login rather than OIDC; no IdP in the lab). Originally: a proxy VM (nginx with mTLS/OIDC + an SSH jump) in front of the
   Caldera UI, Prometheus and the XPress UI, with lab-mgmt carrying no host IP.
 - **S4 (D7):** `firewall=1` on a chokepoint NIC on dev45 with the datacenter
   firewall still off. Does the VM-level rule set apply? (PVE needs the
   datacenter switch for rule generation; if so, enable it with host input
   `ACCEPT` explicitly, so node management is not changed.)
-- **S5 (R9/V7):** does o2-host hold PVE credentials or reach `:8006`? Is it
+- **S5 (R9/V7): done 2026-12-03:** no credentials (V11). Originally: does o2-host hold PVE credentials or reach `:8006`? Is it
   safe to leave it, or must it be rebuilt clean on lab-mgmt?
 - **S6 (D10):** a Debian guest with the agent removed and devices stripped:
   does it boot and run the Sandcat unit unattended?
@@ -260,6 +348,27 @@ another NIC does not shrink it; that is D11.
    `te deploy` / `tap deploy` / `tfc deploy`, as in prior rounds. No migration
    path: the router NIC set, the `configure-router` inputs and the `plan_id` all
    change, and the planner already treats that as a fresh deploy.
+5. **[built, 2026-12-03 ~23:00 UTC] Management plane off corp (D3, §8.3).**
+   Live checks:
+   - **Old corp addresses dead:** `.10`, `.40` and `.43` answer on none of
+     22/443/8888/9090.
+   - **o2-host reaches nothing beyond lab-mgmt:** `10.80.64.1:53`, dev45
+     `:8006`/`:22`, ragx-dev `:22`, the proxy's corp `:22`, the proxy's lab
+     `:22`/`:8443` and `1.1.1.1:443` are all blocked.
+   - **Both XPress nodes:** `corp-unreachable`, no default route.
+   - **Proxy:** without a client cert from a non-orchestrator host, `:8443`
+     returns 403; with the `ops` cert it reaches the backend. SSH admin from
+     dev45 is refused.
+   - **Through the proxy from ragx-dev:**
+     - CALDERA and Prometheus `/-/ready` return 200.
+     - axquery `/api/info` on SW-B returns 200 (501 chunks).
+     - Both XPress UIs load, with the rewritten JS.
+   - **SW-B ↔ SW-A** reader sessions are up on `.43:443`.
+   - **dev45:** `axlab0` has no port and no address. `axr_contain` counted the
+     nodes' DHCP broadcasts during the move as drops, which shows it covers the
+     lab bridge.
+   - **Capture flow:** no twin was up, so `gre-cap` flow was not re-verified.
+     The capture legs were not touched; re-check at the next tap deploy.
 
 ## 11. Acceptance
 

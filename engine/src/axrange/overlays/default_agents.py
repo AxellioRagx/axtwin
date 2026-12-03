@@ -23,7 +23,7 @@ kind, in which case the default is skipped (dedup, code-review mandatory fix,
 
 Adversary (Sandcat) is a per-node OPT-IN (`node.default_agents_on: ["adversary"]`),
 not a blanket default; it now also has a te-side deploy-time path (server
-resolved at exec from the adapter's o2_endpoints["caldera"]).
+resolved at exec from the adapter's caldera_c2_url, O2_CALDERA_C2_URL; never the operator URL).
 
 Pure data/lookup helpers only -- no adapter/config_exec/planner imports (see
 the package docstring); consumed by `planner/pass1_emit.py`.

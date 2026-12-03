@@ -148,6 +148,11 @@ class AdapterConfig:
     # facing "where do I browse Loki" URL -- they usually point at the same
     # host but are not required to).
     o2_endpoints: dict[str, str] = field(default_factory=dict)
+    # The Caldera endpoint TWIN agents beacon to (`O2_CALDERA_C2_URL`): the
+    # C2 leg inside the twin (twin-egress-containment D5). Deliberately not
+    # `o2_endpoints["caldera"]`, which is the operator-facing URL (the corp
+    # proxy once lab-mgmt exists, D3). Empty -> adversary agents refuse.
+    caldera_c2_url: str = ""
 
     # O2-services register + auto-resolve (docs/WORK_ORDER_access_facts.md
     # Part B). The docker-host VM (docs/WORK_ORDER_o2_server_stack.md) is
@@ -562,6 +567,7 @@ def load_config(
         network_sensor_iface=get("NETWORK_SENSOR_IFACE", "cap-mirror"),
         loki_url=get("LOKI_URL", ""),
         o2_endpoints=o2_endpoints,
+        caldera_c2_url=get("O2_CALDERA_C2_URL", ""),
         o2_services_vmid=o2_services_vmid,
         o2_services_name=o2_services_name,
         o2_service_ports=o2_service_ports,
@@ -632,6 +638,8 @@ def example_conf_text() -> str:
         "# O2_LOKI_URL=http://10.0.0.90:3100\n"
         "# O2_PROMETHEUS_URL=http://10.0.0.90:9090\n"
         "# O2_CALDERA_URL=http://10.0.0.90:8888\n"
+        "# Twin agents beacon ONLY here (the C2 leg, never the operator URL):\n"
+        "# O2_CALDERA_C2_URL=http://10.250.0.5:8888\n"
         "# O2_WAZUH_URL=https://10.0.0.90:443\n"
         "\n"
         "# --- O2 services VM register + auto-resolve (docs/WORK_ORDER_access_facts.md\n"

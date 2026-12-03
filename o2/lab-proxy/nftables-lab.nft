@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+# lab-proxy host firewall (twin-egress-containment D3/R5): default-deny on both legs,
+# no forwarding, each lab backend reachable only on its own ports. eth0 = corp, eth1 = lab-mgmt.
+flush ruleset
+table inet axr_proxy {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state invalid drop
+    ct state established,related accept
+    iifname "eth0" tcp dport { 22, 8443, 8444, 8888, 9090 } accept
+    iifname "eth0" icmp type echo-request limit rate 5/second accept
+    iifname "eth1" ip saddr @LAB_NET@ udp dport 123 accept
+    limit rate 6/minute log prefix "axr-proxy-in " counter drop
+    counter drop
+  }
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    limit rate 6/minute log prefix "axr-proxy-fwd " counter drop
+    counter drop
+  }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    oifname "eth1" ct state established,related accept
+    oifname "eth1" ip daddr @O2_HOST_IP@ tcp dport { 22, 8888, 9090 } accept
+    oifname "eth1" ip daddr { @XPRESS_B_IP@, @XPRESS_A_IP@ } tcp dport { 22, 443 } accept
+    oifname "eth1" icmp type echo-request accept
+    oifname "eth1" limit rate 6/minute log prefix "axr-proxy-out " counter drop
+    oifname "eth1" counter drop
+  }
+}

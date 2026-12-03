@@ -654,10 +654,28 @@ def test_default_agents_off_defense_drops_the_op(manifests):
     assert {o.inputs_resolved["host_id"] for o in defense} == {"h-a"}
 
 
-def test_install_agent_adversary_server_falls_back_to_adapter_caldera():
-    fake = _FakeGA()
+def test_install_agent_adversary_never_falls_back_to_operator_caldera():
+    """Containment D3/D5: the operator URL is the corp-side proxy; a twin
+    agent pointed at it would be a twin->corp path, so it is never used."""
     be = ConfigBackend(
         AdapterConfig(o2_endpoints={"caldera": "http://10.9.9.9:8888"}),
+        rest_client=object(), guest_agent_factory=lambda client, node, **kw: _FakeGA(),
+    )
+    with pytest.raises(AdapterError) as e:
+        be.run(
+            _agent_op("adversary"),
+            {"vmid": 101, "agent_id": "red1", "agent_kind": "adversary",
+             "agent_entry": {"id": "red1"}, "server": ""},
+            _ctx(),
+        )
+    assert e.value.error_class == "agent-no-server"
+
+
+def test_install_agent_adversary_server_falls_back_to_c2_url():
+    fake = _FakeGA()
+    be = ConfigBackend(
+        AdapterConfig(o2_endpoints={"caldera": "https://proxy:8888"},
+                      caldera_c2_url="http://10.9.9.9:8888"),
         rest_client=object(), guest_agent_factory=lambda client, node, **kw: fake,
     )
     out = be.run(

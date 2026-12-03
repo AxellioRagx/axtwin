@@ -242,7 +242,32 @@ def test_host_containment_script_kills_ipv6_and_forwarding():
 
     sh = render_host_containment_script()
     assert "disable_ipv6=1" in sh and "forwarding=0" in sh
-    assert sh.rstrip().endswith("echo AXR_CONTAIN_OK")
+    assert "echo AXR_CONTAIN_OK" in sh  # printed by the installed script it runs
+    assert sh.rstrip().endswith("/bin/bash /usr/local/sbin/axr-contain.sh")
+
+
+def test_host_containment_survives_a_reboot():
+    """dev45 2026-12-03: the outage reboot dropped the runtime table. The
+    script installs itself plus a boot unit ordered after networking."""
+    from axrange.adapter_proxmox.containment import render_host_containment_script
+
+    sh = render_host_containment_script()
+    assert "/etc/systemd/system/axr-contain.service" in sh
+    assert "After=networking.service" in sh and "WantedBy=multi-user.target" in sh
+    assert "systemctl enable -q axr-contain.service" in sh
+    # the body is installed atomically (tmp + mv) before it runs
+    assert sh.index("mv -f /usr/local/sbin/axr-contain.sh.tmp") < sh.index("systemctl enable")
+
+
+def test_lab_mgmt_bridge_is_contained_but_not_an_engine_bridge():
+    """D3: lab-mgmt (`axlab*`) gets the host table and the sysctls, but a
+    data-plane NIC may never land on it, so it stays off the engine allowlist."""
+    from axrange.adapter_proxmox.containment import (
+        is_engine_bridge, render_host_containment_nft, render_host_containment_script)
+
+    assert '"axlab*"' in render_host_containment_nft()
+    assert "/sys/class/net/axlab*" in render_host_containment_script()
+    assert not is_engine_bridge("axlab0")
 
 
 def test_apply_fails_closed_when_containment_does_not_install(monkeypatch):

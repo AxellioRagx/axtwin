@@ -994,15 +994,21 @@ class ConfigBackend:
         elif kind == "adversary":
             server = str(inp.get("server") or "")
             if not server:
-                server = str(self.config.resolve_o2_endpoints().get("caldera") or "")
+                # Containment (docs/design/twin-egress-containment.md D3/D5):
+                # a twin agent beacons to the Caldera C2 endpoint ONLY
+                # (`O2_CALDERA_C2_URL`), never to the operator-facing
+                # `O2_CALDERA_URL`: that one is the corp-side proxy, and a
+                # twin host told to reach it is a twin->corp path.
+                server = str(getattr(self.config, "caldera_c2_url", "") or "")
                 if not server.startswith(("http://", "https://")):
-                    server = ""  # unresolved "(not configured ...)" sentinel
+                    server = ""
             if not server:
                 raise AdapterError(
-                    f"install-agent[{agent_id}] (adversary): no Caldera server "
-                    "configured -- set overlays.adversary[].server: (the O2 "
-                    "Caldera server is Stage B, not yet stood up; "
-                    "docs/design/08-exercise-measurement.md)",
+                    f"install-agent[{agent_id}] (adversary): no Caldera C2 "
+                    "endpoint -- set overlays.adversary[].server: or "
+                    "O2_CALDERA_C2_URL in adapter.conf (the twin-side C2 leg, "
+                    "twin-egress-containment D5); the operator O2_CALDERA_URL "
+                    "is never used for agents",
                     error_class="agent-no-server",
                 )
             script = (

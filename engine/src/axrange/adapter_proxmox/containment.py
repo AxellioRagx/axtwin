@@ -83,7 +83,22 @@ def duplicate_nat_deletions(rules: str) -> list[list[str]]:
 #: reach the hypervisor's SSH and API (observed on dev45, 2026-12-03).
 ENGINE_IFACE_GLOBS = ("tev*", "tesw_*", "tebr_*", "tfcv*", "tfcbr_*", "exrv*", "exrbr_*", "o2v*", "o2br_*")
 
+#: The lab-mgmt fabric (design D3): host-internal bridges named `axlab*`, no
+#: physical port, no host IP. Covered by the host table and the sysctls like
+#: an engine bridge, but NOT an engine bridge for `is_engine_bridge`: a
+#: data-plane NIC must never land on it (R2).
+LAB_IFACE_GLOBS = ("axlab*",)
+
+#: Every interface glob the host table and the sysctls cover.
+HOST_CONTAIN_GLOBS = ENGINE_IFACE_GLOBS + LAB_IFACE_GLOBS
+
 NFT_TABLE = "axr_contain"
+
+#: Where the node keeps the script, and the unit that re-runs it at boot. The
+#: table and sysctls are runtime state, so a node reboot would otherwise drop
+#: them (dev45, 2026-12-03: the outage reboot left the host open again).
+HOST_CONTAIN_SCRIPT = "/usr/local/sbin/axr-contain.sh"
+HOST_CONTAIN_UNIT = "axr-contain.service"
 
 
 def render_host_containment_nft() -> str:
@@ -102,7 +117,7 @@ def render_host_containment_nft() -> str:
     Idempotent and atomic: the add/delete/define sequence in one `nft -f`
     replaces the table whole, so re-running never stacks rules.
     """
-    ifs = ", ".join(f'"{g}"' for g in ENGINE_IFACE_GLOBS)
+    ifs = ", ".join(f'"{g}"' for g in HOST_CONTAIN_GLOBS)
     return (
         f"table inet {NFT_TABLE}\n"
         f"delete table inet {NFT_TABLE}\n"
@@ -124,15 +139,8 @@ def render_host_containment_nft() -> str:
     )
 
 
-def render_host_containment_script() -> str:
-    """Shell for the node: per-bridge sysctls, then the nft table.
-
-    `disable_ipv6=1` removes the host's link-local address from every engine
-    bridge, and `forwarding=0` turns off IPv4 forwarding on each (per-interface
-    flags override the global `all=0`). Both are re-run on every SDN apply,
-    because each deploy creates new bridges.
-    """
-    globs = " ".join(f"/sys/class/net/{g}" for g in ENGINE_IFACE_GLOBS)
+def _render_host_containment_body() -> str:
+    globs = " ".join(f"/sys/class/net/{g}" for g in HOST_CONTAIN_GLOBS)
     nft = render_host_containment_nft()
     return (
         "set -e\n"
@@ -146,4 +154,47 @@ def render_host_containment_script() -> str:
         f"{nft}"
         "AXR_CONTAIN_NFT\n"
         "echo AXR_CONTAIN_OK\n"
+    )
+
+
+def render_host_containment_script() -> str:
+    """Shell for the node: install the containment script and its boot unit,
+    then run it (per-bridge sysctls, then the nft table).
+
+    `disable_ipv6=1` removes the host's link-local address from every engine
+    and lab bridge, and `forwarding=0` turns off IPv4 forwarding on each
+    (per-interface flags override the global `all=0`). The script re-runs on
+    every SDN apply, because each deploy creates new bridges, and at every
+    boot via `axr-contain.service` (after `networking.service`, which brings
+    the SDN and lab bridges up), so a reboot never leaves the host open.
+    """
+    body = _render_host_containment_body()
+    unit = (
+        "[Unit]\n"
+        "Description=axrange host containment (twin-egress-containment R3/R12)\n"
+        "After=networking.service pve-cluster.service\n"
+        "Wants=networking.service\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "RemainAfterExit=yes\n"
+        f"ExecStart=/bin/bash {HOST_CONTAIN_SCRIPT}\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    return (
+        "set -e\n"
+        f"cat > {HOST_CONTAIN_SCRIPT}.tmp <<'AXR_CONTAIN_SH'\n"
+        "#!/bin/bash\n"
+        "# Managed by axrange (adapter_proxmox/containment.py); rewritten on every SDN apply.\n"
+        f"{body}"
+        "AXR_CONTAIN_SH\n"
+        f"chmod 0755 {HOST_CONTAIN_SCRIPT}.tmp && mv -f {HOST_CONTAIN_SCRIPT}.tmp {HOST_CONTAIN_SCRIPT}\n"
+        f"cat > /etc/systemd/system/{HOST_CONTAIN_UNIT} <<'AXR_CONTAIN_UNIT'\n"
+        f"{unit}"
+        "AXR_CONTAIN_UNIT\n"
+        "systemctl daemon-reload\n"
+        f"systemctl enable -q {HOST_CONTAIN_UNIT}\n"
+        f"/bin/bash {HOST_CONTAIN_SCRIPT}\n"
     )

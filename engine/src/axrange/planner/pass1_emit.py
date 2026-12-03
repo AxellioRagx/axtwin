@@ -1801,7 +1801,7 @@ def _emit_overlays(
                             "agent_kind": "adversary",
                             "host_id": host_id,
                             "agent_entry": a_entry,
-                            "server": "",  # resolved at exec from adapter o2_endpoints
+                            "server": "",  # resolved at exec from adapter O2_CALDERA_C2_URL
                             "os_family": os_family,
                         },
                         inputs_from_outputs={"vmid": (clone_id, "vmid")},

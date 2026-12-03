@@ -212,7 +212,7 @@ class Node(IRBase):
                                  # default_agents_off): allowed value "adversary" -- install
                                  # the Sandcat agent on THIS node at twin-deploy time. The
                                  # Caldera server is resolved at exec from the adapter's
-                                 # o2_endpoints["caldera"]. Never a blanket default.
+                                 # caldera_c2_url (O2_CALDERA_C2_URL). Never a blanket default.
     role: Optional[str] = None  # NEW (docs/WORK_ORDER_traffic_tier.md,
                                  # docs/design/02-twin-model.md; Authority: user,
                                  # 2026-07-24; scenario_schema_version 1->2): a
