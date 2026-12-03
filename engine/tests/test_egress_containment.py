@@ -218,3 +218,45 @@ def test_net_160_refuses_egress_true():
     hits = [f for f in res.findings if f.rule_id == "NET-160"]
     assert len(hits) == 1
     assert "lan" in hits[0].message
+
+
+# ---- host containment table (R3/R12) ------------------------------------------------
+
+def test_host_containment_nft_is_dual_stack_and_replaces_itself():
+    from axrange.adapter_proxmox.containment import render_host_containment_nft
+
+    nft = render_host_containment_nft()
+    lines = nft.splitlines()
+    # add -> delete -> define: one atomic replace, never stacked rules
+    assert lines[0] == "table inet axr_contain"
+    assert lines[1] == "delete table inet axr_contain"
+    assert "hook input" in nft and "hook forward" in nft
+    for glob in ('"tev*"', '"tesw_*"', '"tebr_*"', '"o2v*"', '"tfcv*"', '"exrv*"'):
+        assert glob in nft
+    assert "established,related accept" in nft  # GRE/ICMP replies to the host survive
+    assert "vmbr" not in nft  # the corp bridge is never named, so never filtered
+
+
+def test_host_containment_script_kills_ipv6_and_forwarding():
+    from axrange.adapter_proxmox.containment import render_host_containment_script
+
+    sh = render_host_containment_script()
+    assert "disable_ipv6=1" in sh and "forwarding=0" in sh
+    assert sh.rstrip().endswith("echo AXR_CONTAIN_OK")
+
+
+def test_apply_fails_closed_when_containment_does_not_install(monkeypatch):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "")
+    backend = RestBackend(AdapterConfig(), client=_Rest())
+    op = OpInstance(
+        op_id="p1:apply-sdn-config", op_name="apply-sdn-config", op_catalog_id="OP-NET",
+        kind=OpKind.ACTION, scope={"scenario": "demo"},
+        idempotency_class=IdempotencyClass.INFRA, inputs_resolved={},
+    )
+    ctx = ExecutionContext(plan_id="p1", deploy_id="d1",
+                           cluster=ClusterContext(default_node="px1"), placement={})
+    with pytest.raises(AdapterError) as ei:
+        backend.op_apply_sdn_config(op, op.inputs_resolved, ctx)
+    assert ei.value.error_class == "containment-violation"

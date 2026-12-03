@@ -1361,7 +1361,7 @@ def _patch_ssh(monkeypatch):
     from axrange.adapter_proxmox import ssh as ssh_mod
 
     scps: list[tuple] = []
-    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "")
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "AXR_CONTAIN_OK\n")
     monkeypatch.setattr(
         ssh_mod, "scp_to_remote",
         lambda cfg, content, path, **kw: scps.append((content, path)),
@@ -1503,7 +1503,7 @@ def test_apply_sdn_config_waits_for_reload_task(monkeypatch):
     (dev45 2026-06-18 race: start-vm 'bridge does not exist'). The UPID's node
     segment drives which node we poll."""
     from axrange.adapter_proxmox import ssh as ssh_mod
-    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "")
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "AXR_CONTAIN_OK\n")
 
     waited: list[tuple[str, str]] = []
 
@@ -1521,7 +1521,7 @@ def test_apply_sdn_config_waits_for_reload_task(monkeypatch):
     backend = RestBackend(AdapterConfig(), client=client)
     op = _net_op("apply-sdn-config", {"scenario": "demo"}, {})
     out = backend.op_apply_sdn_config(op, op.inputs_resolved, _net_ctx())
-    assert out == {"applied": True, "nat_duplicates_removed": 0}
+    assert out == {"applied": True, "nat_duplicates_removed": 0, "host_contained": True}
     # Waited on exactly the reload task, on the node from the UPID.
     assert waited == [("nodeX", "UPID:nodeX:0001:reloadnetworkall::root@pam:")]
 
@@ -1530,7 +1530,7 @@ def test_apply_sdn_config_skips_wait_when_no_upid(monkeypatch):
     """A non-UPID return (older PVE / mocked) must not break apply — fall through
     to the SSH settle/scan without a task wait."""
     from axrange.adapter_proxmox import ssh as ssh_mod
-    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "")
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "AXR_CONTAIN_OK\n")
     waited: list = []
 
     class _NoUpidRest(_RecordingRest):
@@ -1572,7 +1572,7 @@ def test_apply_sdn_config_does_cluster_wide_apply(monkeypatch):
     import axrange.adapter_proxmox.ssh as ssh_mod
     ssh_calls = []
     monkeypatch.setattr(ssh_mod, "run_ssh",
-                        lambda cfg, cmd, **kw: ssh_calls.append(cmd) or "")
+                        lambda cfg, cmd, **kw: ssh_calls.append(cmd) or "AXR_CONTAIN_OK\n")
     client = _RecordingRest()
     backend = RestBackend(AdapterConfig(), client=client)
     op = _net_op("apply-sdn-config", {"scenario": "demo"},

@@ -70,3 +70,80 @@ def duplicate_nat_deletions(rules: str) -> list[list[str]]:
         spec = shlex.split(line)[1:]  # drop "-A"; keeps "POSTROUTING ..."
         out.extend([spec] * (counts[line] - 1))
     return out
+
+
+# ---------------------------------------------------------------------------
+# Host containment (R3/R12, design §7.1): what the hypervisor itself accepts
+# from, and forwards for, the engine's bridges.
+# ---------------------------------------------------------------------------
+
+#: Interface-name globs of every engine-created bridge/vnet on a node. The
+#: host holds IPv6 link-local addresses on these by default, and sshd /
+#: pveproxy / spiceproxy listen on `::`, so a twin VM on the same L2 could
+#: reach the hypervisor's SSH and API (observed on dev45, 2026-12-03).
+ENGINE_IFACE_GLOBS = ("tev*", "tesw_*", "tebr_*", "tfcv*", "tfcbr_*", "exrv*", "exrbr_*", "o2v*", "o2br_*")
+
+NFT_TABLE = "axr_contain"
+
+
+def render_host_containment_nft() -> str:
+    """The `nft -f` text for the host containment table, dual-stack (inet).
+
+    * input: nothing NEW from an engine bridge reaches the host. Replies to
+      what the host started (the tap fabric's GRE, its ICMP errors) pass as
+      established/related.
+    * forward: the host routes nothing into or out of an engine bridge. Twin
+      traffic is L2 inside the bridges (br_netfilter is not loaded, so bridged
+      frames never reach this hook); only host-ROUTED packets match, which is
+      the class the o2 SNAT leak belonged to.
+    Every drop is counted and rate-limit logged (prefix `axr-contain`), so a
+    probe toward the host or across planes is visible (R12).
+
+    Idempotent and atomic: the add/delete/define sequence in one `nft -f`
+    replaces the table whole, so re-running never stacks rules.
+    """
+    ifs = ", ".join(f'"{g}"' for g in ENGINE_IFACE_GLOBS)
+    return (
+        f"table inet {NFT_TABLE}\n"
+        f"delete table inet {NFT_TABLE}\n"
+        f"table inet {NFT_TABLE} {{\n"
+        "  chain input {\n"
+        "    type filter hook input priority -10; policy accept;\n"
+        f"    iifname {{ {ifs} }} ct state established,related accept\n"
+        f"    iifname {{ {ifs} }} limit rate 6/minute log prefix \"axr-contain-in \" counter drop\n"
+        f"    iifname {{ {ifs} }} counter drop\n"
+        "  }\n"
+        "  chain forward {\n"
+        "    type filter hook forward priority -10; policy accept;\n"
+        f"    iifname {{ {ifs} }} limit rate 6/minute log prefix \"axr-contain-fwd \" counter drop\n"
+        f"    iifname {{ {ifs} }} counter drop\n"
+        f"    oifname {{ {ifs} }} limit rate 6/minute log prefix \"axr-contain-fwd \" counter drop\n"
+        f"    oifname {{ {ifs} }} counter drop\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+def render_host_containment_script() -> str:
+    """Shell for the node: per-bridge sysctls, then the nft table.
+
+    `disable_ipv6=1` removes the host's link-local address from every engine
+    bridge, and `forwarding=0` turns off IPv4 forwarding on each (per-interface
+    flags override the global `all=0`). Both are re-run on every SDN apply,
+    because each deploy creates new bridges.
+    """
+    globs = " ".join(f"/sys/class/net/{g}" for g in ENGINE_IFACE_GLOBS)
+    nft = render_host_containment_nft()
+    return (
+        "set -e\n"
+        f"for p in {globs}; do\n"
+        "  [ -e \"$p\" ] || continue\n"
+        "  i=$(basename \"$p\")\n"
+        "  sysctl -qw \"net.ipv6.conf.$i.disable_ipv6=1\" 2>/dev/null || true\n"
+        "  sysctl -qw \"net.ipv4.conf.$i.forwarding=0\" 2>/dev/null || true\n"
+        "done\n"
+        "nft -f - <<'AXR_CONTAIN_NFT'\n"
+        f"{nft}"
+        "AXR_CONTAIN_NFT\n"
+        "echo AXR_CONTAIN_OK\n"
+    )

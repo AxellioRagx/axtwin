@@ -30,6 +30,7 @@ from axrange.adapter_proxmox.containment import (
     WAN_NET_ID,
     duplicate_nat_deletions,
     is_engine_bridge,
+    render_host_containment_script,
 )
 from axrange.adapter_proxmox.ssh import MIRROR_TRANSPORT_MTU
 from axrange.adapter_proxmox.naming import (
@@ -690,7 +691,19 @@ exit 0
 """
         run_ssh(self.cfg, scan_cmd, timeout_s=60)
         deduped = self._dedupe_nat_postrouting()
-        return {"applied": True, "nat_duplicates_removed": deduped}
+        # Host containment (R3/R12, docs/design/twin-egress-containment.md
+        # §7.1): no IPv6 link-local and no forwarding on engine bridges, and a
+        # dual-stack nft table that drops anything new from them toward the
+        # host and anything the host would route into or out of them. FAIL
+        # CLOSED: a deploy whose host is not contained does not proceed.
+        out = run_ssh(self.cfg, render_host_containment_script(), timeout_s=60) or ""
+        if "AXR_CONTAIN_OK" not in out:
+            raise AdapterError(
+                "apply-sdn-config: the host containment table did not install "
+                f"(no AXR_CONTAIN_OK marker; output: {out[-300:]!r})",
+                error_class="containment-violation",
+            )
+        return {"applied": True, "nat_duplicates_removed": deduped, "host_contained": True}
 
     def _dedupe_nat_postrouting(self) -> int:
         """Delete stacked copies of SNAT/MASQUERADE rules in nat POSTROUTING.
