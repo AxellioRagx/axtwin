@@ -251,10 +251,26 @@ and the jump account's TOTP seed.
     | 8888 | CALDERA UI/API |
     | 9090 | Prometheus |
 
-    Access needs a **client cert from the lab CA**, or the orchestrator's
-    source IP (`10.80.72.52`, which the engine's own calls come from). Then the
-    backend's own login applies; Prometheus has none, so the proxy asks for
-    basic auth (orchestrator exempt). The access log records the cert DN.
+    Access needs one of three things:
+    - a **TOTP sign-in** (`axr-lab-auth`, added 2026-12-08), which sets a
+      12-hour, host-scoped session cookie that covers every port;
+    - a client cert from the lab CA (kept for scripts and machine clients);
+    - the orchestrator's source IP (`10.80.72.52`, which the engine's own calls
+      come from).
+
+    nginx checks each request through `auth_request`. Browsers without a
+    session go to `/axr-auth/login`; API clients get 401. Then the backend's
+    own login applies; Prometheus has none, so the sign-in is its only gate (its
+    proxy basic auth was dropped). The access log records the signed-in user or
+    the cert DN.
+  - **Sign-in service** (`o2/lab-proxy/axr_lab_auth.py`): stdlib Python on
+    `127.0.0.1:9180`, under a sandboxed systemd unit (user `axrauth`).
+    - Codes are RFC 6238, so any authenticator app works.
+    - One seed per user, in `/etc/axr-lab-proxy/users.json`. Manage with
+      `sudo axr-lab-user add|del|list <name>`; `add` prints the seed.
+    - Each code works once, and failures are rate-limited per user and per IP.
+    - Removing a user ends their sessions at the next request.
+    - The session cookie is stripped before requests reach the backends.
   - **XPress UI rewrite (V13):** `sub_filter` turns `||location.hostname,` and
     `window.location.hostname}/` into `location.host`, which keeps the port.
   - **SSH:** a jump-only account `jump` (no shell, `PermitOpen` only the three

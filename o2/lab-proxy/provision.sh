@@ -22,14 +22,11 @@ render() {
       -e "s|@ORCHESTRATOR_RE@|$orch_re|g" "$here/$1" > "$work/$1"
   if grep -q '@[A-Z_]*@' "$work/$1"; then echo "unrendered token in $1" >&2; exit 2; fi
 }
-for f in nginx-lab.conf nftables-lab.nft sshd-lab.conf chrony-lab.conf sysctl-lab.conf; do render "$f"; done
+for f in nginx-lab.conf nftables-lab.nft sshd-lab.conf chrony-lab.conf sysctl-lab.conf \
+         snippets-axr-lab-auth.conf snippets-axr-lab-backend.conf snippets-axr-lab-xpress-ui.conf; do render "$f"; done
+cp "$here/axr_lab_auth.py" "$here/axr-lab-auth.service" "$work/"
 cp "$pki/ca.crt" "$pki/proxy.crt" "$pki/proxy.key" "$work/"
 
-# Prometheus basic-auth password (the backend has no login of its own).
-if [ ! -f "$pki/prometheus.password" ]; then
-  (umask 077; openssl rand -base64 18 | tr -d '/+=' > "$pki/prometheus.password")
-fi
-cp "$pki/prometheus.password" "$work/"
 cp "$HOME/.ssh/id_ed25519.pub" "$work/jump.pub"
 
 ssh_p() { ssh -o BatchMode=yes "axadmin@$proxy" "$@"; }
@@ -41,8 +38,21 @@ s=/tmp/axr-lab
 install -d -m 0750 -o root -g www-data /etc/axr-lab-proxy
 install -m 0644 $s/ca.crt $s/proxy.crt /etc/axr-lab-proxy/
 install -m 0640 -g www-data $s/proxy.key /etc/axr-lab-proxy/proxy.key
-htpasswd -iBc /etc/axr-lab-proxy/prometheus.htpasswd ops < $s/prometheus.password 2>/dev/null
-chgrp www-data /etc/axr-lab-proxy/prometheus.htpasswd; chmod 0640 /etc/axr-lab-proxy/prometheus.htpasswd
+rm -f /etc/axr-lab-proxy/prometheus.htpasswd   # replaced by the TOTP sign-in
+
+# TOTP sign-in service (users live in /etc/axr-lab-proxy/users.json, never overwritten here).
+id axrauth >/dev/null 2>&1 || useradd --system --no-create-home -s /usr/sbin/nologin axrauth
+install -d -m 0755 /usr/local/lib/axr-lab-auth
+install -m 0644 $s/axr_lab_auth.py /usr/local/lib/axr-lab-auth/axr_lab_auth.py
+printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/lib/axr-lab-auth/axr_lab_auth.py user "$@"\n' > /usr/local/sbin/axr-lab-user
+chmod 0750 /usr/local/sbin/axr-lab-user
+[ -f /etc/axr-lab-proxy/users.json ] || { echo '{}' > /etc/axr-lab-proxy/users.json; }
+chown root:axrauth /etc/axr-lab-proxy/users.json; chmod 0640 /etc/axr-lab-proxy/users.json
+chmod 0751 /etc/axr-lab-proxy
+install -m 0644 $s/axr-lab-auth.service /etc/systemd/system/axr-lab-auth.service
+systemctl daemon-reload
+systemctl enable -q axr-lab-auth
+systemctl restart axr-lab-auth
 
 # sysctl first: no forwarding, no IPv6 on the lab leg.
 install -m 0644 $s/sysctl-lab.conf /etc/sysctl.d/90-axr-lab.conf
@@ -60,6 +70,9 @@ systemctl restart chrony
 
 # nginx: only our site.
 rm -f /etc/nginx/sites-enabled/default
+install -m 0644 $s/snippets-axr-lab-auth.conf /etc/nginx/snippets/axr-lab-auth.conf
+install -m 0644 $s/snippets-axr-lab-backend.conf /etc/nginx/snippets/axr-lab-backend.conf
+install -m 0644 $s/snippets-axr-lab-xpress-ui.conf /etc/nginx/snippets/axr-lab-xpress-ui.conf
 install -m 0644 $s/nginx-lab.conf /etc/nginx/conf.d/axr-lab.conf
 nginx -t -q
 systemctl reload-or-restart nginx
@@ -97,4 +110,4 @@ if [ ! -s "$pki/jump.totp" ]; then
     && [ -s "$pki/jump.totp.tmp" ] && mv -f "$pki/jump.totp.tmp" "$pki/jump.totp" \
     || { rm -f "$pki/jump.totp.tmp"; echo "could not fetch the jump TOTP seed; re-run" >&2; exit 3; }
 fi
-echo "provisioned $proxy; secrets in $pki (prometheus.password, jump.totp, ops.p12[.password])"
+echo "provisioned $proxy; secrets in $pki (jump.totp, ops.p12[.password]); web users: ssh axadmin@$proxy sudo axr-lab-user add|del|list <name>"
