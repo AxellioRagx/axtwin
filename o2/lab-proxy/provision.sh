@@ -89,7 +89,12 @@ echo AXR_LAB_PROXY_OK
 REMOTE
 
 # The TOTP seed goes to the operator's PKI dir, never the repo.
-if [ ! -f "$pki/jump.totp" ]; then
-  ssh_p 'sudo head -1 /home/jump/.google_authenticator' | (umask 077; cat > "$pki/jump.totp")
+# Fetched to a temp file and kept only if non-empty: a failed fetch must never leave an
+# empty seed behind that later runs then skip (2026-12-08: the first run hit the sshd
+# reload race, and the operator enrolled an empty secret).
+if [ ! -s "$pki/jump.totp" ]; then
+  (umask 077; ssh_p 'sudo head -1 /home/jump/.google_authenticator' > "$pki/jump.totp.tmp") \
+    && [ -s "$pki/jump.totp.tmp" ] && mv -f "$pki/jump.totp.tmp" "$pki/jump.totp" \
+    || { rm -f "$pki/jump.totp.tmp"; echo "could not fetch the jump TOTP seed; re-run" >&2; exit 3; }
 fi
 echo "provisioned $proxy; secrets in $pki (prometheus.password, jump.totp, ops.p12[.password])"
