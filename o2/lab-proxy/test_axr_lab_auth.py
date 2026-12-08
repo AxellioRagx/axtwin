@@ -77,3 +77,12 @@ def test_session_key_survives_restart(auth, tmp_path):
                                       ("https://evil.com", "/"), ("/\\evil.com", "/"), ("", "/")])
 def test_safe_next(nxt, want):
     assert a.safe_next(nxt) == want
+
+
+@pytest.mark.parametrize("typed", ["005 924", " 005924 ", "005-924", "005\u00a0924"])
+def test_code_with_display_spacing_is_accepted(auth, typed):
+    assert auth.login("alice", typed, "ip", 1234567890)[0]
+
+
+def test_form_does_not_truncate_a_pasted_spaced_code():
+    assert 'maxlength="6"' not in a.PAGE and "pattern=" not in a.PAGE

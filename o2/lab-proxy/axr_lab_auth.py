@@ -62,7 +62,9 @@ def totp(seed: str, step: int) -> str:
 
 def match_step(seed: str, code: str, now: float) -> int | None:
     """The time step `code` matches within the window, or None."""
-    code = (code or "").strip()
+    # Apps display "123 456" and copy it with the space (Microsoft Authenticator); accept
+    # spaces and dashes anywhere.
+    code = "".join(ch for ch in (code or "") if ch not in " \t-\u00a0\u2009\u202f")
     if len(code) != 6 or not code.isdigit():
         return None
     cur = int(now) // STEP_S
@@ -167,7 +169,7 @@ button{{margin-top:18px;width:100%;padding:9px;font-size:15px}}.e{{color:#b00020
 <body><form method="post" action="/axr-auth/login"><h1>axrange lab</h1><p>Sign in with your user name and the 6-digit code from your authenticator app.</p>
 <input type="hidden" name="next" value="{next}">
 <label for="u">User</label><input id="u" name="user" autocomplete="username" required autofocus value="{user}">
-<label for="c">Code</label><input id="c" name="code" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="one-time-code" required>
+<label for="c">Code</label><input id="c" name="code" inputmode="numeric" maxlength="12" autocomplete="one-time-code" required>
 <button type="submit">Sign in</button>{err}</form></body></html>"""
 
 
