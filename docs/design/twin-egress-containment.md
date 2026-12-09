@@ -370,6 +370,16 @@ copies of web users' seeds for enrollment (`web-<user>.totp`).
 - libvirt: refuses the mgmt zone (that adapter builds no DHCP); its Debian
   routers take the forwarding-only path.
 
+**Live check (dev45, 2026-12-09, `te-f89d20`, twin `d1verify`):** a sink
+(`internet-sink`, answering 8.8.8.0/24 and 1.1.1.0/24 locally), core-1 and
+agg-1 (VyOS, OSPF area 0), web01 on the LAN. Deploy completed. No NIC on
+`vmbr0`; both routers' eth0 on `tem1b047` with SDN reservations (DHCP rule
+counted 8 packets). core-1: static default via the sink, no masquerade;
+agg-1: default learned by OSPF. web01 traceroute to 8.8.8.8: agg-1, core-1,
+sink. From web01 and both routers: 9.9.9.9, dev45, the corp gateway,
+ragx-dev, the lab proxy and the mgmt gateway all unreachable. Not covered:
+capture (the twin had no tap tier).
+
 **Catalog impact:**
 
 - corp-twin, corp-twin-devlab, svc-engines: `egress.phase` provision →
