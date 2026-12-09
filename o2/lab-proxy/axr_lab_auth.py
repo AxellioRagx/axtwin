@@ -74,6 +74,22 @@ def match_step(seed: str, code: str, now: float) -> int | None:
     return None
 
 
+def diagnose(seed: str | None, code: str, now: float, last: int) -> str:
+    """Why a code failed, for the log; never the code itself."""
+    if seed is None:
+        return "unknown-user"
+    code = "".join(ch for ch in (code or "") if ch not in " \t-\u00a0\u2009\u202f")
+    if len(code) != 6 or not code.isdigit():
+        return f"bad-format(len={len(code)},digits={code.isdigit()})"
+    cur = int(now) // STEP_S
+    for off in range(-20, 21):
+        if hmac.compare_digest(totp(seed, cur + off), code):
+            if abs(off) <= WINDOW:
+                return "replay" if cur + off <= last else "ok?"
+            return f"clock-skew({off * STEP_S:+d}s)"
+    return "no-match(wrong seed/entry, or skew >10 min)"
+
+
 def new_seed() -> str:
     return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
 
@@ -146,6 +162,8 @@ class Auth:
             if step is None or step <= self.last_step.get(user, -1):
                 self.fails.setdefault("u:" + user, []).append(now)
                 self.fails.setdefault("ip:" + ip, []).append(now)
+                why = diagnose(rec["totp"] if rec else None, code, now, self.last_step.get(user, -1))
+                print(f"login-fail user={user!r} ip={ip} reason={why}", flush=True)
                 return False, "Invalid user or code."
             self.last_step[user] = step
             return True, make_token(self.key, user, now)

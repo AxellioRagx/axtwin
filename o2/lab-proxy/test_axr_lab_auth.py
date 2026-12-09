@@ -86,3 +86,12 @@ def test_code_with_display_spacing_is_accepted(auth, typed):
 
 def test_form_does_not_truncate_a_pasted_spaced_code():
     assert 'maxlength="6"' not in a.PAGE and "pattern=" not in a.PAGE
+
+
+def test_diagnose_reasons():
+    now = 1234567890
+    assert a.diagnose(None, "1", now, -1) == "unknown-user"
+    assert a.diagnose(RFC_SEED, "12345", now, -1).startswith("bad-format")
+    assert a.diagnose(RFC_SEED, a.totp(RFC_SEED, now // 30 + 4), now, -1) == "clock-skew(+120s)"
+    assert a.diagnose(RFC_SEED, "005924", now, now // 30) == "replay"
+    assert a.diagnose(RFC_SEED, "000000", now, -1).startswith("no-match")
