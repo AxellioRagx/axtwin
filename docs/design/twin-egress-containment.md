@@ -8,11 +8,16 @@
   §10 step 5). lab-mgmt (`axlab0`, `10.255.240.0/24`) and `lab-proxy` exist;
   o2-host and both XPress nodes are off corp. User go-ahead 2026-12-03 ("start
   with management plane containment").
-- **Still for sign-off (§8.2):** D1/D6 (router uplink to the sink), D5 (the
-  dedicated CALDERA box and C2 leg), D4, D7–D12.
-- **Still open on the live twin:** `te-186106`'s four routers still bridge the
-  twin onto corp. The `link_down` stopgap (§10 step 3) is staged for the
-  operator to run; the session's permission layer refused it.
+- **Data-plane leg (D1 + D6): built 2026-12-09** (§8.4). Routers uplink to
+  the twin's own sink segment; no router NIC lands on a host bridge; VyOS is
+  managed over a per-twin host-only DHCP vnet through the node. User go-ahead
+  2026-12-09 ("move on to the data-plane leg", then "go ahead").
+- **Still for sign-off (§8.2):** D5 (the dedicated CALDERA box and C2 leg),
+  D4, D7–D12. D9 (baked images) is now a hard dependency: a twin that
+  installs packages at deploy time has no way to reach a package mirror.
+- **The old live twin:** `te-186106` (deployed before D1) is down; its plan
+  cannot be resumed (the adapter refuses its `__wan__` legs and pre-D1
+  router inputs). Redeploy fresh (§10 step 4).
 
 Each item below is marked **[ship]** (bug fix, built) or **[sign-off]**
 (contract change).
@@ -208,12 +213,12 @@ another NIC does not shrink it; that is D11.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| **D1** | **Router uplink to the sink:** drop `__wan__`; routers on the uplink segment default-route to the `role: sink` node; a twin with routers and no sink fails to plan; `NET-170` becomes an error; VyOS nameservers point at the twin's DNS node. | Yes, with D6 and D9. |
+| **D1** | **[built 2026-12-09, §8.4]** **Router uplink to the sink:** drop `__wan__`; routers on the uplink segment default-route to the `role: sink` node; a twin with routers and no sink fails to plan; `NET-170` becomes an error; VyOS nameservers point at the twin's DNS node. | Yes, with D6 and D9. |
 | **D2** | **Where the orchestrator lives.** ragx-dev holds the PVE token and root SSH, and is on corp (V7). (a) Keep it there and harden it as a crown jewel. (b) Move orchestration to a lab-mgmt VM behind the jump, with ragx-dev driving it through the jump. | (a) for now: the hypervisor's own API is on corp regardless (D11). Revisit with D11. |
 | **D3** | **[built 2026-12-03, §8.3]** **Stand up lab-mgmt + the proxy/jump host. This is the re-architecture.** lab-mgmt is a host-internal bridge (no physical port, no host IP, so the host does not route it). The proxy is a hardened VM: north leg corp, south leg lab-mgmt; reverse proxy for UIs and jump for SSH; per-backend allowlist, MFA, full logging; `ip_forward=0`. Then move o2-host, Prometheus, the CALDERA UI and XPress-SW-A/B management onto lab-mgmt. | Yes. It changes the out-of-band O2 stack and the XPress appliances' management addressing, so it needs the user's go and a maintenance window. |
 | **D4** | **Plane = tier, fail-closed** (§6.3); management components come from the lab manifest. An explicit `plane:` tag is allowed but may only say `data` in a twin. | Yes: no per-node field to forget, so it is fail-closed by construction. |
 | **D5** | **Dedicated CALDERA box (R6/R9):** a new VM, not o2-host. Leg 1 lab-mgmt (UI, reached only via the proxy); leg 2 the twin's C2 segment, wired by `tap deploy`. Contacts are published on the C2 IP only (no `0.0.0.0`/`[::]`). No PVE credentials, no route to the API (the host table already drops anything new from engine bridges; lab-mgmt carries no host IP). `firewall=1` on the C2 NIC (allow 7010–7012/8888 in, nothing out). | Yes. Its C2 NIC is not a mirror source; capture mirrors the router side of the C2 segment (V9). |
-| **D6** | **Host-only mgmt vnet for VyOS** (§6.2). | Yes, with D1. |
+| **D6** | **[built 2026-12-09, §8.4]** **Host-only mgmt vnet for VyOS** (§6.2). | Yes, with D1. |
 | **D7** | **Firewall model.** The brief: enable `pve-firewall` plus `firewall=1` on twin legs. That breaks every tap (V9), and enabling the datacenter firewall changes the hypervisor's input policy cluster-wide. Proposal: the **host table** (built) as the hypervisor and forwarding guard; `firewall=1` **only on the chokepoint VMs' legs** (proxy, CALDERA C2 NIC), which are not mirror sources; **no** `firewall=1` on twin-internal legs. Under the threat model those legs carry no corp or lab path once R1/R2 hold. | Proposal as stated. If the user wants per-NIC filtering on twin legs as well, that is a tap-fabric rework (mirror `fwln` ports) plus a capture re-verify. |
 | **D8** | **R8 restated** (§7): no physical port on any engine or lab-mgmt bridge, enforced at apply time; `nic1/2/3` only for R7. | Yes. |
 | **D9** | **Packages under sink mode:** bake each twin's package set into image profiles (`catalog/image-profiles.yaml`), so deploy installs nothing. | Yes (the user chose this 2026-12-02). Needs an image-build round per profile. |
@@ -317,10 +322,79 @@ copies of web users' seeds for enrollment (`web-<user>.totp`).
   on the XPress nodes, or restore `/root/50-cloud-init.yaml.pre-lab` on
   o2-host.
 
+### 8.4 The data-plane leg, as built (D1 + D6, 2026-12-09)
+
+**D1, the sink uplink** (`planner/uplink.py`, `pass1_emit`):
+
+- No `__wan__` leg is emitted; `attach-vm-to-vnet` has no exception left (a
+  router NIC on `vmbr0` is a `containment-violation`).
+- A sink is any node with `role: sink`, `internet-sink` or
+  `internet-sink-<n>`. The egress block's sink resolution uses the same test.
+- An **edge** router (a leg on a sink segment) gets `0.0.0.0/0` via the sink
+  and, when it runs OSPF/IS-IS, `default-information originate`. A Debian
+  router behind it defaults via the neighbour that starts its derived path to
+  the sink segment. A router that authored its own default keeps it.
+- VyOS name servers are the sink(s) (authoritative for the twin's world).
+- Routers masquerade nothing. Debian: `ROUTER_FORWARD_SCRIPT` (forwarding
+  only). VyOS: no `nat source`, and the mgmt lease's default is refused.
+- `egress: provision` is refused at plan time (it opens real egress over an
+  uplink that no longer exists; bake packages, D9). `measure` is validated
+  (its sink must resolve) and carried by the topology; no in-guest phase
+  engine is installed, so the router row carries no `egress` input and the
+  tap/tfc containment gate has nothing to read. Deploys made before D1 keep
+  their recorded posture and gate as before.
+- **Deviation from the D1 text:** a twin with routers and **no sink still
+  plans**; its routers just get no default route (contained: nothing to reach).
+  `NET-170` is a **warning** saying so. Refusing it would have stopped 13
+  catalog twins, three legacy archetypes and much of the test corpus from
+  planning without making any twin more contained. Tightening it to an error
+  is a one-line change if wanted.
+
+**D6, the VyOS management leg**:
+
+- Per twin: zone `tez<5hex>` (Simple, `dhcp=dnsmasq`, `ipam=pve`), vnet
+  `tem<5hex>` (the reserved net id `__mgmt__`), subnet: one /24 of
+  `100.64.0.0/10` picked from the plan id, stepped past any twin segment;
+  gateway `.1` on the host, DHCP `.10`–`.250`, no SNAT. Both shapes match
+  `is_te_zone`/`is_te_vnet`, so teardown and `is_engine_bridge` cover them.
+- `create-sdn-zone` preflights the node: dnsmasq installed, `dnsmasq.service`
+  not running (it would answer on corp). `create-subnet` refuses a CIDR the
+  node already holds on another interface.
+- Host table: `iifname "tem*" udp sport 68 udp dport 67 accept` is the one
+  opening; SSH to a router is host-initiated, so its replies are established.
+- VyOS eth0 (net0) sits on it; the engine finds the lease by `arp-scan` on
+  the mgmt bridge and SSHes through the node (`ProxyCommand`, so the hop uses
+  the operator key too).
+- The mgmt leg is never published: the inventory skips `__mgmt__`, so no tap
+  scope, fidelity row or reader sees it; pass 3 treats it like `__wan__`.
+- libvirt: refuses the mgmt zone (that adapter builds no DHCP); its Debian
+  routers take the forwarding-only path.
+
+**Catalog impact:**
+
+- corp-twin, corp-twin-devlab, svc-engines: `egress.phase` provision →
+  measure. Untracked local twins still declaring `provision` (corp-tree,
+  corp-twin-native) now fail to plan with the D1/D9 message.
+- `perimeter: wan` / `tap: wan` / `wan-perimeter` resolve to nothing on a D1
+  deploy and the tap plan refuses; tap the sink segment's `<seg>-perimeter`
+  instead. Only corp-enterprise's `gw-span.yaml` uses it (and that twin has
+  no sink).
+- Every twin that installs packages at deploy time (most of the catalog)
+  fails its `provision-app` until its image profile bakes them in (D9).
+
 ## 9. Spikes
 
-- **S1 (D6):** VyOS on a host-only SDN vnet with SDN DHCP: does it get a lease,
-  and does `ProxyJump` reach it?
+- **S1 (D6): done 2026-12-09.** VyOS (template 9353) on a host-only SDN vnet
+  with SDN DHCP got its lease, `ProxyJump` through dev45 reached it, and from
+  it the host (`:22/:53/:8006`), dev45's corp address, the corp gateway,
+  ragx-dev, the lab proxy and `1.1.1.1` were all unreachable. Findings that
+  shaped the build: PVE SDN DHCP serves reservations only (IPAM writes one at
+  VM start); the host table must admit DHCP (dnsmasq receives on an ordinary
+  socket; 2 requests counted); the lease's router option gives VyOS a default
+  via the host, refused with `dhcp-options no-default-route`; an SDN apply
+  sets `forwarding=1` and IPv6 on the new bridge, which the engine's
+  post-apply containment run resets. dnsmasq was installed on dev45 for it
+  (`dnsmasq.service` masked first, so it never listened on corp).
 - **S2 (D5):** a CALDERA VM with a C2 NIC on a tapped segment: does a Sandcat
   agent beacon over it, does XPress `gre-cap` climb, and does the UI still answer
   via lab-mgmt only?

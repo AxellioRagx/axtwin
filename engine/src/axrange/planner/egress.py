@@ -113,7 +113,12 @@ def _resolve_sink_ip(ir: IR, named: Optional[str]) -> str:
         candidates = matches
         subject = f"node {named!r}"
     else:
-        candidates = [n for n in nodes if _node_role(n) == SINK_ROLE]
+        # The same sink test the D1 uplink uses (`planner.uplink.is_sink_node`):
+        # `sink`, `internet-sink`, `internet-sink-<n>`, so the declaration and
+        # the routers' default route can never disagree about which node it is.
+        from axrange.planner.uplink import is_sink_node
+
+        candidates = [n for n in nodes if is_sink_node(n)]
         subject = f"the twin's `role: {SINK_ROLE}` node"
         if not candidates:
             raise EgressDeclarationError(
