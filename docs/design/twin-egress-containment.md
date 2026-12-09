@@ -404,9 +404,19 @@ capture (the twin had no tap tier).
   (which held `AXRANGE_API_TOKEN`, an orchestrator credential) are gone. No
   PVE credentials, no private keys (checked).
 - `ip_forward=0`: Docker runs with `iptables:false`, no bridge; Caldera uses
-  host networking, so nothing needs forwarding. nftables: contacts
-  (`8888/tcp`, `7010/tcp`, `7011/udp`) on `c2*` interfaces only; `output`
-  rejects anything new. From the box, the twin's sink, router and host,
+  host networking, so nothing needs forwarding. nftables: `c2*` interfaces
+  reach only the agent filter (`8889`); `output` rejects anything new.
+- **Agent filter** (`o2/caldera-c2/c2-filter.py`, added 2026-12-09 after a
+  twin logged into Caldera with `red/admin` over its leg): Caldera serves its
+  UI, admin API and HTTP contact on one port, so the twin legs never see
+  `8888`. The filter passes `POST /beacon`, `GET`/`POST /file/download` and
+  `POST /file/upload` to Caldera on loopback, strips cookies and the `KEY`
+  header, and answers everything else 404. The C2 URL is
+  `http://<leg>:8889`.
+- **Caldera locked down:** runs `--environment local` instead of
+  `--insecure`; generated passwords for `red`/`admin`/`blue` and new API
+  keys (`~/.axrange/lab-pki/caldera.env` on ragx-dev); the unused contacts'
+  secrets replaced. Applied by `o2/caldera-c2/apply.sh`. From the box, the twin's sink, router and host,
   o2-host, the proxy, and dev45 `:8006`/`:22` were all refused.
 - o2-host's Caldera is stopped (restart `no`, out of `services.env`); its
   data moved with the clone. Rollback in `o2/caldera-c2/README.md`.
@@ -434,6 +444,8 @@ capture (the twin had no tap tier).
   (unchanged). libvirt: always that fallback.
 - The leg NIC is not published or tapped; capture sees C2 traffic on the
   router side of the sink segment (V9), as S2 showed.
+
+**Filter live (dev45, `te-07f5f5`, 2026-12-09):** from web01, Caldera's 8888 unreachable; on 8889 the UI, `/enter` with red/admin, the API with and without a `KEY` header, and a beacon with a query string all 404; 7010/7012/8022/2222/22 blocked; the engine-planted agent beaconed via `:8889` and registered; beacons to `10.250.0.5.8889` in the GRE stream to XPress-SW-A. A full `te destroy` removed the leg before the vnets. Proxy: default logins and `ADMIN123` refused; the new ones work.
 
 **Live (dev45, `te-f89d20`):** `te deploy --update` adding `default_agents_on:
 [adversary]` to web01 attached `net1` on `tev4733b`, and the engine-installed

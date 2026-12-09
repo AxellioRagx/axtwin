@@ -1134,7 +1134,9 @@ exit 0
             raise AdapterError(
                 f"attach-c2-leg: bad leg address input: {exc}", error_class="adapter-input"
             ) from exc
-        port = int(inp.get("port") or 8888)
+        from axrange.planner.uplink import C2_PORT
+
+        port = int(inp.get("port") or C2_PORT)
         node = ctx.cluster.default_node
         cfg_path = f"/nodes/{node}/qemu/{box}/config"
         vm_cfg = self.client.request("GET", cfg_path) or {}

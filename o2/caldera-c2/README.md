@@ -10,13 +10,23 @@ hypervisor, corp, or the rest of lab-mgmt. Design:
 | VM | dev45 vmid **122** `caldera-c2` (2 vCPU, 4 GiB), a clone of o2-host (121) |
 | lab-mgmt leg | `eth0` `10.255.240.11/24` on `axlab0`; no default route, no DNS |
 | UI | `https://10.80.72.15:8888` (lab proxy, TOTP sign-in); the box admits `:8888` and `:22` from the proxy only |
+| logins | `red`, `admin`, `blue` with generated passwords, API keys likewise: `~/.axrange/lab-pki/caldera.env` on ragx-dev (0600). Caldera runs `--environment local` (its `conf/local.yml`), never `--insecure` |
 | twin legs | one `c2<vnet>` NIC per twin with adversary agents, on its sink segment, added and removed by the engine (`attach-c2-leg`, teardown) |
-| contacts | `:8888` (HTTP, Sandcat), `:7010/tcp`, `:7011/udp`, on `c2*` only |
+| agent filter | `:8889` on `c2*` only (`c2-filter.py`, container `axr-c2-filter`, as nobody, read-only): passes `POST /beacon`, `GET`/`POST /file/download`, `POST /file/upload` to Caldera on loopback, strips cookies and the `KEY` header, answers anything else 404. Caldera's own `:8888` (UI, API and contact on one port) is never reachable from a twin |
 | forwarding | `ip_forward=0`; Docker runs with `iptables:false`, no bridge; Caldera uses host networking |
 | outbound | replies only (nftables `output` rejects anything new) |
 
 The engine finds the box through `O2_CALDERA_C2_VMID=122` in `adapter.conf`,
 which also protects it from every destroy.
+
+## Apply changes (idempotent)
+
+From ragx-dev: `o2/caldera-c2/apply.sh` (default vmid 122). It ships `setup.sh`,
+`lockdown.sh` and `c2-filter.py` to `/opt/axr-c2` through dev45's guest agent,
+writes Caldera's `local.yml` from `~/.axrange/lab-pki/caldera.env` (generated on
+the first run; delete it and re-run to rotate), and runs `setup.sh`. The
+secrets pass through dev45's and the box's process list for the length of the
+call.
 
 ## Rebuild
 
@@ -32,17 +42,8 @@ From the orchestrator, as root on dev45 (`ssh root@10.80.76.108`):
    qm start 122
    ```
 
-2. Copy `setup.sh` in and run it through the guest agent, with the clone's
-   `net0` MAC (`qm config 122`) and the addresses from
-   `o2/lab-proxy/lab.env`:
-
-   ```sh
-   B=$(base64 -w0 setup.sh)
-   qm guest exec 122 --timeout 300 -- sh -c "echo $B | base64 -d > /root/setup.sh && \
-     C2_LAB_IP=10.255.240.11 C2_LAB_MAC=<mac> PROXY_LAB_IP=10.255.240.1 sh /root/setup.sh"
-   ```
-
-   It removes everything that isn't Caldera (Prometheus, the o2 compose tree,
+2. From ragx-dev, run `o2/caldera-c2/apply.sh 122`. It takes the clone's
+   `net0` MAC and the addresses from `o2/lab-proxy/lab.env`. `setup.sh` removes everything that isn't Caldera (Prometheus, the o2 compose tree,
    `observability.conf` with its `AXRANGE_API_TOKEN`), installs
    `axr-c2.service` and the firewall, and keeps Caldera's data and conf volumes.
 

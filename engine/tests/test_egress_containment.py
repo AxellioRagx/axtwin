@@ -605,6 +605,7 @@ def test_d5_plans_a_c2_leg_and_points_the_agents_at_it():
     assert leg.scope == {"net": "internet"}
     assert leg.inputs_resolved["c2_ip"] == "10.250.0.5"
     assert leg.inputs_resolved["gateway"] == "10.250.0.1"
+    assert leg.inputs_resolved["port"] == 8889  # the agent filter, never Caldera's 8888
     assert leg.inputs_from_outputs["vnet_id"][0].endswith("create-vnet[internet]")
     agents = [o for o in plan.ops.values() if o.op_name == "install-agent"
               and o.inputs_resolved.get("agent_kind") == "adversary"]
@@ -659,7 +660,7 @@ class _FakeGA:
 
 def _c2_op(vnet):
     inputs = {"vnet_id": vnet, "net_id": "internet", "c2_ip": "10.250.0.5",
-              "prefix": 24, "gateway": "10.250.0.1", "port": 8888}
+              "prefix": 24, "gateway": "10.250.0.1", "port": 8889}
     return _op("attach-c2-leg", {"net": "internet"}, inputs), inputs
 
 
@@ -682,7 +683,7 @@ def test_c2_leg_hotplugs_a_nic_and_configures_the_box(monkeypatch):
     backend = RestBackend(AdapterConfig(caldera_c2_vmid=122), client=client)
     op, inp = _c2_op(vnet)
     out = backend.op_attach_c2_leg(op, inp, _ctx())
-    assert out == {"c2_url": "http://10.250.0.5:8888", "c2_vmid": 122, "c2_nic": "net1",
+    assert out == {"c2_url": "http://10.250.0.5:8889", "c2_vmid": 122, "c2_nic": "net1",
                    "c2_iface": f"c2{vnet}", "c2_vnet": vnet}
     put = next(c for c in client.calls if c[0] == "PUT")
     assert put[1] == "/nodes/px1/qemu/122/config"

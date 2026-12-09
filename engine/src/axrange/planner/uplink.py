@@ -132,7 +132,9 @@ def mgmt_subnet(plan_id: str, segment_cidrs: Iterable[str]) -> dict[str, Any]:
 #: The C2 box's host number on the sink segment when it is free (the doc's
 #: `O2_CALDERA_C2_URL=http://10.250.0.5:8888` example); stepped past any taken one.
 C2_HOST_OFFSET = 5
-C2_PORT = 8888
+#: The box's agent filter (o2/caldera-c2/c2-filter.py), not Caldera's own 8888,
+#: which also serves the UI and admin API and answers only the lab proxy.
+C2_PORT = 8889
 
 
 def c2_leg(nodes: Iterable[Any], cidr_of: dict[str, str]) -> dict[str, Any] | None:
