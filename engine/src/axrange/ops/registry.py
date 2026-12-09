@@ -578,6 +578,41 @@ _OPS: list[OpDefinition] = [
         timeout="60s",
         redo_on=("nodes[*].net", "nodes[*].nets", "links[*]"),
     ),
+    # ---- twin-egress-containment D5 (2026-12-09) ----------------------------
+    OpDefinition(
+        id="OP-NET-090",
+        name="attach-c2-leg",
+        kind=OpKind.ACTION,
+        description=(
+            "Join the dedicated CALDERA box (adapter O2_CALDERA_C2_VMID) to this "
+            "twin's sink segment: one NIC on the segment's vnet, the address "
+            "`c2_ip`, replies back through `gateway` (the edge router). Its "
+            "`c2_url` is the server every adversary agent of the twin beacons "
+            "to. No box configured -> no NIC, and `c2_url` falls back to "
+            "O2_CALDERA_C2_URL. Undone by teardown (the NIC, never the box)."
+        ),
+        inputs={
+            "vnet_id": "vnet-id:str",
+            "net_id": "net-id:str",
+            "c2_ip": "ip:str",
+            "prefix": "int",
+            "gateway": "ip:str",
+            "port": "int",
+        },
+        outputs={
+            "c2_url": "str",
+            "c2_vmid": "vmid:int",
+            "c2_nic": "str",
+            "c2_iface": "str",
+            "c2_vnet": "vnet-id:str",
+        },
+        after=("network-ready[$net]",),
+        cleanup_strategy=CleanupStrategy.REDO,
+        idempotency_class=IdempotencyClass.INFRA,
+        resource_categories=("proxmox-cluster",),
+        timeout="180s",
+        redo_on=("nodes[*].net", "nodes[*].nets", "networks[*].cidr"),
+    ),
     OpDefinition(
         id="OP-MIR-010",
         name="attach-gre-tunnel",
@@ -1498,6 +1533,7 @@ def list_barriers() -> list[Barrier]:
 # Native switches (docs/design/native-switches.md, 2026-11-12): +5
 # (create-switch, link-switches, set-port-state, attach-vm-to-switch-port,
 # install-span) -- 40 -> 45. trafficgen (engine/src/axrange/trafficgen/SPEC.md,
-# 2026-11-24): +5 (OP-TFC-030..070) -- action/wait 39 -> 44.
-assert len(_OPS) == 44, f"OP_CATALOG action/wait count must be 44 (got {len(_OPS)})"
+# 2026-11-24): +5 (OP-TFC-030..070) -- action/wait 39 -> 44. attach-c2-leg
+# (OP-NET-090, twin-egress-containment D5, 2026-12-09) -- 44 -> 45.
+assert len(_OPS) == 45, f"OP_CATALOG action/wait count must be 45 (got {len(_OPS)})"
 assert len(_BARRIERS) == 6, f"OP_CATALOG barrier count must be 6 (got {len(_BARRIERS)})"

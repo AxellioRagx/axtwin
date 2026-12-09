@@ -22,7 +22,8 @@ table inet axr_proxy {
   chain output {
     type filter hook output priority filter; policy accept;
     oifname "eth1" ct state established,related accept
-    oifname "eth1" ip daddr @O2_HOST_IP@ tcp dport { 22, 8888, 9090 } accept
+    oifname "eth1" ip daddr @O2_HOST_IP@ tcp dport { 22, 9090 } accept
+    oifname "eth1" ip daddr @CALDERA_C2_IP@ tcp dport { 22, 8888 } accept
     oifname "eth1" ip daddr { @XPRESS_B_IP@, @XPRESS_A_IP@ } tcp dport { 22, 443 } accept
     oifname "eth1" icmp type echo-request accept
     oifname "eth1" limit rate 6/minute log prefix "axr-proxy-out " counter drop

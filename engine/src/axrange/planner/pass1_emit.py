@@ -889,6 +889,32 @@ def emit_ops(
                 )
             )
 
+    # D5: the dedicated CALDERA box joins the twin on its sink segment when
+    # the twin plants adversary agents; each agent's server is the leg's URL.
+    from axrange.overlays.default_agents import resolve_default_on as _default_on
+    from axrange.planner.uplink import C2_PORT, c2_leg
+
+    if any("adversary" in _default_on(n) for n in nodes):
+        leg = c2_leg(nodes, {n.id: str(n.cidr) for n in networks if n.id and n.cidr})
+        vnet_op = _op_id(plan_id, "create-vnet", {"net": leg["net_id"]}) if leg else None
+        if leg and vnet_op in plan.ops:
+            c2_scope = {"net": leg["net_id"]}
+            plan.add_op(
+                _make_op(
+                    plan_id,
+                    "attach-c2-leg",
+                    c2_scope,
+                    inputs_resolved={
+                        "net_id": leg["net_id"],
+                        "c2_ip": leg["c2_ip"],
+                        "prefix": leg["prefix"],
+                        "gateway": leg["gateway"],
+                        "port": C2_PORT,
+                    },
+                    inputs_from_outputs={"vnet_id": (vnet_op, "vnet_id")},
+                )
+            )
+
     # ---- Per-host ops ------------------------------------------------------
     # The DECLARED listen set per host, joined from `layers.apps[].listen` +
     # `bindings[]` ONCE here rather than per node (docs/
@@ -1760,6 +1786,10 @@ def _emit_overlays(
     now-removed te-emission-time concept -- see the caller). Used only as a
     scope/op_id label for `deploy-network-sensor`; never adapter.conf-sourced."""
     plan_id = plan.plan_id
+    # The twin's C2 leg (D5), emitted by `emit_ops` before the per-host ops.
+    c2_op_id = next(
+        (oid for oid, o in plan.ops.items() if o.op_name == "attach-c2-leg"), None
+    )
     node_ids = {n.id for n in nodes}
     node_by_id = {n.id: n for n in nodes}
 
@@ -1906,10 +1936,15 @@ def _emit_overlays(
                             "agent_kind": "adversary",
                             "host_id": host_id,
                             "agent_entry": a_entry,
-                            "server": "",  # resolved at exec from adapter O2_CALDERA_C2_URL
+                            # The twin's C2 leg (D5) when one is planned; else
+                            # resolved at exec from adapter O2_CALDERA_C2_URL.
+                            "server": "",
                             "os_family": os_family,
                         },
-                        inputs_from_outputs={"vmid": (clone_id, "vmid")},
+                        inputs_from_outputs={
+                            "vmid": (clone_id, "vmid"),
+                            **({"server": (c2_op_id, "c2_url")} if c2_op_id else {}),
+                        },
                     )
                 )
 

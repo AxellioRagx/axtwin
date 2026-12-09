@@ -159,6 +159,32 @@ class ProxmoxTeardown:
         return "removed"
 
     # ---- Native switches -------------------------------------------------
+    def detach_c2_leg(self, node: str, vmid: int, nic: str, vnet_id: str) -> str:
+        """Remove the CALDERA box's leg on a twin vnet (D5): its netplan file and
+        address in the guest (best effort; the box may be down), then the NIC.
+        Only a NIC still on `vnet_id` is touched; the box itself never is."""
+        from axrange.adapter_proxmox.c2 import render_c2_unleg_script
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+
+        cfg_path = f"/nodes/{node}/qemu/{int(vmid)}/config"
+        try:
+            vm_cfg = self.client.request("GET", cfg_path) or {}
+        except AdapterError as exc:
+            if "does not exist" in str(exc) or "404" in str(exc):
+                return "absent"
+            raise
+        spec = str(vm_cfg.get(nic) or "")
+        if f"bridge={vnet_id}" not in spec.split(","):
+            return "absent"
+        try:
+            GuestAgent(self.client, node).exec(
+                int(vmid), ["/bin/sh", "-c", render_c2_unleg_script(vnet_id)], timeout_s=60
+            )
+        except (AdapterError, AdapterTimeout):
+            pass  # the NIC removal below still takes the leg off the twin
+        self.client.request("PUT", cfg_path, body={"delete": nic})
+        return "removed"
+
     def delete_switch(self, node: str, bridge_name: str) -> str:
         """Remove a native switch's OVS bridge (its mirrors, patch ports and
         any leftover VM ports with it) and confirm it is gone

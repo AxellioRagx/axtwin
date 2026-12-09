@@ -12,8 +12,9 @@
   the twin's own sink segment; no router NIC lands on a host bridge; VyOS is
   managed over a per-twin host-only DHCP vnet through the node. User go-ahead
   2026-12-09 ("move on to the data-plane leg", then "go ahead").
-- **Still for sign-off (§8.2):** D5 (the dedicated CALDERA box and C2 leg),
-  D4, D7–D12. D9 (baked images) is now a hard dependency: a twin that
+- **D5 (the dedicated CALDERA box and its C2 legs): built and live on dev45,
+  2026-12-09** (§8.5). User go-ahead 2026-12-09 ("go ahead with D5").
+- **Still for sign-off (§8.2):** D4, D7–D12. D9 (baked images) is now a hard dependency: a twin that
   installs packages at deploy time has no way to reach a package mirror.
 - **The old live twin:** `te-186106` (deployed before D1) is down; its plan
   cannot be resumed (the adapter refuses its `__wan__` legs and pre-D1
@@ -217,7 +218,7 @@ another NIC does not shrink it; that is D11.
 | **D2** | **Where the orchestrator lives.** ragx-dev holds the PVE token and root SSH, and is on corp (V7). (a) Keep it there and harden it as a crown jewel. (b) Move orchestration to a lab-mgmt VM behind the jump, with ragx-dev driving it through the jump. | (a) for now: the hypervisor's own API is on corp regardless (D11). Revisit with D11. |
 | **D3** | **[built 2026-12-03, §8.3]** **Stand up lab-mgmt + the proxy/jump host. This is the re-architecture.** lab-mgmt is a host-internal bridge (no physical port, no host IP, so the host does not route it). The proxy is a hardened VM: north leg corp, south leg lab-mgmt; reverse proxy for UIs and jump for SSH; per-backend allowlist, MFA, full logging; `ip_forward=0`. Then move o2-host, Prometheus, the CALDERA UI and XPress-SW-A/B management onto lab-mgmt. | Yes. It changes the out-of-band O2 stack and the XPress appliances' management addressing, so it needs the user's go and a maintenance window. |
 | **D4** | **Plane = tier, fail-closed** (§6.3); management components come from the lab manifest. An explicit `plane:` tag is allowed but may only say `data` in a twin. | Yes: no per-node field to forget, so it is fail-closed by construction. |
-| **D5** | **Dedicated CALDERA box (R6/R9):** a new VM, not o2-host. Leg 1 lab-mgmt (UI, reached only via the proxy); leg 2 the twin's C2 segment, wired by `tap deploy`. Contacts are published on the C2 IP only (no `0.0.0.0`/`[::]`). No PVE credentials, no route to the API (the host table already drops anything new from engine bridges; lab-mgmt carries no host IP). `firewall=1` on the C2 NIC (allow 7010–7012/8888 in, nothing out). | Yes. Its C2 NIC is not a mirror source; capture mirrors the router side of the C2 segment (V9). |
+| **D5** | **[built 2026-12-09, §8.5]** **Dedicated CALDERA box (R6/R9):** a new VM, not o2-host. Leg 1 lab-mgmt (UI, reached only via the proxy); leg 2 the twin's C2 segment, wired by `tap deploy`. Contacts are published on the C2 IP only (no `0.0.0.0`/`[::]`). No PVE credentials, no route to the API (the host table already drops anything new from engine bridges; lab-mgmt carries no host IP). `firewall=1` on the C2 NIC (allow 7010–7012/8888 in, nothing out). | Yes. Its C2 NIC is not a mirror source; capture mirrors the router side of the C2 segment (V9). |
 | **D6** | **[built 2026-12-09, §8.4]** **Host-only mgmt vnet for VyOS** (§6.2). | Yes, with D1. |
 | **D7** | **Firewall model.** The brief: enable `pve-firewall` plus `firewall=1` on twin legs. That breaks every tap (V9), and enabling the datacenter firewall changes the hypervisor's input policy cluster-wide. Proposal: the **host table** (built) as the hypervisor and forwarding guard; `firewall=1` **only on the chokepoint VMs' legs** (proxy, CALDERA C2 NIC), which are not mirror sources; **no** `firewall=1` on twin-internal legs. Under the threat model those legs carry no corp or lab path once R1/R2 hold. | Proposal as stated. If the user wants per-NIC filtering on twin legs as well, that is a tap-fabric rework (mirror `fwln` ports) plus a capture re-verify. |
 | **D8** | **R8 restated** (§7): no physical port on any engine or lab-mgmt bridge, enforced at apply time; `nic1/2/3` only for R7. | Yes. |
@@ -392,6 +393,63 @@ capture (the twin had no tap tier).
 - Every twin that installs packages at deploy time (most of the catalog)
   fails its `provision-app` until its image profile bakes them in (D9).
 
+### 8.5 The CALDERA box and its C2 legs, as built (D5, 2026-12-09)
+
+**The box** (`o2/caldera-c2/`, vmid 122 `caldera-c2`, a clone of o2-host):
+
+- lab-mgmt `10.255.240.11`, no default route. The proxy's `:8888` now lands
+  here (`CALDERA_C2_IP` in `o2/lab-proxy/lab.env`); the box admits `:8888` and
+  `:22` from the proxy address only.
+- Caldera only: Prometheus, the o2 compose tree and `observability.conf`
+  (which held `AXRANGE_API_TOKEN`, an orchestrator credential) are gone. No
+  PVE credentials, no private keys (checked).
+- `ip_forward=0`: Docker runs with `iptables:false`, no bridge; Caldera uses
+  host networking, so nothing needs forwarding. nftables: contacts
+  (`8888/tcp`, `7010/tcp`, `7011/udp`) on `c2*` interfaces only; `output`
+  rejects anything new. From the box, the twin's sink, router and host,
+  o2-host, the proxy, and dev45 `:8006`/`:22` were all refused.
+- o2-host's Caldera is stopped (restart `no`, out of `services.env`); its
+  data moved with the clone. Rollback in `o2/caldera-c2/README.md`.
+
+**The C2 leg, per twin** (`attach-c2-leg`, OP-NET-090):
+
+- Planned when a twin plants adversary agents (`default_agents_on:
+  [adversary]`) and has a sink: on the sink segment of the first sink by node
+  id, at host `.5` (stepped past any taken address), replies via the
+  lowest-id router on that segment. Every adversary `install-agent` takes the
+  leg's `c2_url` as its server. The twin's routers already default toward
+  that segment, so no route changes.
+- The adapter (`O2_CALDERA_C2_VMID=122`, which also protects the box from
+  every destroy) hotplugs a NIC on the twin's vnet (deterministic MAC,
+  `firewall=0`; reused on re-run), and through the guest agent writes a
+  netplan file that renames it `c2<vnet>`, sets the address, and routes its
+  replies through a table of its own selected by source address (so the box
+  still has no default route). It refuses a non-twin bridge, the twin's mgmt
+  vnet, and a subnet another leg already holds (two armed twins with the same
+  sink CIDR).
+- Teardown (step 3c, before the vnets) removes the leg's netplan file and
+  the NIC, only while that NIC is still on the twin's vnet, never the box.
+  Works in a scoped `--update` too.
+- No box configured: no NIC, and agents fall back to `O2_CALDERA_C2_URL`
+  (unchanged). libvirt: always that fallback.
+- The leg NIC is not published or tapped; capture sees C2 traffic on the
+  router side of the sink segment (V9), as S2 showed.
+
+**Live (dev45, `te-f89d20`):** `te deploy --update` adding `default_agents_on:
+[adversary]` to web01 attached `net1` on `tev4733b`, and the engine-installed
+agent registered via `http://10.250.0.5:8888`. An `--update --allow-destroy`
+dropping it removed the leg (`c2-leg 122:net1: removed`); re-adding restored
+it with the same MAC.
+
+**Not done:**
+
+- `firewall=1` on the C2 NIC (D7/S4 still open): the box's own nftables is
+  the guard for now.
+- The Exercise tier (`exr`) still takes an explicit `server:`; it should
+  read the te deploy's `attach-c2-leg` output.
+- An agent stays installed after its op is removed (install-agent has no
+  teardown), and then beacons to nothing.
+
 ## 9. Spikes
 
 - **S1 (D6): done 2026-12-09.** VyOS (template 9353) on a host-only SDN vnet
@@ -405,9 +463,12 @@ capture (the twin had no tap tier).
   sets `forwarding=1` and IPv6 on the new bridge, which the engine's
   post-apply containment run resets. dnsmasq was installed on dev45 for it
   (`dnsmasq.service` masked first, so it never listened on corp).
-- **S2 (D5):** a CALDERA VM with a C2 NIC on a tapped segment: does a Sandcat
-  agent beacon over it, does XPress `gre-cap` climb, and does the UI still answer
-  via lab-mgmt only?
+- **S2 (D5): done 2026-12-09.** `caldera-c2` (vmid 122) with a NIC on
+  `te-f89d20`'s sink segment at 10.250.0.5: a Sandcat agent on web01 beaconed
+  (web01 → agg-1 → core-1 → box) and registered; with a tap on that segment
+  the beacons appeared in the GRE stream to XPress-SW-A and `gre-cap` went
+  0 → 45; the UI answered through the proxy, and o2-host was dropped by the
+  box (proxy-only source).
 - **S3 (D3): done 2026-12-03** (built as §8.3: mTLS + backend login rather than OIDC; no IdP in the lab). Originally: a proxy VM (nginx with mTLS/OIDC + an SSH jump) in front of the
   Caldera UI, Prometheus and the XPress UI, with lab-mgmt carrying no host IP.
 - **S4 (D7):** `firewall=1` on a chokepoint NIC on dev45 with the datacenter

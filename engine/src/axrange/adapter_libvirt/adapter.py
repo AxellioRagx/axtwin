@@ -95,7 +95,7 @@ from axrange.planner.executor import AdapterError, AdapterTimeout, ExecutionCont
 
 __all__ = ["LibvirtAdapter", "LIBVIRT_OPS", "HOST_OPS", "GUEST_OPS", "LOGICAL_OPS"]
 
-LOGICAL_OPS = frozenset({"create-sdn-zone", "create-subnet"})
+LOGICAL_OPS = frozenset({"create-sdn-zone", "create-subnet", "attach-c2-leg"})
 LIBVIRT_OPS = frozenset({
     "create-ovs-bridge", "create-vnet", "apply-sdn-config", "clone-vm",
     "configure-vm-hardware", "configure-cloud-init", "attach-vm-to-vnet",
@@ -575,6 +575,11 @@ class LibvirtAdapter:
         self.conn.define_domain(add_cdrom(xml, iso_path))
         return {"cloud_init_attached": True, "seed_iso": iso_path, "iso_tool": tool}
 
+    def op_attach_c2_leg(self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext) -> dict[str, Any]:
+        """No dedicated CALDERA box on libvirt (twin-egress-containment D5):
+        nothing is attached, and the twin's agents read O2_CALDERA_C2_URL."""
+        return {"c2_url": "", "c2_vmid": 0, "c2_nic": "", "c2_iface": "", "c2_vnet": ""}
+
     def op_attach_vm_to_vnet(self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext) -> dict[str, Any]:
         guest = self._uuid(inp)
         vnet_id = inp.get("vnet_id")
@@ -1022,6 +1027,7 @@ _OP_TO_METHOD: dict[str, Any] = {
     "configure-vm-hardware": LibvirtAdapter.op_configure_vm_hardware,
     "configure-cloud-init": LibvirtAdapter.op_configure_cloud_init,
     "attach-vm-to-vnet": LibvirtAdapter.op_attach_vm_to_vnet,
+    "attach-c2-leg": LibvirtAdapter.op_attach_c2_leg,
     "start-vm": LibvirtAdapter.op_start_vm,
     "wait-guest-agent": LibvirtAdapter.op_wait_guest_agent,
     "wait-os-ready": LibvirtAdapter.op_wait_os_ready,

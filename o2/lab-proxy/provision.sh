@@ -17,7 +17,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 orch_re=${ORCHESTRATOR_IP//./\\.}
 render() {
   sed -e "s|@LAB_NET@|$LAB_NET|g" -e "s|@PROXY_LAB_IP@|$PROXY_LAB_IP|g" \
-      -e "s|@O2_HOST_IP@|$O2_HOST_IP|g" -e "s|@XPRESS_B_IP@|$XPRESS_B_IP|g" \
+      -e "s|@O2_HOST_IP@|$O2_HOST_IP|g" -e "s|@CALDERA_C2_IP@|$CALDERA_C2_IP|g" -e "s|@XPRESS_B_IP@|$XPRESS_B_IP|g" \
       -e "s|@XPRESS_A_IP@|$XPRESS_A_IP|g" -e "s|@ORCHESTRATOR_IP@|$ORCHESTRATOR_IP|g" \
       -e "s|@ORCHESTRATOR_RE@|$orch_re|g" "$here/$1" > "$work/$1"
   if grep -q '@[A-Z_]*@' "$work/$1"; then echo "unrendered token in $1" >&2; exit 2; fi

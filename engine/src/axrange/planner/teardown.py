@@ -288,7 +288,7 @@ def _scope(scope_json: str | None) -> dict[str, Any]:
 # drift apart.
 SWEEPABLE_OP_NAMES: frozenset[str] = frozenset({
     "clone-vm", "attach-gre-tunnel", "create-vnet", "create-sdn-zone",
-    "create-ovs-bridge", "create-switch",
+    "create-ovs-bridge", "create-switch", "attach-c2-leg",
 })
 
 
@@ -399,6 +399,7 @@ def _sweep(
     zones: list[str] = []
     bridges: list[str] = []
     switches: list[tuple[str, str]] = []     # (bridge, switch id)
+    c2_legs: list[tuple[int, str, str]] = []  # (CALDERA box vmid, netN, twin vnet)
     for op in ops:
         out = _outputs(op.outputs_json)
         if op.op_name == "clone-vm" and out.get("vmid") is not None:
@@ -416,6 +417,8 @@ def _sweep(
         elif op.op_name == "create-switch" and out.get("bridge_name"):
             switch_id = _scope(op.scope_json).get("switch") or ""
             switches.append((str(out["bridge_name"]), str(switch_id)))
+        elif op.op_name == "attach-c2-leg" and out.get("c2_vmid") and out.get("c2_nic"):
+            c2_legs.append((int(out["c2_vmid"]), str(out["c2_nic"]), str(out.get("c2_vnet") or "")))
 
     # De-dup while preserving discovery order.
     def _uniq(seq):
@@ -607,6 +610,23 @@ def _sweep(
             continue
         _run("switch", bridge_name,
              lambda b=bridge_name, n=primary_node or "": backend.delete_switch(n, b))
+
+    # 3c. The CALDERA box's leg on this twin (twin-egress-containment D5): only
+    #     its NIC on this deploy's own vnet, never the box (a protected vmid),
+    #     and before the vnet goes, so the box never keeps a dangling port.
+    for box, nic, leg_vnet in _uniq(c2_legs):
+        target = f"{box}:{nic}"
+        if not leg_vnet or not _vnet_ok(leg_vnet):
+            _record_guard("c2-leg", target,
+                          f"leg vnet {leg_vnet!r} is not a twin vnet; refusing to touch")
+            continue
+        detach = getattr(backend, "detach_c2_leg", None)
+        if detach is None:
+            result.actions.append(TeardownAction(
+                "c2-leg", target, "error", "this platform's teardown has no C2 leg removal"))
+            continue
+        _run("c2-leg", target,
+             lambda b=box, n=nic, v=leg_vnet, h=primary_node or "", f=detach: f(h, b, n, v))
 
     # 4. SDN vnets (must go before the zone — a zone with vnets won't delete).
     for vnet_id in vnets:

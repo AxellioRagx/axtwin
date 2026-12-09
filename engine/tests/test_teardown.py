@@ -61,6 +61,7 @@ class _RecordTeardown:
     def apply_sdn(self):                        return self._rec("sdn-apply", "")
     def delete_ovs_bridge(self, node, b):       return self._rec("ovs-bridge", b)
     def delete_switch(self, node, b):           return self._rec("switch", b)
+    def detach_c2_leg(self, node, vmid, nic, vnet): return self._rec("c2-leg", f"{vmid}:{nic}")
 
 
 def _op(deploy_id, op_id, op_name, scope, outputs, *, status=OpStatus.COMPLETED):
@@ -1235,6 +1236,7 @@ def test_sweepable_op_names_matches_the_sweep_chain(tmp_path):
         # the op rows here carry scope {"host": ...}, so the switch id the
         # sweep reads from scope is "" and the expected bridge is its name
         "create-switch": {"bridge_name": switch_bridge_for(plan_id, "")},
+        "attach-c2-leg": {"c2_vmid": 122, "c2_nic": "net1", "c2_vnet": vnet},
     }
     # This test covers every member of the constant, or it isn't proving
     # what it claims to.
@@ -1259,7 +1261,7 @@ def test_sweepable_op_names_matches_the_sweep_chain(tmp_path):
             store, backend, deploy_id, [f"op-{n}" for n in sweepable_outputs],
         )
         kinds = {kind for kind, _target in backend.calls}
-        assert kinds >= {"vm", "gretap", "vnet", "zone", "ovs-bridge", "switch"}
+        assert kinds >= {"vm", "gretap", "vnet", "zone", "ovs-bridge", "switch", "c2-leg"}
     finally:
         store.close()
 

@@ -1147,8 +1147,10 @@ def test_slice_op_partition():
         # native switches (docs/design/native-switches.md §5)
         "attach-vm-to-switch-port", "create-switch", "link-switches", "set-port-state",
         "install-span",
+        # twin-egress-containment D5
+        "attach-c2-leg",
     }
-    assert len(_REST_OPS) == 14
+    assert len(_REST_OPS) == 15
     assert len(_SSH_OPS) == 7  # +configure-routing (fabric slice); +4 native-switch ops
     assert len(_PROBE_OPS) == 0
 

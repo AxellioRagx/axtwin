@@ -125,3 +125,55 @@ def mgmt_subnet(plan_id: str, segment_cidrs: Iterable[str]) -> dict[str, Any]:
                 },
             }
     raise ValueError("no free /24 for the management network in 100.64.0.0/10")
+
+
+# ---- D5: the CALDERA C2 leg ----------------------------------------------------------
+
+#: The C2 box's host number on the sink segment when it is free (the doc's
+#: `O2_CALDERA_C2_URL=http://10.250.0.5:8888` example); stepped past any taken one.
+C2_HOST_OFFSET = 5
+C2_PORT = 8888
+
+
+def c2_leg(nodes: Iterable[Any], cidr_of: dict[str, str]) -> dict[str, Any] | None:
+    """Where the dedicated CALDERA box joins this twin (twin-egress-containment
+    D5): on the sink segment of the first sink by node id, the twin's own
+    "internet", which every router already defaults toward and which is tapped
+    like any segment. `{net_id, c2_ip, prefix, gateway}`; `gateway` is the
+    lowest-id router's address there (the box's replies go back through it),
+    "" when no router faces the segment (the hosts are on-link). None when the
+    twin has no sink, or the sink's segment has no CIDR or no free address."""
+    nodes = list(nodes)
+    seg = None
+    for node in sorted((n for n in nodes if is_sink_node(n)), key=lambda n: str(n.id)):
+        for net_id, ip in _legs(node):
+            if ip and net_id in cidr_of:
+                seg = net_id
+                break
+        if seg:
+            break
+    if seg is None:
+        return None
+    try:
+        net = ipaddress.ip_network(cidr_of[seg], strict=False)
+    except ValueError:
+        return None
+    taken: set[str] = set()
+    gateway = ""
+    for node in sorted(nodes, key=lambda n: str(n.id)):
+        for net_id, ip in _legs(node):
+            if net_id == seg and ip:
+                taken.add(ip.split("/")[0])
+                if not gateway and _is_router_node(node):
+                    gateway = ip.split("/")[0]
+    hosts = int(net.num_addresses) - 2
+    for off in range(C2_HOST_OFFSET, hosts + 1):
+        cand = str(ipaddress.ip_address(int(net.network_address) + off))
+        if cand not in taken:
+            return {"net_id": seg, "c2_ip": cand, "prefix": net.prefixlen, "gateway": gateway}
+    return None
+
+
+def _is_router_node(node: Any) -> bool:
+    kind = getattr(node, "kind", None)
+    return kind is not None and str(kind).lower().split(".")[-1] == "router"

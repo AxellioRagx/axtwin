@@ -1085,6 +1085,109 @@ exit 0
         )
         return {"nic_attached": True}
 
+    def op_attach_c2_leg(
+        self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext
+    ) -> dict[str, Any]:
+        """Join the dedicated CALDERA box to this twin's sink segment (D5).
+
+        Check-then-act (Model C): a NIC already on the twin's vnet is reused,
+        and the in-guest step rewrites the same netplan file. No box
+        configured -> nothing attached, and the agents fall back to
+        `O2_CALDERA_C2_URL` (an empty `c2_url` makes install-agent read it)."""
+        import ipaddress
+
+        from axrange.adapter_proxmox.c2 import (
+            c2_iface,
+            free_nic_index,
+            nic_mac,
+            nic_on_bridge,
+            render_c2_leg_script,
+        )
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+        from axrange.adapter_proxmox.naming import is_te_vnet
+
+        box = int(getattr(self.cfg, "caldera_c2_vmid", 0) or 0)
+        if not box:
+            return {"c2_url": "", "c2_vmid": 0, "c2_nic": "", "c2_iface": "", "c2_vnet": ""}
+        if (ctx.tier or "te") != "te":
+            raise AdapterError(
+                f"attach-c2-leg: only a te twin gets a C2 leg (tier {ctx.tier!r})",
+                error_class="adapter-input",
+            )
+        vnet_id = str(inp.get("vnet_id") or "")
+        # A twin data-plane vnet only: never a host bridge, and never the
+        # twin's VyOS management vnet (`tem*`, D6), which would put the box
+        # beside every router's control plane.
+        if not is_te_vnet(vnet_id) or vnet_id.startswith("tem"):
+            raise AdapterError(
+                f"attach-c2-leg: refusing to put the CALDERA box on {vnet_id!r}, which "
+                "is not a twin data-plane vnet (twin-egress-containment R2/D5)",
+                error_class="containment-violation",
+            )
+        try:
+            c2_ip = str(ipaddress.ip_address(str(inp.get("c2_ip") or "")))
+            prefix = int(inp.get("prefix"))
+            gateway = str(inp.get("gateway") or "")
+            if gateway:
+                gateway = str(ipaddress.ip_address(gateway))
+        except (TypeError, ValueError) as exc:
+            raise AdapterError(
+                f"attach-c2-leg: bad leg address input: {exc}", error_class="adapter-input"
+            ) from exc
+        port = int(inp.get("port") or 8888)
+        node = ctx.cluster.default_node
+        cfg_path = f"/nodes/{node}/qemu/{box}/config"
+        vm_cfg = self.client.request("GET", cfg_path) or {}
+        nic = nic_on_bridge(vm_cfg, vnet_id)
+        if nic is None:
+            idx = free_nic_index(vm_cfg)
+            if idx is None:
+                raise AdapterError(
+                    f"attach-c2-leg: the CALDERA box (vmid {box}) has no free NIC slot",
+                    error_class="adapter-capacity",
+                )
+            nic = f"net{idx}"
+            mac = mac_for_nic(ctx.plan_id, "__c2__", idx)
+            self.client.request(
+                "PUT", cfg_path, body={nic: f"virtio={mac},bridge={vnet_id},firewall=0"}
+            )
+            vm_cfg = self.client.request("GET", cfg_path) or {}
+        mac = nic_mac(str(vm_cfg.get(nic) or ""))
+        if not mac:
+            raise AdapterError(
+                f"attach-c2-leg: no MAC on the CALDERA box's {nic}: {vm_cfg.get(nic)!r}",
+                error_class="c2-config-failed",
+            )
+        script = render_c2_leg_script(
+            vnet_id=vnet_id, mac=mac, c2_ip=c2_ip, prefix=prefix,
+            gateway=gateway, table=100 + int(nic[3:]),
+        )
+        ga = GuestAgent(self.client, node)
+        ga.wait_ready(box, timeout_s=60)
+        res = ga.exec(box, ["/bin/sh", "-c", script], timeout_s=op.timeout_s or 180)
+        out = (res.stdout or "") + (res.stderr or "")
+        if "AXR_C2_CONFLICT" in out:
+            held = out.split("AXR_C2_CONFLICT", 1)[1].split()[0:1]
+            raise AdapterError(
+                f"attach-c2-leg: the CALDERA box already holds {c2_ip}/{prefix}'s "
+                f"subnet on {held[0] if held else '?'} (another twin with the same sink "
+                "CIDR is armed); one box leg per sink subnet",
+                error_class="address-conflict",
+            )
+        if res.exit_code != 0 or "AXR_C2_OK" not in out:
+            raise AdapterError(
+                f"attach-c2-leg: leg setup on the CALDERA box failed (exit "
+                f"{res.exit_code}): {out[:300]}",
+                error_class="c2-config-failed",
+            )
+        return {
+            "c2_url": f"http://{c2_ip}:{port}",
+            "c2_vmid": box,
+            "c2_nic": nic,
+            "c2_iface": c2_iface(vnet_id),
+            "c2_vnet": vnet_id,
+        }
+
     def op_attach_vm_to_switch_port(
         self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext
     ) -> dict[str, Any]:
@@ -1950,6 +2053,7 @@ _OP_TO_METHOD: dict[str, Any] = {
     "configure-cloud-init": RestBackend.op_configure_cloud_init,
     "attach-vm-to-vnet": RestBackend.op_attach_vm_to_vnet,
     "attach-vm-to-switch-port": RestBackend.op_attach_vm_to_switch_port,
+    "attach-c2-leg": RestBackend.op_attach_c2_leg,
     "start-vm": RestBackend.op_start_vm,
     "wait-guest-agent": RestBackend.op_wait_guest_agent,
     "wait-os-ready": RestBackend.op_wait_os_ready,

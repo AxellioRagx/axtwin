@@ -153,6 +153,11 @@ class AdapterConfig:
     # `o2_endpoints["caldera"]`, which is the operator-facing URL (the corp
     # proxy once lab-mgmt exists, D3). Empty -> adversary agents refuse.
     caldera_c2_url: str = ""
+    # The dedicated CALDERA box (`O2_CALDERA_C2_VMID`, twin-egress-containment
+    # D5): `attach-c2-leg` gives it one NIC on each twin's sink segment, and
+    # that leg's URL replaces `caldera_c2_url` for the twin's agents. 0 = no box
+    # (agents use `caldera_c2_url`). Always protected from destroy.
+    caldera_c2_vmid: int = 0
 
     # O2-services register + auto-resolve (docs/WORK_ORDER_access_facts.md
     # Part B). The docker-host VM (docs/WORK_ORDER_o2_server_stack.md) is
@@ -552,6 +557,9 @@ def load_config(
             protected_external_names.append(ext.id)
         if ext.vmid not in protected_external_vmids:
             protected_external_vmids.append(ext.vmid)
+    caldera_c2_vmid = int(get("O2_CALDERA_C2_VMID", "0") or "0")
+    if caldera_c2_vmid and caldera_c2_vmid not in protected_external_vmids:
+        protected_external_vmids.append(caldera_c2_vmid)
 
     cfg = AdapterConfig(
         proxmox_api_url=get("PROXMOX_API_URL", ""),
@@ -568,6 +576,7 @@ def load_config(
         loki_url=get("LOKI_URL", ""),
         o2_endpoints=o2_endpoints,
         caldera_c2_url=get("O2_CALDERA_C2_URL", ""),
+        caldera_c2_vmid=caldera_c2_vmid,
         o2_services_vmid=o2_services_vmid,
         o2_services_name=o2_services_name,
         o2_service_ports=o2_service_ports,
@@ -640,6 +649,9 @@ def example_conf_text() -> str:
         "# O2_CALDERA_URL=http://10.0.0.90:8888\n"
         "# Twin agents beacon ONLY here (the C2 leg, never the operator URL):\n"
         "# O2_CALDERA_C2_URL=http://10.250.0.5:8888\n"
+        "# Or the dedicated CALDERA box (D5): each twin with adversary agents gets\n"
+        "# a leg of it on the twin's sink segment, and its agents beacon there.\n"
+        "# O2_CALDERA_C2_VMID=122\n"
         "# O2_WAZUH_URL=https://10.0.0.90:443\n"
         "\n"
         "# --- O2 services VM register + auto-resolve (docs/WORK_ORDER_access_facts.md\n"

@@ -35,6 +35,7 @@ _REST_OPS = {
     "configure-cloud-init",
     "attach-vm-to-vnet",
     "attach-vm-to-switch-port",
+    "attach-c2-leg",
     "start-vm",
     "wait-guest-agent",
     "wait-os-ready",

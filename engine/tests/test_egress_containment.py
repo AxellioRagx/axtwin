@@ -564,3 +564,186 @@ def test_edge_router_originates_its_sink_default_into_the_igp(igp, lines):
     off = render_routing({"igp": igp, "isis_net": "49.0001.0000.0000.0001.00"})
     for ln in lines:
         assert ln in on and ln not in off
+
+
+# ---- D5: the dedicated CALDERA box's C2 leg ------------------------------------------
+
+def _with_adversary(raw: dict) -> dict:
+    raw = copy.deepcopy(raw)
+    for n in raw["twin_config"]["nodes"]:
+        if n["name"] == "web":
+            n["default_agents_on"] = ["adversary"]
+    return raw
+
+
+def test_c2_leg_sits_on_the_sink_segment_past_taken_addresses():
+    from types import SimpleNamespace as N
+
+    from axrange.planner.uplink import c2_leg
+
+    def node(id_, kind, role, legs):
+        return N(id=id_, kind=kind, role=role, net=None,
+                 nets=[N(net=s, ip=ip) for s, ip in legs])
+
+    cidrs = {"internet": "10.250.0.0/24", "lan": "10.200.0.0/24"}
+    nodes = [
+        node("edge", "router", None, [("internet", "10.250.0.1"), ("lan", "10.200.0.1")]),
+        node("sink", "host", "internet-sink", [("internet", "10.250.0.10")]),
+    ]
+    assert c2_leg(nodes, cidrs) == {"net_id": "internet", "c2_ip": "10.250.0.5",
+                                     "prefix": 24, "gateway": "10.250.0.1"}
+    nodes.append(node("squat", "host", None, [("internet", "10.250.0.5")]))
+    assert c2_leg(nodes, cidrs)["c2_ip"] == "10.250.0.6"
+    assert c2_leg([n for n in nodes if n.id != "sink"], cidrs) is None
+
+
+def test_d5_plans_a_c2_leg_and_points_the_agents_at_it():
+    plan = _plan_twin(_with_adversary(_with_sink(TWIN)))
+    legs = [o for o in plan.ops.values() if o.op_name == "attach-c2-leg"]
+    assert len(legs) == 1
+    leg = legs[0]
+    assert leg.scope == {"net": "internet"}
+    assert leg.inputs_resolved["c2_ip"] == "10.250.0.5"
+    assert leg.inputs_resolved["gateway"] == "10.250.0.1"
+    assert leg.inputs_from_outputs["vnet_id"][0].endswith("create-vnet[internet]")
+    agents = [o for o in plan.ops.values() if o.op_name == "install-agent"
+              and o.inputs_resolved.get("agent_kind") == "adversary"]
+    assert agents and all(a.inputs_from_outputs.get("server") == (leg.op_id, "c2_url")
+                          for a in agents)
+
+
+@pytest.mark.parametrize("raw", [_with_sink(TWIN), _with_adversary(TWIN)],
+                         ids=["no-adversary", "no-sink"])
+def test_d5_no_c2_leg_without_adversary_agents_or_a_sink(raw):
+    plan = _plan_twin(raw)
+    assert not [o for o in plan.ops.values() if o.op_name == "attach-c2-leg"]
+    for a in plan.ops.values():
+        if a.op_name == "install-agent":
+            assert "server" not in a.inputs_from_outputs
+
+
+class _C2Rest(_Rest):
+    def __init__(self, vm_cfg):
+        super().__init__()
+        self.vm_cfg = dict(vm_cfg)
+
+    def request(self, method, path, *, params=None, body=None):
+        self.calls.append((method, path, body))
+        if method == "GET" and path.endswith("/config"):
+            return dict(self.vm_cfg)
+        if method == "PUT" and path.endswith("/config"):
+            for k, v in (body or {}).items():
+                if k == "delete":
+                    self.vm_cfg.pop(v, None)
+                else:
+                    self.vm_cfg[k] = v
+        return {}
+
+
+class _FakeGA:
+    out = "AXR_C2_OK\n"
+    scripts: list = []  # noqa: RUF012 -- shared on purpose: the tests read what ran
+
+    def __init__(self, client, node, **kw):
+        pass
+
+    def wait_ready(self, vmid, timeout_s=0):
+        pass
+
+    def exec(self, vmid, argv, timeout_s=0):
+        from axrange.adapter_proxmox.guest_agent import GuestExecResult
+
+        _FakeGA.scripts.append((vmid, argv[-1]))
+        return GuestExecResult(0, _FakeGA.out, "")
+
+
+def _c2_op(vnet):
+    inputs = {"vnet_id": vnet, "net_id": "internet", "c2_ip": "10.250.0.5",
+              "prefix": 24, "gateway": "10.250.0.1", "port": 8888}
+    return _op("attach-c2-leg", {"net": "internet"}, inputs), inputs
+
+
+def test_c2_leg_without_a_box_attaches_nothing():
+    client = _C2Rest({})
+    backend = RestBackend(AdapterConfig(), client=client)
+    op, inp = _c2_op(vnet_id_for_net("internet", plan_id="p1"))
+    out = backend.op_attach_c2_leg(op, inp, _ctx())
+    assert out["c2_url"] == "" and out["c2_vmid"] == 0
+    assert client.calls == []
+
+
+def test_c2_leg_hotplugs_a_nic_and_configures_the_box(monkeypatch):
+    import axrange.adapter_proxmox.guest_agent as ga_mod
+
+    monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
+    _FakeGA.out, _FakeGA.scripts = "AXR_C2_OK\n", []
+    vnet = vnet_id_for_net("internet", plan_id="p1")
+    client = _C2Rest({"net0": "virtio=BC:24:11:3A:DD:C3,bridge=axlab0"})
+    backend = RestBackend(AdapterConfig(caldera_c2_vmid=122), client=client)
+    op, inp = _c2_op(vnet)
+    out = backend.op_attach_c2_leg(op, inp, _ctx())
+    assert out == {"c2_url": "http://10.250.0.5:8888", "c2_vmid": 122, "c2_nic": "net1",
+                   "c2_iface": f"c2{vnet}", "c2_vnet": vnet}
+    put = next(c for c in client.calls if c[0] == "PUT")
+    assert put[1] == "/nodes/px1/qemu/122/config"
+    assert f"bridge={vnet}" in put[2]["net1"]
+    vmid, script = _FakeGA.scripts[-1]
+    assert vmid == 122
+    assert "set-name: c2" + vnet in script and "table: 101" in script
+    assert "from: 10.250.0.5" in script and "via: 10.250.0.1" in script
+
+    # Model C: a re-run reuses the NIC already on the twin's vnet.
+    n_puts = len([c for c in client.calls if c[0] == "PUT"])
+    assert backend.op_attach_c2_leg(op, inp, _ctx())["c2_nic"] == "net1"
+    assert len([c for c in client.calls if c[0] == "PUT"]) == n_puts
+
+
+def test_c2_leg_refuses_a_subnet_another_leg_holds(monkeypatch):
+    import axrange.adapter_proxmox.guest_agent as ga_mod
+
+    monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
+    _FakeGA.out = "AXR_C2_CONFLICT c2tevaaaaa\n"
+    client = _C2Rest({"net0": "virtio=BC:24:11:3A:DD:C3,bridge=axlab0"})
+    backend = RestBackend(AdapterConfig(caldera_c2_vmid=122), client=client)
+    op, inp = _c2_op(vnet_id_for_net("internet", plan_id="p1"))
+    with pytest.raises(AdapterError) as ei:
+        backend.op_attach_c2_leg(op, inp, _ctx())
+    assert ei.value.error_class == "address-conflict"
+    assert "c2tevaaaaa" in str(ei.value)
+
+
+@pytest.mark.parametrize("vnet", ["vmbr0", "axlab0", "tem1b047"])
+def test_c2_leg_only_lands_on_a_twin_vnet(vnet):
+    client = _C2Rest({})
+    backend = RestBackend(AdapterConfig(caldera_c2_vmid=122), client=client)
+    op, inp = _c2_op(vnet)
+    with pytest.raises(AdapterError) as ei:
+        backend.op_attach_c2_leg(op, inp, _ctx())
+    assert ei.value.error_class == "containment-violation"
+    assert not [c for c in client.calls if c[0] == "PUT"]
+
+
+def test_teardown_detaches_only_the_twins_leg(monkeypatch):
+    import axrange.adapter_proxmox.guest_agent as ga_mod
+    from axrange.adapter_proxmox.teardown import ProxmoxTeardown
+
+    monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
+    vnet = vnet_id_for_net("internet", plan_id="p1")
+    client = _C2Rest({"net0": "virtio=AA,bridge=axlab0", "net1": f"virtio=BB,bridge={vnet}",
+                      "net2": "virtio=CC,bridge=tevzzzzz"})
+    td = ProxmoxTeardown(AdapterConfig(), client=client)
+    assert td.detach_c2_leg("px1", 122, "net1", vnet) == "removed"
+    assert "net1" not in client.vm_cfg and "net2" in client.vm_cfg and "net0" in client.vm_cfg
+    # The slot now holds another twin's leg (or nothing): left alone.
+    assert td.detach_c2_leg("px1", 122, "net2", vnet) == "absent"
+    assert td.detach_c2_leg("px1", 122, "net1", vnet) == "absent"
+
+
+def test_the_c2_box_is_protected_from_destroy(tmp_path):
+    from axrange.adapter_proxmox.config import load_config
+
+    conf = tmp_path / "adapter.conf"
+    conf.write_text("PROXMOX_API_URL=https://x:8006\nDEFAULT_NODE=px1\nO2_CALDERA_C2_VMID=122\n")
+    cfg = load_config(str(conf))
+    assert cfg.caldera_c2_vmid == 122
+    assert 122 in cfg.protected_external_vmids

@@ -600,6 +600,8 @@ def test_every_catalog_op_in_the_spec_table_is_routed_once():
         "attach-gre-tunnel", "install-ovs-mirror",
         # native switches (docs/design/native-switches.md D10)
         "create-switch", "link-switches", "set-port-state", "install-span", "attach-vm-to-switch-port",
+        # twin-egress-containment D5: no CALDERA box on libvirt (logical no-op)
+        "attach-c2-leg",
     }
     assert not (LOGICAL_OPS & LIBVIRT_OPS) and not (GUEST_OPS & HOST_OPS)
 
