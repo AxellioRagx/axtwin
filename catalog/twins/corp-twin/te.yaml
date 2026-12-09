@@ -74,8 +74,11 @@ twin_config:
   # capture window that ran in `provision` is uncontained and is not scored.
   # twin.yaml's `containment: contained` is CHECKED against this block by the
   # manifest loader -- it is a claim, not a second copy of the phase.
+  # twin-egress-containment D1 (2026-12-09): routers have no uplink, so the
+  # `provision` phase (apt over the router's NAT) no longer exists and `measure`
+  # is what the topology is. Packages must come baked into the image (D9).
   egress:
-    phase: provision
+    phase: measure
 
   params:
     # The cast's gate, unchanged. Do NOT drop it below ~0.7: every surviving

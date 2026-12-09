@@ -110,8 +110,11 @@ twin_config:
   # `sink_ip` is NOT written here: it is resolved from this twin's own
   # `role: sink` node (`sink`, pinned at 10.66.30.10 on `ext`). One statement
   # of the address, in the one place the twin already states it.
+  # twin-egress-containment D1 (2026-12-09): routers have no uplink, so the
+  # `provision` phase (apt over the router's NAT) no longer exists and `measure`
+  # is what the topology is. Packages must come baked into the image (D9).
   egress:
-    phase: provision
+    phase: measure
 
   # No `params:`. Every name below is hardcoded on purpose: the bind9 zone,
   # the nginx certificate CN, the Samba UNC path, the Kerberos realm and the

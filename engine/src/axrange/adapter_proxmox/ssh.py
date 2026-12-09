@@ -444,19 +444,31 @@ def run_ssh_guest(
     stdin_text: str | None = None,
     timeout_s: int = 60,
 ) -> tuple[int, str]:
-    """SSH from the orchestrator directly to a *guest* (not the PVE host) using
-    the operator key, returning (exit_code, combined stdout+stderr).
+    """SSH from the orchestrator to a *guest* (not the PVE host) using the
+    operator key, returning (exit_code, combined stdout+stderr).
 
     Used by the VyOS router config path (vyos-ssh-set): the orchestrator reaches
-    the router on its WAN/mgmt IP and pipes a vbash `set`-command script in over
+    the router on its mgmt IP and pipes a vbash `set`-command script in over
     stdin. Unlike `run_ssh` (PVE host; raises on non-zero), this returns the exit
     code so the caller can do marker-based error detection — VyOS `commit` exits
     non-zero on "No configuration changes to commit" (a benign idempotent re-run),
     so exit code alone is not a reliable failure signal.
+
+    The router's mgmt leg is a host-only vnet (twin-egress-containment D6), so
+    the session hops through the PVE host whenever the config names one
+    (`ProxyCommand`, not `-J`: a `-J` hop would not use `-i`). A config without
+    `ovs_ssh_host` (the libvirt adapter's one-field stand-in) connects directly.
     """
     cmd = ["ssh", *list(_SSH_OPTS)]
     if cfg.ovs_ssh_key:
         cmd.extend(["-i", cfg.ovs_ssh_key])
+    jump_host = getattr(cfg, "ovs_ssh_host", None)
+    if jump_host:
+        hop = ["ssh", *list(_SSH_OPTS)]
+        if cfg.ovs_ssh_key:
+            hop.extend(["-i", cfg.ovs_ssh_key])
+        hop.extend(["-W", "%h:%p", f"{getattr(cfg, 'ovs_ssh_user', None) or 'root'}@{jump_host}"])
+        cmd.extend(["-o", "ProxyCommand=" + " ".join(shlex.quote(a) for a in hop)])
     cmd.append(f"{user}@{host}")
     cmd.append(remote_cmd)
     try:

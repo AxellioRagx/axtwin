@@ -64,6 +64,7 @@ from axrange.overlays.default_agents import (
     resolve_default_on,
 )
 from axrange.ops.registry import (
+    MGMT_NET_ID,
     CleanupStrategy,
     IdempotencyClass,
     OpKind,
@@ -155,9 +156,9 @@ def _is_router(node: Node) -> bool:
     return node.kind is not None and str(node.kind).lower().split(".")[-1] == "router"
 
 
-# Uplink bridge a router's WAN NIC attaches to for internet/egress. The host's
-# internet-facing bridge; configurable later, vmbr0 by convention.
-ROUTER_WAN_BRIDGE = "vmbr0"
+# A router's uplink is the twin's own sink segment (twin-egress-containment D1,
+# `planner/uplink.py`); no router NIC lands on a host bridge any more. VyOS
+# routers get a management leg (`MGMT_NET_ID`, D6) at net0 instead.
 
 
 def _node_nets(node: Node) -> list[tuple[str, str | None]]:
@@ -282,6 +283,13 @@ def _network_by_id(ir: IR, net_id: str) -> Network | None:
 # and the mirror op share" a nic_index formula, their own docstrings said).
 # The host-attach loop below computes `is_vyos`/nic_index inline; nothing
 # else needed this pair.
+
+
+def _is_vyos_router(node: Node) -> bool:
+    """A `kind: router` on a VyOS image: configured over SSH, so it needs the
+    management leg (D6). The same test the host loop applies to `image_id`."""
+    image_id, _v = _parse_image_ref(node.image)
+    return _is_router(node) and image_id is not None and "vyos" in str(image_id).lower()
 
 
 def _wan_nic_index(node: Node, is_vyos: bool) -> int:
@@ -817,6 +825,70 @@ def emit_ops(
         # its own. The A2 tap playout composes it directly against a standing O2
         # sensor once the te is deployed (axrange.o2control.taps._compose_ops).
 
+    # ---- Sink uplink + VyOS management network (twin-egress-containment) ---
+    # D1: a router's way out is the twin's own sink segment. A twin with
+    # routers and no sink plans, and its routers simply have no default route
+    # (contained: there is nowhere for them to go); NET-170 warns about it.
+    from axrange.planner.uplink import mgmt_subnet, sink_addresses
+
+    sinks = sink_addresses(nodes)
+    routers_all = [n for n in nodes if _is_router(n)]
+    # D6: one host-only vnet with SDN DHCP for every VyOS router's eth0.
+    if any(_is_vyos_router(n) for n in routers_all):
+        mgmt_zone_scope = {"zone": "mgmt"}
+        mgmt_scope = {"net": MGMT_NET_ID}
+        subnet = mgmt_subnet(plan_id, [n.cidr for n in networks if n.cidr])
+        plan.add_op(
+            _make_op(
+                plan_id,
+                "create-sdn-zone",
+                mgmt_zone_scope,
+                inputs_resolved={"scenario_id": scenario_id, "zone_type": "simple", "role": "mgmt"},
+            )
+        )
+        plan.add_op(
+            _make_op(
+                plan_id,
+                "create-vnet",
+                mgmt_scope,
+                inputs_resolved={"net_id": MGMT_NET_ID, "cidr": subnet["cidr"], "vlan": None},
+                inputs_from_outputs={
+                    "zone_id": (_op_id(plan_id, "create-sdn-zone", mgmt_zone_scope), "zone_id"),
+                },
+            )
+        )
+        plan.add_op(
+            _make_op(
+                plan_id,
+                "create-subnet",
+                mgmt_scope,
+                inputs_resolved={
+                    "net_id": MGMT_NET_ID,
+                    "cidr": subnet["cidr"],
+                    "gateway": subnet["gateway"],
+                    "dhcp_range": subnet["dhcp"],
+                    "snat": False,
+                },
+            )
+        )
+        plan.add_barrier(_make_barrier(plan_id, "network-ready", mgmt_scope))
+        apply_id = _op_id(plan_id, "apply-sdn-config", scenario_scope)
+        if apply_id in plan.ops:
+            plan.ops[apply_id].inputs_from_outputs["mgmt_zone_id"] = (
+                _op_id(plan_id, "create-sdn-zone", mgmt_zone_scope), "zone_id",
+            )
+        else:  # a twin whose every segment is switch-hosted: the apply is ours alone
+            plan.add_op(
+                _make_op(
+                    plan_id,
+                    "apply-sdn-config",
+                    scenario_scope,
+                    inputs_from_outputs={
+                        "mgmt_zone_id": (_op_id(plan_id, "create-sdn-zone", mgmt_zone_scope), "zone_id"),
+                    },
+                )
+            )
+
     # ---- Per-host ops ------------------------------------------------------
     # The DECLARED listen set per host, joined from `layers.apps[].listen` +
     # `bindings[]` ONCE here rather than per node (docs/
@@ -835,6 +907,21 @@ def emit_ops(
         # Re-raised as this pass's own error so every existing CLI/API
         # handler (`except EmissionError`) covers it unchanged.
         raise EmissionError(str(exc)) from exc
+    # Under D1 the router has no WAN leg: `provision` (real apt egress over the
+    # router's NAT) has nothing to open, and `measure` (only the sink is off
+    # the twin) is what the topology already is. So `provision` is refused, and
+    # a `measure` declaration is validated above (its sink resolves) and then
+    # carried by the topology, not by an in-guest phase engine.
+    if egress_policy is not None:
+        if egress_policy.get("phase") == "provision":
+            raise EmissionError(
+                "the twin declares `egress: {phase: provision}`, which opens real "
+                "internet egress over the router's uplink; routers have no uplink "
+                "since twin-egress-containment D1 (their way out is the twin's sink). "
+                "Bake the packages into the image (D9, catalog/image-profiles.yaml) "
+                "and drop the phase, or set it to `measure`."
+            )
+        egress_policy = None
     egress_routers = 0
     # Tiered Debian routing (`planner/routes.py`): one static route per segment a
     # router is not on, via the neighbour router that starts the shortest path.
@@ -843,6 +930,10 @@ def emit_ops(
     from axrange.planner.routes import derive_static_routes
 
     derived_routes = derive_static_routes(nodes, networks)
+    from axrange.planner.uplink import default_route_vias
+
+    _cidr_of = {n.id: str(n.cidr) for n in networks if n.id and n.cidr}
+    default_vias = default_route_vias(routers_all, sinks, derived_routes, _cidr_of)
     for node in nodes:
         if node.id is None:
             raise EmissionError("node entry without id")
@@ -985,10 +1076,6 @@ def emit_ops(
                 # gateway (its default route comes from the WAN NIC, below).
                 "gateway": gw,
             }
-        if is_router:
-            # WAN NIC: DHCP off the uplink bridge — gives the router its default
-            # route + internet, which it masquerades for the LAN (Phase 2).
-            ip_config["__wan__"] = {"ip": "dhcp", "bridge": ROUTER_WAN_BRIDGE}
         is_vyos = is_router and image_id is not None and "vyos" in str(image_id).lower()
         # VyOS (agent:false, no cloud-init in the generic ISO) is configured via
         # SSH `set` commands post-boot (vyos-ssh-set, see configure-router below).
@@ -1134,37 +1221,40 @@ def emit_ops(
                 )
             )
 
-        # Router WAN NIC: attach to the uplink bridge at the next NIC index
-        # (router slice Phase 2). Not an SDN vnet — bridges straight to vmbr0.
-        if _is_router(node):
-            wan_index = _wan_nic_index(node, is_vyos)
+        # VyOS management leg (twin-egress-containment D6): net0/eth0 on the
+        # twin's host-only mgmt vnet, where the template's eth0=DHCP lands and
+        # the engine reaches the router by SSH through the node. A Debian
+        # router needs none (the guest agent configures it) and, under D1,
+        # has no uplink NIC either.
+        if _is_router(node) and is_vyos:
+            mgmt_scope = {"net": MGMT_NET_ID}
             plan.add_op(
                 _make_op(
                     plan_id,
                     "attach-vm-to-vnet",
-                    {"host": host_id, "net": "__wan__"},
+                    {"host": host_id, "net": MGMT_NET_ID},
                     inputs_resolved={
-                        "net_id": "__wan__",
+                        "net_id": MGMT_NET_ID,
                         "ip": None,
-                        "nic_index": wan_index,
-                        "vnet_id": ROUTER_WAN_BRIDGE,
+                        "nic_index": _wan_nic_index(node, is_vyos),
                         "target_node": target_node,
                         "vlan": None,
                     },
-                    inputs_from_outputs={"vmid": (clone_id, "vmid")},
+                    inputs_from_outputs={
+                        "vmid": (clone_id, "vmid"),
+                        "vnet_id": (_op_id(plan_id, "create-vnet", mgmt_scope), "vnet_id"),
+                    },
                 )
             )
 
         # record-tap-intent emission REMOVED here (`docs/
         # WORK_ORDER_tap_eligibility.md`, Authority: user, 2026-07-28) -- a
         # te deploy no longer resolves or records ANY tap-related state.
-        # `perimeter: wan` no longer needs a WAN-eligibility special case
-        # here either (the M3 unblock this replaced): the router's WAN leg
-        # is already recorded, unconditionally, by the `attach-vm-to-vnet`
-        # emission above (`net_id: "__wan__"`) -- the A2 tap playout's
-        # `axrange.planner.tappoints` resolves `perimeter`/`perimeter: wan`
-        # straight from that published topology, no separate tap-intent
-        # record needed.
+        # Since D1 there is no `__wan__` leg to tap: the twin's edge is its
+        # sink segment, an ordinary segment whose `<seg>-perimeter` point the
+        # A2 tap playout (`axrange.planner.tappoints`) resolves from the
+        # published topology. The VyOS mgmt leg (`__mgmt__`) is never
+        # published (`inventory.build_twin_inventory` skips it).
 
         # start-vm
         plan.add_op(
@@ -1234,16 +1324,18 @@ def emit_ops(
         plan.add_barrier(_make_barrier(plan_id, "host-ready", host_scope))
 
         # configure-router (router slice Phase 2): once the router VM is up, bring
-        # up forwarding + masquerade LAN->WAN so its LAN segments get internet/apt
-        # egress + inter-segment routing. Two delivery paths by router OS:
-        #   - Debian/nftables over the QGA channel (router_os=linux).
+        # up forwarding and its routes, including the default toward the twin's
+        # sink (D1; no NAT, no uplink). Two delivery paths by router OS:
+        #   - Debian over the QGA channel (router_os=linux, `uplink: sink`).
         #   - VyOS (agent:false, no QGA): SSH `set` commands via vbash
-        #     script-template (vyos-ssh-set). The adapter discovers the router's
-        #     WAN/mgmt IP (eth0 DHCP) via arp-scan on the host, then SSHes in with
-        #     the operator key (baked into the template) and applies LAN interface
-        #     addresses + source-NAT + static routes. eth(i+1) is LAN net i.
+        #     script-template (vyos-ssh-set). The adapter finds the router's
+        #     mgmt IP (eth0 DHCP on the D6 mgmt vnet) via arp-scan on the node,
+        #     SSHes in through the node with the operator key (baked into the
+        #     template) and applies LAN addresses + static routes. eth(i+1) is
+        #     LAN net i.
         if _is_router(node):
             cr_inputs: dict[str, Any] = {"node_id": host_id}
+            cr_from_outputs: dict[str, tuple[str, str]] = {"vmid": (clone_id, "vmid")}
             # Hosts that route their egress through this router (they share one of
             # its LAN nets). Their provision-app/run-script (apt/pip over the
             # router's NAT) must not run until configure-router has brought up
@@ -1312,18 +1404,28 @@ def emit_ops(
                 vrrp_groups = _vrrp_groups(ir, node, iface_of)
                 if vrrp_groups:
                     cr_inputs["vrrp"] = vrrp_groups
+                if host_id in default_vias:
+                    static_routes.append({"to": "0.0.0.0/0", "via": default_vias[host_id]})
                 cr_inputs.update(
                     {
                         "router_os": "vyos",
-                        "wan_eth": "eth0",
-                        "wan_bridge": ROUTER_WAN_BRIDGE,
+                        "mgmt_eth": "eth0",
                         "lan_ifaces": lan_ifaces,
-                        "nameservers": ["8.8.8.8", "1.1.1.1"],
+                        # The sink is authoritative DNS for the twin's world.
+                        "nameservers": sorted(set(sinks.values())),
                         "static_routes": static_routes,
                     }
                 )
-            elif derived_routes.get(host_id):
-                cr_inputs["static_routes"] = derived_routes[host_id]
+                cr_from_outputs["mgmt_bridge"] = (
+                    _op_id(plan_id, "create-vnet", {"net": MGMT_NET_ID}), "vnet_id",
+                )
+            else:
+                cr_inputs["uplink"] = "sink"
+                debian_routes = list(derived_routes.get(host_id) or [])
+                if host_id in default_vias:
+                    debian_routes.append({"to": "0.0.0.0/0", "via": default_vias[host_id]})
+                if debian_routes:
+                    cr_inputs["static_routes"] = debian_routes
             if not is_vyos and _vrrp_groups(ir, node):
                 # Refuse at PLAN time what the guest could not do: the Debian
                 # router recipe has no VRRP (NET-150 says so on validate too).
@@ -1363,7 +1465,7 @@ def emit_ops(
                     "configure-router",
                     host_scope,
                     inputs_resolved=cr_inputs,
-                    inputs_from_outputs={"vmid": (clone_id, "vmid")},
+                    inputs_from_outputs=cr_from_outputs,
                     planner_hints={"served_hosts": served_hosts},
                 )
             )
@@ -1376,6 +1478,9 @@ def emit_ops(
                 from axrange.planner.fabric import build_fabric_inputs
 
                 fabric_ctx = build_fabric_inputs(node, nodes, networks, ir.fabric, iface_of=iface_of)
+                # D1: an edge router hands its sink default to the IGP.
+                if any(net_id in sinks for net_id, _ip in _node_nets(node)):
+                    fabric_ctx["originate_default"] = True
                 cr_op_id = _op_id(plan_id, "configure-router", host_scope)
                 plan.add_op(
                     _make_op(

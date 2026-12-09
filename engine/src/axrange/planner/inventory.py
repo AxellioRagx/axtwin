@@ -161,7 +161,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
-from axrange.ops.registry import ATTACH_OP_NAMES
+from axrange.ops.registry import ATTACH_OP_NAMES, MGMT_NET_ID
 from axrange.planner.egress import EgressPosture, egress_posture_from_ops
 from axrange.planner.opview import op_fields
 from axrange.planner.state import StateStore
@@ -561,6 +561,12 @@ def build_twin_inventory(
             seen_hosts.setdefault(host, None)
             net_id = scope.get("net") or inp.get("net_id")
             if not net_id:
+                continue
+            # A VyOS router's management leg (twin-egress-containment D6) is
+            # the engine's way in, not twin topology: never published, so no
+            # tap scope, fidelity row or reader can ever see it as a segment.
+            if str(net_id) == MGMT_NET_ID:
+                host_kind.setdefault(host, "router")
                 continue
             # `docs/WORK_ORDER_tap_scopes.md` M2: RECORD the router's WAN
             # uplink instead of discarding it (an earlier revision `continue`d

@@ -121,8 +121,20 @@ def test_engine_vnet_is_attached():
     assert any(c[0] in ("POST", "PUT") for c in client.calls)
 
 
-def test_router_wan_leg_still_allowed_pending_d1():
+def test_router_wan_leg_is_refused_since_d1():
+    """D1 removed the last exception: a router's old `__wan__` corp uplink is
+    refused like any other leg on a host bridge."""
     backend, op, ctx, client = _attach("__wan__", "vmbr0")
+    with pytest.raises(AdapterError) as ei:
+        backend.op_attach_vm_to_vnet(op, op.inputs_resolved, ctx)
+    assert ei.value.error_class == "containment-violation"
+    assert not [c for c in client.calls if c[0] in ("POST", "PUT")]
+
+
+def test_mgmt_leg_on_the_mgmt_vnet_is_allowed():
+    from axrange.adapter_proxmox.naming import mgmt_vnet_id_for_plan
+
+    backend, op, ctx, client = _attach("__mgmt__", mgmt_vnet_id_for_plan("p1"))
     backend.op_attach_vm_to_vnet(op, op.inputs_resolved, ctx)
     assert any(c[0] in ("POST", "PUT") for c in client.calls)
 
@@ -205,12 +217,154 @@ def _ids(result):
     return [f.rule_id for f in result.findings]
 
 
-def test_net_170_names_every_router_corp_uplink():
+def test_net_170_warns_for_routers_in_a_sinkless_twin():
     res = _validate(TWIN)
     hits = [f for f in res.findings if f.rule_id == "NET-170"]
     assert len(hits) == 1
-    assert "edge" in hits[0].message and "vmbr0" in hits[0].message
+    assert "edge" in hits[0].message and "sink" in hits[0].message
+    assert hits[0].severity.value == "warning"
     assert "NET-160" not in _ids(res)
+
+
+@pytest.mark.parametrize("role", ["sink", "internet-sink", "internet-sink-4"])
+def test_net_170_is_quiet_once_the_twin_has_a_sink(role):
+    raw = copy.deepcopy(TWIN)
+    raw["twin_config"]["nodes"].append(
+        {"name": "sink", "role": role, "image": "debian-12-cloud@v1",
+         "nets": [{"segment": "internet", "ip": "10.250.0.10"}]})
+    assert "NET-170" not in _ids(_validate(raw))
+
+
+# ---- D1 + D6: sink uplink and the VyOS management network (planner) ------------------
+
+def _plan_twin(raw: dict):
+    from axrange.ir.parser import parse_ir
+    from axrange.manifest.loader import load_registry
+    from axrange.planner import build_plan
+
+    ir, _ = expand_twin_config_raw(copy.deepcopy(raw))
+    buf = io.StringIO()
+    YAML().dump(ir, buf)
+    parsed = parse_ir(text=buf.getvalue())
+    ctx = ClusterContext.single_node("px1", sensor_transport_ip="10.255.255.10")
+    return build_plan(parsed.ir, load_registry(root=FIXTURES), ctx, raw_ir=parsed.raw)
+
+
+def _with_sink(raw: dict) -> dict:
+    raw = copy.deepcopy(raw)
+    raw["twin_config"]["nodes"].append(
+        {"name": "sink", "role": "internet-sink", "image": "debian-12-cloud@v1",
+         "nets": [{"segment": "internet", "ip": "10.250.0.10"}]})
+    return raw
+
+
+def test_d1_no_op_lands_a_router_leg_on_a_host_bridge():
+    plan = _plan_twin(_with_sink(TWIN))
+    attaches = [o for o in plan.ops.values() if o.op_name == "attach-vm-to-vnet"]
+    assert attaches
+    assert not [o for o in attaches if o.scope.get("net") == "__wan__"]
+    assert not [o for o in attaches if o.inputs_resolved.get("vnet_id") == "vmbr0"]
+
+
+def test_d1_edge_router_defaults_to_the_sink_and_uses_it_for_dns():
+    plan = _plan_twin(_with_sink(TWIN))
+    cr = next(o for o in plan.ops.values()
+              if o.op_name == "configure-router" and o.scope["host"] == "edge")
+    assert {"to": "0.0.0.0/0", "via": "10.250.0.10"} in cr.inputs_resolved["static_routes"]
+    assert cr.inputs_resolved["nameservers"] == ["10.250.0.10"]
+    assert "wan_bridge" not in cr.inputs_resolved
+
+
+def test_d1_sinkless_twin_plans_with_no_default_route():
+    plan = _plan_twin(TWIN)
+    cr = next(o for o in plan.ops.values() if o.op_name == "configure-router")
+    assert not [r for r in cr.inputs_resolved.get("static_routes", []) if r["to"] == "0.0.0.0/0"]
+
+
+def test_d6_vyos_router_gets_a_mgmt_leg_on_a_dhcp_mgmt_vnet():
+    plan = _plan_twin(_with_sink(TWIN))
+    ops = plan.ops.values()
+    zone = next(o for o in ops if o.op_name == "create-sdn-zone" and o.scope == {"zone": "mgmt"})
+    assert zone.inputs_resolved["role"] == "mgmt"
+    sub = next(o for o in ops if o.op_name == "create-subnet" and o.scope == {"net": "__mgmt__"})
+    assert sub.inputs_resolved["snat"] is False
+    assert sub.inputs_resolved["cidr"].startswith("100.")
+    assert sub.inputs_resolved["dhcp_range"]["start"].endswith(".10")
+    leg = next(o for o in ops if o.op_name == "attach-vm-to-vnet"
+               and o.scope == {"host": "edge", "net": "__mgmt__"})
+    assert leg.inputs_resolved["nic_index"] == 0
+    cr = next(o for o in ops if o.op_name == "configure-router")
+    assert cr.inputs_from_outputs["mgmt_bridge"][1] == "vnet_id"
+    apply_op = next(o for o in ops if o.op_name == "apply-sdn-config")
+    assert "mgmt_zone_id" in apply_op.inputs_from_outputs
+
+
+def test_d6_mgmt_leg_never_reaches_the_published_inventory(tmp_path):
+    """The mgmt leg is the engine's way in, not twin topology: no tap scope or
+    reader may see it, so the inventory never publishes it."""
+    from axrange.planner import Executor, StateStore
+    from axrange.planner.inventory import build_twin_inventory
+
+    class _Fake:
+        _vmid = 500000
+
+        def run(self, op, resolved_inputs, ctx):
+            if op.op_name == "clone-vm":
+                self._vmid += 1
+                return {"vmid": self._vmid}
+            if op.op_name == "create-vnet":
+                return {"vnet_id": "temabcde" if op.scope.get("net") == "__mgmt__" else "tev12345"}
+            return {}
+
+    plan = _plan_twin(_with_sink(TWIN))
+    ctx = ClusterContext.single_node("px1", sensor_transport_ip="10.255.255.10")
+    store = StateStore(str(tmp_path / "state.db"))
+    try:
+        store.create_deploy(
+            deploy_id="d6-inv", scenario_id=plan.scenario_id,
+            scenario_version=plan.scenario_version, scenario_schema_version=1,
+            plan_id=plan.plan_id, ir_hash=plan.ir_hash, placement=plan.placement, tier="te",
+        )
+        fake = _Fake()
+        ex = Executor(plan, store, fake, ctx, config_backend=fake, deploy_id="d6-inv",
+                      sleep_fn=lambda _: None)
+        ex.persist_plan()
+        assert ex.run().succeeded
+        inv = build_twin_inventory(store, "d6-inv")
+    finally:
+        store.close()
+    edge = next(h for h in inv.hosts if h.host_id == "edge")
+    assert sorted(n.net_id for n in edge.nets) == ["internet", "lan"]
+    assert (edge.kind or "") == "router"
+
+
+def test_d6_mgmt_subnet_steps_past_a_twin_segment():
+    from axrange.planner.uplink import mgmt_subnet
+
+    first = mgmt_subnet("p-1", [])
+    again = mgmt_subnet("p-1", [first["cidr"]])
+    assert again["cidr"] != first["cidr"]
+    assert mgmt_subnet("p-1", []) == first  # deterministic per plan
+
+
+def test_d6_mgmt_names_are_te_shapes_and_engine_bridges():
+    from axrange.adapter_proxmox import naming
+
+    v, z = naming.mgmt_vnet_id_for_plan("p1"), naming.mgmt_zone_id_for_plan("p1")
+    assert v.startswith("tem") and z.startswith("tez") and len(v) == len(z) == 8
+    assert naming.is_te_vnet(v) and naming.is_te_zone(z) and naming.is_te(v) and naming.is_te(z)
+    assert is_engine_bridge(v)
+    assert naming.vnet_id_for_net("__mgmt__", plan_id="p1") == v
+    assert not any(t(v) for name, t in naming.TIER_PREDICATES.items() if name != "te")
+
+
+def test_host_table_opens_only_dhcp_and_only_on_mgmt_vnets():
+    from axrange.adapter_proxmox.containment import render_host_containment_nft
+
+    lines = render_host_containment_nft().splitlines()
+    opens = [ln for ln in lines
+             if ln.rstrip().endswith("accept") and "established" not in ln and "policy" not in ln]
+    assert opens == ['    iifname { "tem*" } udp sport 68 udp dport 67 counter accept']
 
 
 def test_net_160_refuses_egress_true():
@@ -285,3 +439,128 @@ def test_apply_fails_closed_when_containment_does_not_install(monkeypatch):
     with pytest.raises(AdapterError) as ei:
         backend.op_apply_sdn_config(op, op.inputs_resolved, ctx)
     assert ei.value.error_class == "containment-violation"
+
+
+# ---- D1/D6 adapter + renderer details ------------------------------------------------
+
+def _op(name, scope, inputs):
+    return OpInstance(
+        op_id=f"p1:{name}", op_name=name, op_catalog_id="OP-NET", kind=OpKind.ACTION,
+        scope=scope, idempotency_class=IdempotencyClass.INFRA, inputs_resolved=inputs,
+    )
+
+
+def _ctx(tier="te"):
+    return ExecutionContext(plan_id="p1", deploy_id="d1",
+                            cluster=ClusterContext(default_node="px1"), placement={}, tier=tier)
+
+
+@pytest.mark.parametrize("node_state,err", [
+    ("pkg=no\nsvc=inactive", "no dnsmasq"),
+    ("pkg=yes\nsvc=active", "dnsmasq.service is running"),
+])
+def test_mgmt_zone_preflight_refuses_a_node_without_safe_dnsmasq(monkeypatch, node_state, err):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: node_state)
+    client = _Rest()
+    backend = RestBackend(AdapterConfig(), client=client)
+    op = _op("create-sdn-zone", {"zone": "mgmt"}, {"role": "mgmt", "zone_type": "simple"})
+    with pytest.raises(AdapterError, match=err) as ei:
+        backend.op_create_sdn_zone(op, op.inputs_resolved, _ctx())
+    assert ei.value.error_class == "node-prerequisite"
+    assert not [c for c in client.calls if c[0] == "POST"]
+
+
+def test_mgmt_zone_is_a_simple_dhcp_zone(monkeypatch):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+    from axrange.adapter_proxmox.naming import mgmt_zone_id_for_plan
+
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "pkg=yes\nsvc=inactive")
+    client = _Rest()
+    backend = RestBackend(AdapterConfig(), client=client)
+    monkeypatch.setattr(backend, "_zone_exists", lambda z: False)
+    op = _op("create-sdn-zone", {"zone": "mgmt"}, {"role": "mgmt", "zone_type": "simple"})
+    out = backend.op_create_sdn_zone(op, op.inputs_resolved, _ctx())
+    assert out["zone_id"] == mgmt_zone_id_for_plan("p1")
+    posts = [c for c in client.calls if c[0] == "POST" and c[1] == "/cluster/sdn/zones"]
+    assert posts and posts[0][2] == {"type": "simple", "zone": out["zone_id"],
+                                     "dhcp": "dnsmasq", "ipam": "pve"}
+
+
+def test_mgmt_subnet_carries_its_dhcp_range_and_refuses_a_held_cidr(monkeypatch):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+    from axrange.adapter_proxmox.naming import mgmt_vnet_id_for_plan
+
+    vnet = mgmt_vnet_id_for_plan("p1")
+    inputs = {"net_id": "__mgmt__", "cidr": "100.64.9.0/24", "gateway": "100.64.9.1",
+              "dhcp_range": {"start": "100.64.9.10", "end": "100.64.9.250"}, "snat": False}
+
+    monkeypatch.setattr(ssh_mod, "run_ssh", lambda cfg, cmd, **kw: "")
+    client = _Rest()
+    backend = RestBackend(AdapterConfig(), client=client)
+    monkeypatch.setattr(backend, "_subnet_exists", lambda v, c: False)
+    backend.op_create_subnet(_op("create-subnet", {"net": "__mgmt__"}, inputs), inputs, _ctx())
+    body = next(c[2] for c in client.calls if c[0] == "POST" and c[1].endswith(f"{vnet}/subnets"))
+    assert body["dhcp-range"] == "start-address=100.64.9.10,end-address=100.64.9.250"
+    assert "snat" not in body
+
+    monkeypatch.setattr(ssh_mod, "run_ssh",
+                        lambda cfg, cmd, **kw: "57: temzzzzz    inet 100.64.9.1/24 scope global temzzzzz")
+    client2 = _Rest()
+    backend2 = RestBackend(AdapterConfig(), client=client2)
+    monkeypatch.setattr(backend2, "_subnet_exists", lambda v, c: False)
+    with pytest.raises(AdapterError) as ei:
+        backend2.op_create_subnet(_op("create-subnet", {"net": "__mgmt__"}, inputs), inputs, _ctx())
+    assert ei.value.error_class == "address-conflict"
+    assert not [c for c in client2.calls if c[0] == "POST"]
+
+
+def test_router_ssh_hops_through_the_node(monkeypatch):
+    """D6: the mgmt leg is host-only, so guest SSH goes via the PVE host, with
+    the operator key on the hop as well (a plain `-J` would drop `-i`)."""
+    import subprocess
+
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(ssh_mod.subprocess, "run", fake_run)
+    cfg = AdapterConfig(ovs_ssh_host="10.80.76.108", ovs_ssh_user="root", ovs_ssh_key="/k")
+    ssh_mod.run_ssh_guest(cfg, "100.64.9.100", "vyos", "true")
+    cmd = seen["cmd"]
+    proxy = next(a for a in cmd if a.startswith("ProxyCommand="))
+    assert "-W %h:%p root@10.80.76.108" in proxy and "-i /k" in proxy
+    assert cmd[-2:] == ["vyos@100.64.9.100", "true"]
+
+
+def test_guest_ssh_without_a_node_connects_directly(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    seen = {}
+    monkeypatch.setattr(ssh_mod.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd) and subprocess.CompletedProcess(cmd, 0, "", ""))
+    ssh_mod.run_ssh_guest(SimpleNamespace(ovs_ssh_key=""), "10.0.0.5", "vyos", "true")
+    assert not [a for a in seen["cmd"] if "ProxyCommand" in a]
+
+
+@pytest.mark.parametrize("igp,lines", [
+    ("ospf", ["set protocols ospf default-information originate"]),
+    ("isis", ["set protocols isis default-information originate ipv4 level-2"]),
+    ("both", ["set protocols ospf default-information originate",
+              "set protocols isis default-information originate ipv4 level-2"]),
+])
+def test_edge_router_originates_its_sink_default_into_the_igp(igp, lines):
+    from axrange.adapter_proxmox.fabric_render import render_routing
+
+    on = render_routing({"igp": igp, "originate_default": True, "isis_net": "49.0001.0000.0000.0001.00"})
+    off = render_routing({"igp": igp, "isis_net": "49.0001.0000.0000.0001.00"})
+    for ln in lines:
+        assert ln in on and ln not in off

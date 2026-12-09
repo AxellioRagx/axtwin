@@ -92,15 +92,14 @@ def test_sme_flat_segment_point_resolves_every_workstation(tmp_path, manifests):
     # no author declaration needed for any of them (D1).
     assert hosts == {"gw", "corp-workstation01", "corp-workstation02", "file-server", "db-tier"}
     # No boundary at all -- a single-net twin has no north-south/east-west
-    # split (unchanged from the pre-D1 worked example). `gw` is still a
-    # router though, so it still earns a `wan-perimeter` point (EVERY
-    # router gets an adapter-injected WAN leg, `pass1_emit.py` line ~682 --
-    # not gated on being multi-homed) -- the flat-twin worked example is
-    # "no boundary," not "no perimeter."
+    # split. `gw`'s one leg earns the `lan-perimeter` point; since
+    # twin-egress-containment D1 a router has no uplink leg, so there is no
+    # `wan-perimeter` any more.
     assert not any(p.scope == "boundary" for p in points)
-    wan_perim = next(p for p in points if p.scope == "perimeter")
-    assert wan_perim.id == "wan-perimeter"
-    assert {r.host_id for r in resolve_tap_point(wan_perim, twin)} == {"gw"}
+    perim = next(p for p in points if p.scope == "perimeter")
+    assert perim.id == "lan-perimeter"
+    assert {r.host_id for r in resolve_tap_point(perim, twin)} == {"gw"}
+    assert not any(p.id == "wan-perimeter" for p in points)
 
 
 def test_corp_enterprise_boundary_and_segment_points_resolve(tmp_path, manifests):
@@ -122,12 +121,9 @@ def test_corp_enterprise_boundary_and_segment_points_resolve(tmp_path, manifests
     # author needed to flag it (D1's headline behavior change).
     assert b_hosts == {"gw"}
 
-    # The router's WAN uplink is unconditionally eligible too (`docs/
-    # WORK_ORDER_tap_scopes.md` M2/M3, carried through D1 unchanged) --
-    # `perimeter: wan` resolves with zero authoring.
-    wan_perim = next(p for p in points if p.id == "wan-perimeter")
-    wan_refs = resolve_tap_point(wan_perim, twin)
-    assert {r.host_id for r in wan_refs} == {"gw"}
+    # No `wan-perimeter` since twin-egress-containment D1: the router has no
+    # uplink leg. (corp-enterprise also has no sink, so nothing leaves it.)
+    assert "wan-perimeter" not in by_id
 
 
 @pytest.mark.parametrize("config_id", ["ics-ot", "dmz-perimeter", "datacenter"])

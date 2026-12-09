@@ -85,8 +85,9 @@ _LIBVIRT_TO_PROXMOX: dict[str, dict[str, tuple[str, ...]]] = {
         # render_lan_address: a LAN leg's VyOS address line, `ethN.V` on its vif (D13, 2026-11-30), guest-side too
         "fabric_render": ("render_routing", "render_vrrp", "render_lan_address"),
         # router_routes_script: the tiered-routing guest installer, pure like ROUTER_NAT_SCRIPT
-        "rest": ("ROUTER_NAT_SCRIPT", "WINDOWS_OSREADY_MARKER", "_render_userdata", "_render_windows_userdata",
-                 "router_routes_script"),
+        # ROUTER_FORWARD_SCRIPT: the sink-uplink (D1) router installer, pure guest-side shell too
+        "rest": ("ROUTER_FORWARD_SCRIPT", "ROUTER_NAT_SCRIPT", "WINDOWS_OSREADY_MARKER", "_render_userdata",
+                 "_render_windows_userdata", "router_routes_script"),
         "ssh": ("SshBackend", "_tc_mirror_cmd", "apply_vyos_sets", "gretap_add_cmd", "gretap_heal_cmd",
                 "gretap_offload_cmd", "gretap_qdisc_cmd", "gretap_show_cmd", "gretap_up_cmd", "mirror_path_mtu_cmd",
                 "run_ssh_guest"),

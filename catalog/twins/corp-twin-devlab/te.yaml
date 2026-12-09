@@ -28,8 +28,11 @@ twin_config:
   # CONTAINMENT: same posture and same reason as corp-twin (apt for
   # keepalived/nginx needs `provision`). Flip before any tap/tfc:
   #   axrange te egress corp-twin-devlab --phase measure
+  # twin-egress-containment D1 (2026-12-09): routers have no uplink, so the
+  # `provision` phase (apt over the router's NAT) no longer exists and `measure`
+  # is what the topology is. Packages must come baked into the image (D9).
   egress:
-    phase: provision
+    phase: measure
 
   segments:
     - { name: wan1-isp, cidr: 10.250.234.64/28, zone_type: simple }

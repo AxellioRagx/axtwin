@@ -394,13 +394,11 @@ def test_deploy_inventory_unknown_deploy_404(tmp_path):
     assert r.status_code == 404
 
 
-def test_deploy_inventory_marks_router_wan_leg_external(tmp_path):
-    """`docs/WORK_ORDER_tap_scopes.md` M2 -- a router's synthetic WAN uplink
-    (`net_id == "__wan__"`) is now RECORDED in `hosts[].nets[]` (instead of
-    silently discarded), marked `external=True`; the API DTO
-    (`HostNetDTO.external`) carries the flag through, not just the engine-
-    side `TwinInventory` dataclass. An ordinary twin segment leg stays
-    `external=False`."""
+def test_deploy_inventory_router_has_no_external_leg_since_d1(tmp_path):
+    """Since twin-egress-containment D1 a router has no synthetic uplink, so
+    the API inventory publishes only its twin segments, each with
+    `external=False` (`HostNetDTO.external` still carries the flag for a
+    deploy made before D1, whose state records a `__wan__` leg)."""
     ir_text = """
 scenario_schema_version: 1
 scenario: { id: wan-inventory, version: 1 }
@@ -435,9 +433,8 @@ bindings: []
     assert r.status_code == 200, r.text
     j = r.json()
     router = next(h for h in j["hosts"] if h["host_id"] == "r-edge")
-    wan_nets = [n for n in router["nets"] if n["net_id"] == "__wan__"]
-    assert len(wan_nets) == 1
-    assert wan_nets[0]["external"] is True
+    assert [n["net_id"] for n in router["nets"]] == ["corp"]
+    assert not [n for n in router["nets"] if n["external"]]
     corp_nets = [n for n in router["nets"] if n["net_id"] == "corp"]
     assert corp_nets and corp_nets[0]["external"] is False
 

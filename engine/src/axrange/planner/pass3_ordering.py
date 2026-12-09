@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import re
 
-from axrange.ops.registry import ATTACH_OP_NAMES, get_barrier, get_op
+from axrange.ops.registry import ATTACH_OP_NAMES, PSEUDO_NET_IDS, get_barrier, get_op
 from axrange.planner.dag import BarrierInstance, OpInstance, Plan, _op_id
 
 
@@ -93,7 +93,7 @@ def _plan_topology(plan: Plan) -> tuple[dict[str, set[str]], set[str], set[str]]
         if op.op_name not in ATTACH_OP_NAMES:
             continue
         host, net = op.scope.get("host"), op.scope.get("net")
-        if host is None or net is None or net == "__wan__":
+        if host is None or net is None or net in PSEUDO_NET_IDS:
             continue
         host_nets.setdefault(host, set()).add(net)
     routers = {

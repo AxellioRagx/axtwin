@@ -243,8 +243,10 @@ def test_clone_vm_does_not_gate_on_network_ready(slice_plan):
 
 
 def test_router_node_emits_configure_router(manifests):
-    """Router slice Phase 2 — a kind:router node is no longer rejected; it emits
-    the host-ops + a WAN NIC attach (uplink bridge) + configure-router."""
+    """Router slice Phase 2 — a kind:router node emits the host-ops +
+    configure-router. Since twin-egress-containment D1 it gets NO uplink NIC
+    (no `__wan__`, nothing on a host bridge) and its configure-router asks for
+    a sink uplink: forwarding only."""
     parsed = parse_ir(
         text=(
             "scenario_schema_version: 1\n"
@@ -270,12 +272,11 @@ def test_router_node_emits_configure_router(manifests):
     plan = build_plan(parsed.ir, manifests, ctx, raw_ir=parsed.raw)
     names = [o.op_name for o in plan.ops.values()]
     assert "configure-router" in names
-    # A WAN NIC is attached to the uplink bridge (multi-homed router + WAN).
-    wan = [o for o in plan.ops.values()
-           if o.op_name == "attach-vm-to-vnet" and o.scope.get("net") == "__wan__"]
-    assert len(wan) == 1
-    assert wan[0].inputs_resolved["vnet_id"] == "vmbr0"
-    assert wan[0].inputs_resolved["nic_index"] == 2  # after the 2 LAN NICs
+    legs = sorted((o.scope.get("net"), o.inputs_resolved["nic_index"]) for o in plan.ops.values()
+                  if o.op_name == "attach-vm-to-vnet" and o.scope.get("host") == "r-edge")
+    assert legs == [("corp", 0), ("dmz", 1)]  # the LANs only
+    cr = next(o for o in plan.ops.values() if o.op_name == "configure-router")
+    assert cr.inputs_resolved["uplink"] == "sink"
 
 
 def test_router_gates_served_hosts_provisioning(manifests):
@@ -353,11 +354,12 @@ def test_router_gates_its_own_in_guest_script(manifests, tmp_path):
     assert cr.op_id in set(plan.predecessors(rs.op_id))
 
 
-def test_vyos_router_wan_first_and_ssh_set(manifests):
-    """VyOS router (vyos-ssh-set): WAN is net0/eth0 (the template's baked DHCP
-    mgmt iface), LANs shift to eth1..; configure-router carries router_os=vyos +
-    ordered lan_ifaces; and NO configure-cloud-init is emitted (generic ISO has
-    no cloud-init — config rides SSH)."""
+def test_vyos_router_mgmt_first_and_ssh_set(manifests):
+    """VyOS router (vyos-ssh-set): the MANAGEMENT leg (D6) is net0/eth0 (the
+    template's baked DHCP iface), on the twin's host-only mgmt vnet; LANs shift
+    to eth1..; configure-router carries router_os=vyos + ordered lan_ifaces and
+    takes its mgmt bridge from create-vnet[__mgmt__]; and NO
+    configure-cloud-init is emitted (generic ISO has no cloud-init)."""
     parsed = parse_ir(
         text=(
             "scenario_schema_version: 1\n"
@@ -386,11 +388,13 @@ def test_vyos_router_wan_first_and_ssh_set(manifests):
     # No cloud-init op for VyOS.
     assert "configure-cloud-init" not in names
 
-    # WAN attached at nic_index 0 (eth0); the two LAN NICs at 1 and 2.
-    wan = [o for o in ops
-           if o.op_name == "attach-vm-to-vnet" and o.scope.get("net") == "__wan__"]
-    assert len(wan) == 1
-    assert wan[0].inputs_resolved["nic_index"] == 0
+    # Mgmt leg at nic_index 0 (eth0) on the mgmt vnet; the LAN NICs at 1 and 2.
+    assert not [o for o in ops if o.scope.get("net") == "__wan__"]
+    mgmt = [o for o in ops
+            if o.op_name == "attach-vm-to-vnet" and o.scope.get("net") == "__mgmt__"]
+    assert len(mgmt) == 1
+    assert mgmt[0].inputs_resolved["nic_index"] == 0
+    assert mgmt[0].inputs_from_outputs["vnet_id"][1] == "vnet_id"
     lan_idx = sorted(o.inputs_resolved["nic_index"] for o in ops
                      if o.op_name == "attach-vm-to-vnet"
                      and o.scope.get("net") in ("corp", "dmz"))
@@ -401,7 +405,8 @@ def test_vyos_router_wan_first_and_ssh_set(manifests):
     assert len(cr) == 1
     ri = cr[0].inputs_resolved
     assert ri["router_os"] == "vyos"
-    assert ri["wan_eth"] == "eth0"
+    assert ri["mgmt_eth"] == "eth0"
+    assert "wan_bridge" not in ri and cr[0].inputs_from_outputs["mgmt_bridge"][1] == "vnet_id"
     assert ri["lan_ifaces"] == [
         {"eth": "eth1", "address": "10.0.0.1/24"},
         {"eth": "eth2", "address": "10.0.1.1/24"},

@@ -930,12 +930,11 @@ def test_te_inventory_text_output_happy_path(tmp_path, monkeypatch, capsys):
     assert "tap_points:" not in out
 
 
-def test_te_inventory_text_output_marks_router_wan_leg_external(
+def test_te_inventory_text_output_has_no_external_leg_since_d1(
     tmp_path, monkeypatch, capsys,
 ):
-    """`docs/WORK_ORDER_tap_scopes.md` M2/M6 -- the `te inventory` text
-    renderer marks a router's synthetic WAN uplink `(external)`, and does
-    NOT mark an ordinary twin segment leg that way."""
+    """Since twin-egress-containment D1 a router has no synthetic uplink, so
+    `te inventory` lists only its twin segments and marks none `(external)`."""
     import axrange.adapter_proxmox as adapter_mod
     import axrange.config_exec as config_exec_mod
     from tests.test_planner_executor import _FakeAdapter
@@ -985,7 +984,8 @@ bindings: []
     net_lines = [l for l in out.splitlines() if l.startswith("      ") and ": ip=" in l]
     wan_lines = [l for l in net_lines if l.strip().startswith("__wan__")]
     corp_lines = [l for l in net_lines if l.strip().startswith("corp")]
-    assert wan_lines and all("(external)" in l for l in wan_lines)
+    assert not wan_lines
+    assert not [l for l in net_lines if "(external)" in l]
     assert corp_lines and all("(external)" not in l for l in corp_lines)
 
 

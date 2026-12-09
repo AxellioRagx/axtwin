@@ -648,9 +648,8 @@ def test_attach_vm_to_vnet_producer_consumer_roundtrip(tmp_path, manifests):
         ("h-b", "corp", 0),
         ("r-edge", "corp", 0),
         ("r-edge", "dmz", 1),
-        # r-edge is `kind: router` -- its WAN uplink is unconditionally
-        # eligible too (`docs/WORK_ORDER_tap_scopes.md` M3, unchanged by D1).
-        ("r-edge", "__wan__", 2),
+        # No `__wan__` leg: since twin-egress-containment D1 a router has no
+        # uplink, and a Debian router no mgmt leg either.
     }
 
     deploy_id = "roundtrip-te-1"
@@ -3778,55 +3777,30 @@ def _wan_mirror_entries(adapter) -> list[dict]:
     ]
 
 
-def test_apply_tap_plan_perimeter_wan_via_tap_point(tmp_path, manifests):
-    """The auto-derived `wan-perimeter` tap point (id `f"wan-perimeter"`,
-    M1) resolves the router's tapped WAN uplink and composes a `"both"`-
-    direction mirror -- `perimeter`'s derived direction, brief §3/§4."""
+@pytest.mark.parametrize("binding", [
+    {"tap_point": "wan-perimeter"},
+    {"selector": {"scope": "perimeter", "target": "wan"}},
+    {"tap": "wan"},
+])
+def test_wan_addressed_bindings_refuse_on_a_d1_deploy(tmp_path, manifests, binding):
+    """Since twin-egress-containment D1 a router has no uplink leg, so every
+    addressing form of the `wan` alias (`tap_point:`, `selector:`, legacy
+    `tap:`) finds nothing to mirror, and the tap plan refuses rather than
+    composing a mirror over zero interfaces. (The alias still resolves for a
+    deploy made before D1, whose state carries a `__wan__` leg.)"""
+    from axrange.o2control.taps import TapPlanError
+
     db, te_id = _seed_tp_te(tmp_path, manifests)
     adapter = _FakeMirAdapter()
-    status = apply_tap_plan(
-        spec=TapPlanSpec(
-            target=te_id,
-            bindings=[TapBindingSpec(tap_point="wan-perimeter", sensors=["pktxpress-1"])],
-        ),
-        db_path=db, adapter=adapter, config_backend=adapter, target_node="px1",
-    )
-    assert status.status == "completed"
-    gre_calls = [c for c in adapter.calls if c[0] == "attach-gre-tunnel"]
-    assert any(
-        c[1]["net_id"] == "__wan__" and c[1]["sensor_id"] == "pktxpress-1"
-        for c in gre_calls
-    )
-    wan_entries = _wan_mirror_entries(adapter)
-    assert len(wan_entries) == 1
-    assert wan_entries[0]["sensor_id"] == "pktxpress-1"
-    assert wan_entries[0]["direction"] == "both"
-
-
-def test_apply_tap_plan_perimeter_wan_via_selector_alias(tmp_path, manifests):
-    """`selector: {scope: perimeter, target: wan}` -- the author-facing
-    `wan` alias (M3) resolved to the `__wan__` sentinel BEFORE
-    `tappoints.py` ever sees it, matching the SAME `wan-perimeter` point
-    `tap_point:` addresses by id, same `"both"` direction."""
-    db, te_id = _seed_tp_te(tmp_path, manifests)
-    adapter = _FakeMirAdapter()
-    status = apply_tap_plan(
-        spec=TapPlanSpec(
-            target=te_id,
-            bindings=[
-                TapBindingSpec(
-                    selector={"scope": "perimeter", "target": "wan"},
-                    sensors=["pktxpress-1"],
-                ),
-            ],
-        ),
-        db_path=db, adapter=adapter, config_backend=adapter, target_node="px1",
-    )
-    assert status.status == "completed"
-    wan_entries = _wan_mirror_entries(adapter)
-    assert len(wan_entries) == 1
-    assert wan_entries[0]["sensor_id"] == "pktxpress-1"
-    assert wan_entries[0]["direction"] == "both"
+    with pytest.raises(TapPlanError):
+        apply_tap_plan(
+            spec=TapPlanSpec(
+                target=te_id,
+                bindings=[TapBindingSpec(sensors=["pktxpress-1"], **binding)],
+            ),
+            db_path=db, adapter=adapter, config_backend=adapter, target_node="px1",
+        )
+    assert not [c for c in adapter.calls if c[0] == "attach-gre-tunnel"]
 
 
 def test_apply_tap_plan_legacy_host_tap_excludes_wan_uplink(tmp_path, manifests):
@@ -3855,40 +3829,6 @@ def test_apply_tap_plan_legacy_host_tap_excludes_wan_uplink(tmp_path, manifests)
     assert tapped_nets == {"corp", "dmz"}
     assert "__wan__" not in tapped_nets
     assert _wan_mirror_entries(adapter) == []
-
-
-def test_apply_tap_plan_legacy_tap_wan_alias_resolves_interface(tmp_path, manifests):
-    """The legacy, pre-scope-vocabulary `tap:` addressing ALSO resolves the
-    `wan` alias (`_resolve_tap_target`'s own `_resolve_wan_alias` call) to
-    the router's tapped WAN uplink -- the interface-selection half of M3
-    works identically whether a binding names it by `tap:`, `tap_point:`,
-    or `selector:`.
-
-    Direction (fix round F2, `docs/WORK_ORDER_tap_scopes.md`): `tap: wan`
-    resolves via `_resolve_tap_target`'s NET-hit branch, which
-    `_resolve_binding_targets` would otherwise infer as `segment`-like and
-    therefore `"rx"`-only -- but `__wan__` is special-cased to `"both"`
-    REGARDLESS of which addressing path names it: every port on the WAN net
-    is a router uplink (`perimeter` semantics), on every addressing path,
-    not just `tap_point:`/`selector:`. An earlier revision left this as
-    `"rx"` on the legacy path alone, silently losing everything inbound for
-    an operator who happened to spell it `tap: wan` instead of
-    `selector: {scope: perimeter, target: wan}` -- fixed here, not merely
-    documented as a known gap."""
-    db, te_id = _seed_tp_te(tmp_path, manifests)
-    adapter = _FakeMirAdapter()
-    status = apply_tap_plan(
-        spec=TapPlanSpec(
-            target=te_id,
-            bindings=[TapBindingSpec(tap="wan", sensors=["pktxpress-1"])],
-        ),
-        db_path=db, adapter=adapter, config_backend=adapter, target_node="px1",
-    )
-    assert status.status == "completed"
-    wan_entries = _wan_mirror_entries(adapter)
-    assert len(wan_entries) == 1
-    assert wan_entries[0]["sensor_id"] == "pktxpress-1"
-    assert wan_entries[0]["direction"] == "both"  # fix round F2
 
 
 # ---------------------------------------------------------------------------

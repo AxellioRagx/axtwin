@@ -24,6 +24,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, Optional
 
+from axrange.ops.registry import PSEUDO_NET_IDS
+
 
 @dataclasses.dataclass
 class TeHostInfo:
@@ -146,7 +148,7 @@ def te_info_from_ops(ops: Any, *, scenario_id: str, plan_id: Optional[str]) -> T
             # carried it (the WAN IP is unresolved at plan time anyway;
             # `configure-router`'s discovered `wan_ip`, below, is the real
             # source `fill_access_facts` prefers). No change needed here.
-            if net_id == "__wan__":
+            if net_id in PSEUDO_NET_IDS:  # `__wan__` (pre-D1) or the D6 mgmt leg
                 hi.kind = "router"
             else:
                 ip = inputs.get("ip")

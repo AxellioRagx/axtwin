@@ -23,10 +23,9 @@ from collections import Counter
 
 from axrange.adapter_proxmox import naming
 
-#: The router uplink leg the planner synthesizes (`pass1_emit`). It is the one
-#: data-plane NIC still allowed on a non-engine bridge, until decision D1
-#: (design §7.2) moves it to the twin's sink segment.
-WAN_NET_ID = "__wan__"
+#: The legacy router uplink leg (`axrange.ops.registry.WAN_NET_ID`). No longer
+#: emitted since D1, and no longer exempt from the engine-bridge guard.
+from axrange.ops.registry import WAN_NET_ID  # noqa: F401  (re-export)
 
 # Native-switch / underlay bridges and vnets of every engine tier. The `o2`
 # vnet is the sensors' transport, also engine-owned.
@@ -81,7 +80,13 @@ def duplicate_nat_deletions(rules: str) -> list[list[str]]:
 #: host holds IPv6 link-local addresses on these by default, and sshd /
 #: pveproxy / spiceproxy listen on `::`, so a twin VM on the same L2 could
 #: reach the hypervisor's SSH and API (observed on dev45, 2026-12-03).
-ENGINE_IFACE_GLOBS = ("tev*", "tesw_*", "tebr_*", "tfcv*", "tfcbr_*", "exrv*", "exrbr_*", "o2v*", "o2br_*")
+ENGINE_IFACE_GLOBS = ("tev*", "tem*", "tesw_*", "tebr_*", "tfcv*", "tfcbr_*", "exrv*", "exrbr_*", "o2v*", "o2br_*")
+
+#: The per-twin management vnets (D6, `naming.mgmt_vnet_id_for_plan`). The host
+#: holds the gateway address on each and serves DHCP there (PVE SDN dnsmasq),
+#: so the host table lets exactly DHCP requests in from them, and nothing else
+#: new: SSH to a router is host-initiated, so its replies pass as established.
+MGMT_IFACE_GLOBS = ("tem*",)
 
 #: The lab-mgmt fabric (design D3): host-internal bridges named `axlab*`, no
 #: physical port, no host IP. Covered by the host table and the sysctls like
@@ -105,8 +110,10 @@ def render_host_containment_nft() -> str:
     """The `nft -f` text for the host containment table, dual-stack (inet).
 
     * input: nothing NEW from an engine bridge reaches the host. Replies to
-      what the host started (the tap fabric's GRE, its ICMP errors) pass as
-      established/related.
+      what the host started (the tap fabric's GRE, its ICMP errors, its SSH
+      to a router's mgmt leg) pass as established/related. The one opening:
+      DHCP requests on a management vnet (`MGMT_IFACE_GLOBS`, D6), which the
+      node's SDN dnsmasq answers.
     * forward: the host routes nothing into or out of an engine bridge. Twin
       traffic is L2 inside the bridges (br_netfilter is not loaded, so bridged
       frames never reach this hook); only host-ROUTED packets match, which is
@@ -118,6 +125,7 @@ def render_host_containment_nft() -> str:
     replaces the table whole, so re-running never stacks rules.
     """
     ifs = ", ".join(f'"{g}"' for g in HOST_CONTAIN_GLOBS)
+    mgmt = ", ".join(f'"{g}"' for g in MGMT_IFACE_GLOBS)
     return (
         f"table inet {NFT_TABLE}\n"
         f"delete table inet {NFT_TABLE}\n"
@@ -125,6 +133,7 @@ def render_host_containment_nft() -> str:
         "  chain input {\n"
         "    type filter hook input priority -10; policy accept;\n"
         f"    iifname {{ {ifs} }} ct state established,related accept\n"
+        f"    iifname {{ {mgmt} }} udp sport 68 udp dport 67 counter accept\n"
         f"    iifname {{ {ifs} }} limit rate 6/minute log prefix \"axr-contain-in \" counter drop\n"
         f"    iifname {{ {ifs} }} counter drop\n"
         "  }\n"

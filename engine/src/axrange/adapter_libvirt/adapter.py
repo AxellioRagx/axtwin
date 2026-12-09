@@ -71,6 +71,7 @@ from axrange.adapter_libvirt.host import HostBackend
 # Guest-side renders and host command builders shared with the Proxmox
 # adapter: all pure (string in, string out) -- see each module's note.
 from axrange.adapter_proxmox.rest import (
+    ROUTER_FORWARD_SCRIPT,
     ROUTER_NAT_SCRIPT,
     WINDOWS_OSREADY_MARKER,
     _render_userdata,
@@ -348,6 +349,15 @@ class LibvirtAdapter:
             )
 
     def op_create_sdn_zone(self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext) -> dict[str, Any]:
+        if inp.get("role") == "mgmt":
+            # twin-egress-containment D6: VyOS routers' management leg is a
+            # host-only network with DHCP, and this adapter builds no DHCP
+            # (`_refuse_nat_dhcp`). Refused here, before any domain exists.
+            raise AdapterError(
+                "create-sdn-zone: the VyOS management network (twin-egress-containment D6) "
+                "is not implemented on libvirt; use Debian routers here",
+                error_class="unsupported",
+            )
         zone_type = (inp.get("zone_type") or "simple").lower()
         return {"zone_id": naming.zone_id_for_plan(ctx.plan_id, tier=ctx.tier), "zone_type": zone_type}
 
@@ -716,7 +726,9 @@ class LibvirtAdapter:
             raise AdapterError(f"configure-router: {guest} is a vrrp member but not VyOS; VRRP is rendered on VyOS only", error_class="vrrp-unsupported-os")
         ga = self._guest(ctx)
         ga.wait_ready(guest, timeout_s=op.timeout_s or 300)
-        res = ga.exec(guest, ["/bin/bash", "-c", ROUTER_NAT_SCRIPT], timeout_s=op.timeout_s or 300)
+        # D1: a sink-uplink router only forwards (no WAN to masquerade out).
+        script = ROUTER_FORWARD_SCRIPT if inp.get("uplink") == "sink" else ROUTER_NAT_SCRIPT
+        res = ga.exec(guest, ["/bin/bash", "-c", script], timeout_s=op.timeout_s or 300)
         out = (res.stdout or "") + (res.stderr or "")
         if res.exit_code != 0 or "AXR_ROUTER_OK" not in out:
             raise AdapterError(

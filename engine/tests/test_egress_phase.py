@@ -28,7 +28,6 @@ from axrange.adapter_proxmox.egress_render import (
     DEFAULT_EGRESS_PHASE,
     EGRESS_CONF,
     EGRESS_ENGINE,
-    EGRESS_INSTALLER,
     EGRESS_OK_MARKER,
     EGRESS_PROBE_DST,
     EGRESS_TABLE,
@@ -474,63 +473,45 @@ def _fake_ga(monkeypatch, captured, *, installer_rc=0, installer_out=None):
     monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
 
 
-def test_configure_router_without_egress_touches_nothing(monkeypatch):
-    """Backward compatibility, deliberately: the shipped twin configs declare no
-    egress policy and must keep today's permissive masquerade."""
+def test_sink_uplink_router_only_forwards(monkeypatch):
+    """Twin-egress-containment D1: a Debian router has no WAN, so configure-
+    router turns on forwarding and nothing else: no masquerade, no egress
+    engine, no WAN detection."""
+    captured: dict = {}
+    _fake_ga(monkeypatch, captured)
+    backend = RestBackend(AdapterConfig(), client=_Rest())
+    op = _router_op({"vmid": 700, "uplink": "sink"})
+    out = backend.op_configure_router(op, op.inputs_resolved, _ctx())
+
+    assert out == {"configured": True}
+    assert captured.get("files") is None
+    script = captured["execs"][0][-1]
+    assert "ip_forward=1" in script
+    assert "masquerade" not in script.lower() and "default" not in script
+
+
+def test_a_sink_uplink_router_refuses_an_egress_phase(monkeypatch):
+    """The egress engine finds "the WAN" by the default route; under D1 that
+    is the sink leg, so `measure` would cut the twin off its own sink.
+    Refused, not silently skipped (LES-001)."""
+    captured: dict = {}
+    _fake_ga(monkeypatch, captured)
+    backend = RestBackend(AdapterConfig(), client=_Rest())
+    op = _router_op({"vmid": 700, "uplink": "sink", "egress": _egress()})
+    with pytest.raises(AdapterError) as ei:
+        backend.op_configure_router(op, op.inputs_resolved, _ctx())
+    assert ei.value.error_class == "egress-phase-unsupported"
+    assert captured.get("execs") is None
+
+
+def test_a_pre_d1_router_op_is_refused(monkeypatch):
+    """A plan from before D1 asks for the corp-uplink NAT; re-plan instead."""
     captured: dict = {}
     _fake_ga(monkeypatch, captured)
     backend = RestBackend(AdapterConfig(), client=_Rest())
     op = _router_op({"vmid": 700})
-    out = backend.op_configure_router(op, op.inputs_resolved, _ctx())
-
-    assert out == {"configured": True}
-    assert "egress_phase" not in out
-    assert captured.get("files") is None
-    assert all(argv[0] != "/bin/sh" for argv in captured["execs"])
-
-
-def test_configure_router_applies_the_egress_policy(monkeypatch):
-    captured: dict = {}
-    _fake_ga(monkeypatch, captured)
-    backend = RestBackend(AdapterConfig(), client=_Rest())
-    op = _router_op({"vmid": 700, "egress": _egress()})
-    out = backend.op_configure_router(op, op.inputs_resolved, _ctx())
-
-    assert out["configured"] is True
-    assert out["egress_phase"] == "measure"
-    installer = captured["files"][EGRESS_INSTALLER]
-    assert captured["modes"][EGRESS_INSTALLER] == "0755"
-    assert f"AXR_EGRESS_SINK={SINK}" in installer
-    assert captured["execs"][-1] == ["/bin/sh", EGRESS_INSTALLER]
-
-
-def test_configure_router_fails_loud_when_the_phase_does_not_apply(monkeypatch):
-    """No marker in the output = the phase was not reached. The op must not
-    report a phase the router is not actually in."""
-    captured: dict = {}
-    _fake_ga(monkeypatch, captured, installer_rc=1, installer_out="axr-egress: sink unreachable")
-    backend = RestBackend(AdapterConfig(), client=_Rest())
-    op = _router_op({"vmid": 700, "egress": _egress()})
-    with pytest.raises(AdapterError) as ei:
+    with pytest.raises(AdapterError, match="before twin-egress-containment D1"):
         backend.op_configure_router(op, op.inputs_resolved, _ctx())
-    assert ei.value.error_class == "egress-phase-failed"
-
-    # ...and a zero exit with the WRONG phase in the marker is equally a failure.
-    captured2: dict = {}
-    _fake_ga(monkeypatch, captured2, installer_out=f"{EGRESS_OK_MARKER} phase=provision")
-    with pytest.raises(AdapterError, match="did not apply"):
-        backend.op_configure_router(_router_op({"vmid": 700, "egress": _egress()}),
-                                    {"vmid": 700, "egress": _egress()}, _ctx())
-
-
-def test_configure_router_rejects_a_malformed_policy(monkeypatch):
-    captured: dict = {}
-    _fake_ga(monkeypatch, captured)
-    backend = RestBackend(AdapterConfig(), client=_Rest())
-    op = _router_op({"vmid": 700, "egress": {"phase": "measure"}})  # no sink
-    with pytest.raises(AdapterError) as ei:
-        backend.op_configure_router(op, op.inputs_resolved, _ctx())
-    assert ei.value.error_class == "egress-policy-invalid"
 
 
 def test_vyos_router_with_an_egress_policy_refuses_loudly(monkeypatch):
@@ -554,11 +535,10 @@ def test_vyos_router_without_an_egress_policy_is_unchanged(monkeypatch):
     """The refusal is scoped to routers that actually declare a policy."""
     import axrange.adapter_proxmox.ssh as ssh_mod
 
-    monkeypatch.setattr(ssh_mod, "discover_guest_ip_by_mac", lambda cfg, mac, **kw: "10.80.72.99")
+    monkeypatch.setattr(ssh_mod, "discover_guest_ip_by_mac", lambda cfg, mac, **kw: "100.64.1.100")
     monkeypatch.setattr(ssh_mod, "apply_vyos_sets", lambda *a, **kw: None)
-    monkeypatch.setattr(ssh_mod, "run_ssh_guest", lambda *a, **kw: (0, "default via 10.80.72.1 dev eth0"))
     backend = RestBackend(AdapterConfig(), client=_Rest())
-    op = _router_op({"vmid": 700, "router_os": "vyos"})
+    op = _router_op({"vmid": 700, "router_os": "vyos", "mgmt_bridge": "temabcde"})
     out = backend.op_configure_router(op, op.inputs_resolved, _ctx())
     assert out["configured"] is True
     assert "egress_phase" not in out
@@ -718,34 +698,26 @@ def _router_input(plan):
     return op.inputs_resolved
 
 
-def test_declared_phase_reaches_the_router_op_input(manifests):
-    """The whole of GAP-101 in one assertion: a twin says `egress:` and the
-    router's op input carries it. Before this, the phase had no schema slot
-    anywhere between the twin config and the adapter input that already
-    existed."""
-    plan = _plan_for(manifests, egress="egress: { phase: measure }\n")
-    assert _router_input(plan)["egress"] == {
-        "phase": "measure", "sink_ip": "10.66.30.10", "mode": "default", "cidrs": [],
-    }
+def test_measure_is_carried_by_the_topology_not_an_op_input(manifests):
+    """Twin-egress-containment D1: the router has no WAN, so `measure` (only
+    the sink is off the twin) is what the topology already is. The router
+    gets no in-guest phase engine; it gets a forwarding-only setup and its
+    default route via the sink the declaration resolved."""
+    inp = _router_input(_plan_for(manifests, egress="egress: { phase: measure }\n"))
+    assert "egress" not in inp
+    assert inp["uplink"] == "sink"
+    assert {"to": "0.0.0.0/0", "via": "10.66.30.10"} in inp["static_routes"]
 
 
-def test_sink_ip_is_resolved_from_the_role_sink_node(manifests):
-    """The address is stated ONCE, on the node that owns it. A second
-    hand-typed copy in the egress block is a fact that can drift, and a
-    `measure` phase pointed at a stale address black-holes the twin while
-    reporting itself contained."""
-    plan = _plan_for(manifests, egress="egress: { phase: measure }\n")
-    assert _router_input(plan)["egress"]["sink_ip"] == "10.66.30.10"
+@pytest.mark.parametrize("egress", [
+    "egress: {}\n",  # no phase = measure
+    "egress: { phase: measure, sink_ip: 10.66.30.99 }\n",
+])
+def test_a_measure_declaration_still_plans(manifests, egress):
+    assert "egress" not in _router_input(_plan_for(manifests, egress=egress))
 
 
-def test_explicit_sink_ip_overrides_resolution(manifests):
-    plan = _plan_for(
-        manifests, egress="egress: { phase: measure, sink_ip: 10.66.30.99 }\n"
-    )
-    assert _router_input(plan)["egress"]["sink_ip"] == "10.66.30.99"
-
-
-def test_named_sink_node_wins_over_the_role_scan(manifests):
+def test_named_sink_node_still_resolves(manifests):
     nodes = (
         _ROUTER_NODE
         + _SINK_NODE
@@ -755,14 +727,16 @@ def test_named_sink_node_wins_over_the_role_scan(manifests):
     plan = _plan_for(
         manifests, nodes=nodes, egress="egress: { phase: measure, sink: other }\n"
     )
-    assert _router_input(plan)["egress"]["sink_ip"] == "10.66.30.44"
+    assert "egress" not in _router_input(plan)
 
 
-def test_declared_without_a_phase_is_measure(manifests):
-    """Default CLOSED, stated in the MODEL and not only in the renderer: once
-    a twin says the word `egress:`, the fail-safe direction is containment."""
-    plan = _plan_for(manifests, egress="egress: {}\n")
-    assert _router_input(plan)["egress"]["phase"] == "measure"
+def test_provision_is_refused_at_plan_time(manifests):
+    """`provision` opens real internet egress over the router's uplink, and a
+    router has none since D1. Refused at `te plan`, naming D9 (bake the
+    packages into the image) as the way forward."""
+    with pytest.raises(Exception) as exc:
+        _plan_for(manifests, egress="egress: { phase: provision }\n")
+    assert "D1" in str(exc.value) and "D9" in str(exc.value)
 
 
 def test_measure_with_no_resolvable_sink_fails_loud_at_plan_time(manifests):
@@ -803,12 +777,11 @@ def test_a_multi_homed_sink_needs_an_explicit_address(manifests):
     assert "multi-homed" in str(exc.value)
 
 
-def test_a_declared_policy_with_no_router_is_refused(manifests):
-    """The phase is enforced ON THE ROUTER. A routerless twin that declares
-    containment would deploy green and contain nothing (LES-172)."""
-    with pytest.raises(Exception) as exc:
-        _plan_for(manifests, nodes=_SINK_NODE, egress="egress: { phase: measure }\n")
-    assert "no `kind: router`" in str(exc.value)
+def test_a_declared_policy_with_no_router_plans(manifests):
+    """Under D1 a routerless twin has no way out to contain; the declaration
+    is validated (its sink resolves) and the twin plans."""
+    plan = _plan_for(manifests, nodes=_SINK_NODE, egress="egress: { phase: measure }\n")
+    assert not [o for o in plan.ops.values() if o.op_name == "configure-router"]
 
 
 def test_a_typo_phase_is_refused_at_plan_time(manifests):
@@ -827,18 +800,17 @@ def test_undeclared_twin_emits_no_egress_input_at_all(manifests):
     assert "egress" not in _router_input(plan)
 
 
-def test_vyos_router_with_a_declared_egress_refuses_at_plan_time(manifests):
-    """The adapter already refuses a VyOS router carrying an egress policy;
-    with a TWIN-level declaration the refusal has to happen at plan time too,
-    or a VyOS router in a declaring twin silently forwards to the real WAN
-    while the twin believes it is closed (LES-001)."""
+def test_vyos_router_with_a_declared_egress_plans(manifests):
+    """Before D1 a VyOS router in a declaring twin had to be refused (no vbash
+    branch of the phase engine). Under D1 no router runs the engine, so a
+    VyOS router plans with its management leg and a default via the sink."""
     nodes = (
         "      - {{ id: gw, kind: router, nets: [{{ net: corp }}, {{ net: ext }}],\n"
         "          image: vyos-router@v1, requires: [vyos] }}\n"
     ) + _SINK_NODE
-    with pytest.raises(Exception) as exc:
-        _plan_for(manifests, nodes=nodes, egress="egress: { phase: measure }\n")
-    assert "VyOS" in str(exc.value)
+    inp = _router_input(_plan_for(manifests, nodes=nodes, egress="egress: { phase: measure }\n"))
+    assert "egress" not in inp
+    assert {"to": "0.0.0.0/0", "via": "10.66.30.10"} in inp["static_routes"]
 
 
 # ---- the twin-config authoring surface ------------------------------------
@@ -890,7 +862,8 @@ def test_shipped_svc_engines_declares_its_phase():
     from axrange.twinconfig import expand_twin_config
 
     ir_dict, _params = expand_twin_config("svc-engines")
-    assert ir_dict["egress"]["phase"] == "provision"
+    # `measure` since twin-egress-containment D1 (no uplink to provision over).
+    assert ir_dict["egress"]["phase"] == "measure"
     # ...and the sink address is NOT re-typed there.
     assert "sink_ip" not in ir_dict["egress"]
 
@@ -951,11 +924,20 @@ class _PostureAdapter:
         return {}
 
 
-def _deployed(tmp_path, manifests, *, egress="egress: { phase: measure }\n",
+def _deployed(tmp_path, manifests, *, phase="measure",
               reached="measure", deploy_id="egress-te-1"):
+    """A deploy whose router row carries an `egress` input, the way every
+    declaring twin deployed BEFORE twin-egress-containment D1 does. The
+    planner no longer emits one, so the declaration is injected here: the
+    read-back still has to answer for those standing deploys."""
     from axrange.planner import Executor, StateStore
 
-    plan = _plan_for(manifests, sid="posture", egress=egress)
+    plan = _plan_for(manifests, sid="posture")
+    if phase is not None:
+        cr = next(o for o in plan.ops.values() if o.op_name == "configure-router")
+        cr.inputs_resolved["egress"] = {
+            "phase": phase, "sink_ip": "10.66.30.10", "mode": "default", "cidrs": [],
+        }
     ctx = ClusterContext.single_node("px1", sensor_transport_ip="10.255.255.10")
     store = StateStore(str(tmp_path / "state.db"))
     store.create_deploy(
@@ -1012,7 +994,7 @@ def test_provision_phase_reads_as_open_not_contained(tmp_path, manifests):
     from axrange.planner.inventory import build_twin_inventory
 
     store, did = _deployed(
-        tmp_path, manifests, egress="egress: { phase: provision }\n",
+        tmp_path, manifests, phase="provision",
         reached="provision", deploy_id="egress-te-3",
     )
     try:
@@ -1045,7 +1027,7 @@ def test_an_undeclared_twin_publishes_no_posture(tmp_path, manifests):
     deployed before GAP-101 is in this state."""
     from axrange.planner.inventory import build_twin_inventory
 
-    store, did = _deployed(tmp_path, manifests, egress="", deploy_id="egress-te-5")
+    store, did = _deployed(tmp_path, manifests, phase=None, deploy_id="egress-te-5")
     try:
         inv = build_twin_inventory(store, did, manifests=manifests)
     finally:

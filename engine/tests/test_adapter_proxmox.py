@@ -1597,7 +1597,7 @@ class _VyosRest:
 
     def request(self, method, path, *, params=None, body=None):
         if method == "GET" and path.endswith("/config"):
-            return {"net0": f"virtio={self.mac},bridge=vmbr0"}
+            return {"net0": f"virtio={self.mac},bridge=temabcde"}
         return {}
 
     def wait_task(self, node, upid, *, timeout_s=60):
@@ -1614,23 +1614,23 @@ def _router_op(inputs):
 
 
 def test_vyos_configure_router_ssh_set(monkeypatch):
-    """VyOS configure-router resolves the WAN IP via arp-scan and applies LAN
-    interfaces + masquerade + static routes via vbash over SSH; an idempotent
-    'No configuration changes' (rc!=0) is treated as success."""
+    """VyOS configure-router resolves the mgmt IP via arp-scan on the D6 mgmt
+    vnet and applies LAN interfaces + static routes via vbash over SSH, with
+    the mgmt leg's DHCP default route refused and NO masquerade (D1: there is
+    no uplink). An idempotent 'No configuration changes' (rc!=0) is success."""
     import axrange.adapter_proxmox.ssh as ssh_mod
     captured = {}
 
     def fake_discover(cfg, mac, **kw):
         captured["mac"] = mac
-        return "10.80.72.99"
+        captured["bridge"] = kw.get("bridge")
+        return "100.64.7.100"
 
     monkeypatch.setattr(ssh_mod, "discover_guest_ip_by_mac", fake_discover)
 
     def fake_guest(cfg, host, user, cmd, *, stdin_text=None, timeout_s=60):
         captured["host"] = host
         captured["user"] = user
-        if "route show default" in cmd:  # WAN-gateway discovery (fabric egress leak)
-            return (0, "default via 10.80.72.1 dev eth0 proto dhcp")
         captured["script"] = stdin_text
         return (1, "No configuration changes to commit")  # benign idempotent
 
@@ -1638,31 +1638,49 @@ def test_vyos_configure_router_ssh_set(monkeypatch):
 
     backend = RestBackend(AdapterConfig(), client=_VyosRest(mac="AA:BB:CC:11:22:33"))
     op = _router_op({
-        "vmid": 700, "router_os": "vyos", "wan_eth": "eth0",
-        "wan_bridge": "vmbr0",
+        "vmid": 700, "router_os": "vyos", "mgmt_eth": "eth0",
+        "mgmt_bridge": "temabcde",
         "lan_ifaces": [
             {"eth": "eth1", "address": "10.0.0.1/24"},
             {"eth": "eth2", "address": "10.0.1.1/24"},
         ],
-        "nameservers": ["8.8.8.8"],
-        "static_routes": [{"to": "10.9.0.0/16", "via": "10.0.0.254"}],
+        "nameservers": ["10.250.0.10"],
+        "static_routes": [{"to": "10.9.0.0/16", "via": "10.0.0.254"},
+                          {"to": "0.0.0.0/0", "via": "10.0.1.10"}],
     })
     out = backend.op_configure_router(op, op.inputs_resolved, _net_ctx())
 
     assert out["configured"] is True
-    assert out["wan_ip"] == "10.80.72.99"
-    assert out["wan_gw"] == "10.80.72.1"  # discovered for the fabric tenant-VRF egress leak
+    assert out["mgmt_ip"] == out["wan_ip"] == "100.64.7.100"
+    assert out["wan_gw"] == ""
     assert captured["mac"] == "AA:BB:CC:11:22:33"
-    assert captured["host"] == "10.80.72.99"
+    assert captured["bridge"] == "temabcde"
+    assert captured["host"] == "100.64.7.100"
     s = captured["script"]
     assert "source /opt/vyatta/etc/functions/script-template" in s
     assert "set interfaces ethernet eth1 address '10.0.0.1/24'" in s
     assert "set interfaces ethernet eth2 address '10.0.1.1/24'" in s
-    assert "set nat source rule 100 outbound-interface name 'eth0'" in s
-    assert "set nat source rule 100 translation address 'masquerade'" in s
-    assert "set system name-server '8.8.8.8'" in s
+    assert "set interfaces ethernet eth0 dhcp-options no-default-route" in s
+    assert "nat source" not in s and "masquerade" not in s
+    assert "set system name-server '10.250.0.10'" in s
     assert "set protocols static route 10.9.0.0/16 next-hop 10.0.0.254" in s
+    assert "set protocols static route 0.0.0.0/0 next-hop 10.0.1.10" in s
     assert "commit" in s and "save" in s
+
+
+def test_vyos_configure_router_refuses_a_pre_d1_plan(monkeypatch):
+    """A plan from before D1 names a corp uplink (`wan_bridge`), not a mgmt
+    vnet; the op refuses it before any SSH."""
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    def _boom(*a, **kw):
+        raise AssertionError("must refuse before discovery")
+
+    monkeypatch.setattr(ssh_mod, "discover_guest_ip_by_mac", _boom)
+    backend = RestBackend(AdapterConfig(), client=_VyosRest())
+    op = _router_op({"vmid": 700, "router_os": "vyos", "wan_eth": "eth0", "wan_bridge": "vmbr0"})
+    with pytest.raises(AdapterError, match="before twin-egress-containment D1"):
+        backend.op_configure_router(op, op.inputs_resolved, _net_ctx())
 
 
 def test_ssh_connect_failed_helper():
@@ -1685,7 +1703,7 @@ def test_vyos_configure_router_ssh_auth_failure_raises(monkeypatch):
     )
     backend = RestBackend(AdapterConfig(), client=_VyosRest(mac="AA:BB:CC:11:22:33"))
     op = _router_op({
-        "vmid": 700, "router_os": "vyos", "wan_eth": "eth0", "wan_bridge": "vmbr0",
+        "vmid": 700, "router_os": "vyos", "mgmt_bridge": "temabcde",
         "lan_ifaces": [{"eth": "eth1", "address": "10.0.0.1/24"}],
         "nameservers": [], "static_routes": [],
     })
@@ -1703,20 +1721,20 @@ def test_vyos_configure_router_detects_apply_error(monkeypatch):
                         lambda *a, **k: (0, "Commit failed\n[[interfaces]] failed"))
     backend = RestBackend(AdapterConfig(), client=_VyosRest())
     op = _router_op({
-        "vmid": 700, "router_os": "vyos", "wan_eth": "eth0",
+        "vmid": 700, "router_os": "vyos", "mgmt_bridge": "temabcde",
         "lan_ifaces": [{"eth": "eth1", "address": "10.0.0.1/24"}],
     })
     with pytest.raises(AdapterError, match="router-config-failed|apply failed"):
         backend.op_configure_router(op, op.inputs_resolved, _net_ctx())
 
 
-def test_debian_configure_router_persists_nat(monkeypatch):
-    """The Debian/QGA path installs forwarding + masquerade as a reboot-persistent
-    systemd oneshot (re-detects WAN at boot) and applies immediately — no apt
-    dependency (CHANGELOG 2026-06-24). Asserts the script's shape over QGA."""
+def test_debian_configure_router_sink_uplink_forwards_only(monkeypatch):
+    """D1: the Debian/QGA path persists IPv4 forwarding and nothing else -- no
+    masquerade, no WAN detection, no apt -- then installs the static routes,
+    which carry the default toward the twin's sink."""
     import axrange.adapter_proxmox.guest_agent as ga_mod
     from axrange.adapter_proxmox.guest_agent import GuestExecResult
-    captured = {}
+    captured = {"scripts": []}
 
     class _FakeGA:
         def __init__(self, client, node, **kw):
@@ -1727,34 +1745,27 @@ def test_debian_configure_router_persists_nat(monkeypatch):
 
         def exec(self, vmid, argv, *, timeout_s=300):
             captured["vmid"] = vmid
-            captured["script"] = argv[-1]
-            return GuestExecResult(
-                exit_code=0, stdout="AXR_ROUTER_OK wan=eth1 forward=1", stderr=""
-            )
+            captured["scripts"].append(argv[-1])
+            if "AXR_ROUTES_OK" in argv[-1]:
+                return GuestExecResult(exit_code=0, stdout="AXR_ROUTES_OK n=1", stderr="")
+            return GuestExecResult(exit_code=0, stdout="AXR_ROUTER_OK uplink=sink forward=1", stderr="")
 
     monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
     backend = RestBackend(AdapterConfig(), client=_VyosRest())
-    op = _router_op({"vmid": 700})  # no router_os -> Debian/QGA path
+    op = _router_op({"vmid": 700, "uplink": "sink",
+                     "static_routes": [{"to": "0.0.0.0/0", "via": "10.250.0.10"}]})
     out = backend.op_configure_router(op, op.inputs_resolved, _net_ctx())
 
-    assert out["configured"] is True
-    assert captured["vmid"] == 700
-    s = captured["script"]
-    # Reboot-persistent: a systemd oneshot that re-applies on boot.
-    assert "/etc/systemd/system/axr-router-nat.service" in s
-    assert "systemctl enable axr-router-nat.service" in s
-    assert "After=network-online.target" in s
-    assert "/usr/local/sbin/axr-router-nat.sh" in s
-    # Forwarding persisted + applied; masquerade via nft OR iptables.
-    assert "net.ipv4.ip_forward=1" in s
-    assert "/etc/sysctl.d/99-axr-router.conf" in s
-    assert "masquerade" in s and "MASQUERADE" in s
-    # The fragile apt-install-nftables dependency is gone.
+    assert out == {"configured": True, "routes": 1}
+    s = captured["scripts"][0]
+    assert "net.ipv4.ip_forward=1" in s and "/etc/sysctl.d/99-axr-router.conf" in s
+    assert "masquerade" not in s.lower() and "route show default" not in s
     assert "apt-get" not in s
+    assert "0.0.0.0/0" in captured["scripts"][1] and "10.250.0.10" in captured["scripts"][1]
 
 
-def test_debian_configure_router_no_wan_fails(monkeypatch):
-    """No WAN default route -> AXR_ROUTER_FAIL -> the op raises (not a silent ok)."""
+def test_debian_configure_router_forward_failure_raises(monkeypatch):
+    """No AXR_ROUTER_OK marker -> the op raises (not a silent ok)."""
     import axrange.adapter_proxmox.guest_agent as ga_mod
     from axrange.adapter_proxmox.guest_agent import GuestExecResult
 
@@ -1762,13 +1773,11 @@ def test_debian_configure_router_no_wan_fails(monkeypatch):
         def __init__(self, client, node, **kw): pass
         def wait_ready(self, vmid, *, timeout_s=300): pass
         def exec(self, vmid, argv, *, timeout_s=300):
-            return GuestExecResult(
-                exit_code=1, stdout="AXR_ROUTER_FAIL no-WAN-default-route", stderr=""
-            )
+            return GuestExecResult(exit_code=1, stdout="sysctl: permission denied", stderr="")
 
     monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
     backend = RestBackend(AdapterConfig(), client=_VyosRest())
-    op = _router_op({"vmid": 700})
+    op = _router_op({"vmid": 700, "uplink": "sink"})
     with pytest.raises(AdapterError, match="setup failed"):
         backend.op_configure_router(op, op.inputs_resolved, _net_ctx())
 

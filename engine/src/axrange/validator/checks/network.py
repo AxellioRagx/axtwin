@@ -443,10 +443,13 @@ def check_net_150(ctx: ValidatorContext) -> list[Finding]:
     return findings
 
 
-# Twin egress containment (docs/design/twin-egress-containment.md §7.1). The
-# router uplink bridge is the planner's constant; it is restated here, not
-# imported, because the validator does not import the planner.
-_CORP_UPLINK_BRIDGE = "vmbr0"
+# Twin egress containment (docs/design/twin-egress-containment.md). A sink is
+# a node whose role says it stands in for the external world; restated from
+# `planner.uplink.is_sink_node`, not imported, because the validator does not
+# import the planner.
+def _is_sink_role(role: object) -> bool:
+    r = str(role or "").strip().lower()
+    return r in ("sink", "internet-sink") or r.startswith("internet-sink-")
 
 
 def check_net_160(ctx: ValidatorContext) -> list[Finding]:
@@ -463,17 +466,19 @@ def check_net_160(ctx: ValidatorContext) -> list[Finding]:
 
 
 def check_net_170(ctx: ValidatorContext) -> list[Finding]:
-    """A router gets an uplink leg on the host's corp bridge (R1/R2), until
-    decision D1 moves it to the twin's sink segment. A warning: it names the
-    leak on every validate; it becomes an error when D1 is built."""
+    """A twin with routers has a sink (R1, D1): a router's uplink is the twin's
+    sink segment, so routers in a sinkless twin have no way out. One error per
+    router, so each names itself."""
     findings: list[Finding] = []
     if ctx.ir.layers is None:
         return findings
-    for i, node in enumerate(ctx.ir.layers.infra.nodes):
+    nodes = ctx.ir.layers.infra.nodes
+    if any(_is_sink_role(getattr(n, "role", None)) for n in nodes):
+        return findings
+    for i, node in enumerate(nodes):
         if node_kind(node) == "router":
             findings.append(make_finding(
-                "NET-170", node_id=node.id, bridge=_CORP_UPLINK_BRIDGE,
-                location=f"layers.infra.nodes[{i}]"))
+                "NET-170", node_id=node.id, location=f"layers.infra.nodes[{i}]"))
     return findings
 
 

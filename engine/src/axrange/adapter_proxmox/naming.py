@@ -188,8 +188,28 @@ def vnet_id_for_net(net_id: str, *, plan_id: str, tier: str = "te") -> str:
         return tfc_vnet_id_for_component(plan_id, net_id)
     if tier == "exr":
         return exr_vnet_id_for_component(plan_id, net_id)
+    if net_id == MGMT_NET_ID:
+        return mgmt_vnet_id_for_plan(plan_id)
     h = hashlib.sha256(f"{plan_id}|{net_id}".encode()).hexdigest()[:5]
     return f"tev{h}"
+
+
+#: A VyOS router's management leg (twin-egress-containment D6). Mirrors
+#: `axrange.ops.registry.MGMT_NET_ID`; restated, not imported, because this
+#: module sits below the op registry.
+MGMT_NET_ID = "__mgmt__"
+
+
+def mgmt_zone_id_for_plan(plan_id: str) -> str:
+    """The per-twin management zone (D6): a Simple zone with SDN DHCP that
+    holds only the mgmt vnet. `tez<5hex>`, `te` tier (see `_RE_TE_ZONE`)."""
+    return "tez" + hashlib.sha256(f"{plan_id}|mgmt-zone".encode()).hexdigest()[:5]
+
+
+def mgmt_vnet_id_for_plan(plan_id: str) -> str:
+    """The per-twin management vnet (D6), `tem<5hex>`. Its own prefix so the
+    host table can open DHCP on mgmt vnets alone (`containment.MGMT_IFACE_GLOBS`)."""
+    return "tem" + hashlib.sha256(f"{plan_id}|mgmt-vnet".encode()).hexdigest()[:5]
 
 
 def underlay_bridge_for_plan(plan_id: str, *, tier: str = "te") -> str:
@@ -600,8 +620,13 @@ def img_vm_name_for_image(image: str) -> str:
 # see the module docstring for the disjointness argument. `test_adapter_
 # proxmox.py::test_tier_predicates_are_mutually_exclusive` round-trips this.
 # ---------------------------------------------------------------------------
-_RE_TE_ZONE = re.compile(r"^te[0-9a-f]{6}$")                # zone_id_for_plan
-_RE_TE_VNET = re.compile(r"^tev[0-9a-f]{5}$")                # vnet_id_for_net
+# The management zone/vnet (twin-egress-containment D6) share the data plane's
+# predicates on purpose: `tez`/`tem` + 5 hex. The third character (`z`/`m`) is
+# never a hex digit and never `v`/`b`/`s`/`p`, so the shapes stay disjoint from
+# every other `te` shape, while teardown's own-tier checks (`TIER_SHAPE_CHECKS`)
+# and `is_engine_bridge` cover them with no second table to forget.
+_RE_TE_ZONE = re.compile(r"^te([0-9a-f]{6}|z[0-9a-f]{5})$")    # zone_id_for_plan / mgmt_zone_id_for_plan
+_RE_TE_VNET = re.compile(r"^te[vm][0-9a-f]{5}$")              # vnet_id_for_net (incl. the mgmt vnet)
 _RE_TE_BRIDGE = re.compile(r"^tebr_[a-zA-Z0-9_]{1,10}$")     # underlay_bridge_for_plan / bridge_name_for_net
 _RE_TE_VM_NAME = re.compile(r"^te-[0-9a-f]{6}-[a-zA-Z0-9-]+$")  # vm_name_for_host
 _RE_TAP_GRETAP = re.compile(r"^tapg_[0-9a-f]{6}$")           # gre_port_for_bridge[_sensor]

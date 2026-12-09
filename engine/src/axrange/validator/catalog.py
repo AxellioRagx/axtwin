@@ -476,14 +476,16 @@ _RULES_LIST: list[Rule] = [
        message_template="Network '{net_id}' declares egress: true: a PVE SNAT subnet egresses through the host's uplink, which is the corp LAN (containment R3). Remove it; a twin's outside is its internet-sink segment",
        related=("NET-170",)),
     _R("NET-170", RuleCategory.NETWORK_SANITY, WARN, 3,
-       "A router's uplink leg lands on the host's corp bridge (the twin egresses to corp through it)",
+       "A twin with routers has a sink node (a router's uplink is the twin's sink segment)",
        description=(
-           "Every kind: router node gets a planner-synthesized __wan__ leg on "
-           "the host uplink bridge, so the twin reaches the corp LAN through "
-           "the router's masquerade. Warning until decision D1 (design §7.2) "
-           "moves the uplink to the twin's sink segment; then an error."
+           "Since decision D1 (twin-egress-containment, built 2026-12-09) a "
+           "router has no leg on a host bridge: its way out is the twin's own "
+           "sink segment, where a `role: sink` / `internet-sink` node answers "
+           "for every external address. A twin with routers and no sink still "
+           "plans and is contained, but its routers have no default route, so "
+           "nothing in it reaches anything outside its own segments."
        ),
-       message_template="Router '{node_id}' gets an uplink leg on host bridge '{bridge}' (the corp LAN): the twin behind it is not contained (containment R1/R2, pending decision D1)",
+       message_template="Router '{node_id}' has no way out: the twin declares no sink node (role: sink or internet-sink). Add one on the segment the edge router faces (containment R1, D1)",
        related=("NET-160",)),
     # NET-110 "Tapped segment has at least one node attached" RETIRED
     # 2026-07-28 (`docs/WORK_ORDER_tap_eligibility.md`, Authority: user) --

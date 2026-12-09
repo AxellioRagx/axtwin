@@ -395,6 +395,24 @@ def render_vrrp(groups: list[dict[str, Any]] | None) -> list[str]:
     return out
 
 
+def _render_default_origination(fabric: dict[str, Any], igp: str) -> list[str]:
+    """An edge router's default route into its IGP (twin-egress-containment
+    D1). The planner sets `originate_default` on a router with a leg on the
+    twin's sink segment, whose configure-router already installed a static
+    `0.0.0.0/0` via the sink; without `always`, the IGP advertises it only
+    while that route is up. Routers behind it learn the way out from the IGP,
+    as they once learned it from their own (corp) uplinks. A BGP-only fabric
+    gets no origination here: a border's default into BGP is a follow-on."""
+    if not fabric.get("originate_default"):
+        return []
+    out: list[str] = []
+    if igp in ("ospf", "both"):
+        out.append("set protocols ospf default-information originate")
+    if igp in ("isis", "both"):
+        out.append("set protocols isis default-information originate ipv4 level-2")
+    return out
+
+
 def render_routing(fabric: dict[str, Any]) -> list[str]:
     """Render the full VyOS routing config for one router from its fabric context."""
     igp = (fabric.get("igp") or "").lower()
@@ -404,6 +422,7 @@ def render_routing(fabric: dict[str, Any]) -> list[str]:
         out += _render_isis(fabric)
     if igp in ("ospf", "both"):
         out += _render_ospf(fabric)
+    out += _render_default_origination(fabric, igp)
     out += _render_bgp(fabric)
     if fabric.get("role") == "border":
         out += _render_redistribution(fabric)

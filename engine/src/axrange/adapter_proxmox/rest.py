@@ -27,7 +27,6 @@ from typing import Any
 
 from axrange.adapter_proxmox.config import AdapterConfig
 from axrange.adapter_proxmox.containment import (
-    WAN_NET_ID,
     duplicate_nat_deletions,
     is_engine_bridge,
     render_host_containment_script,
@@ -36,6 +35,7 @@ from axrange.adapter_proxmox.ssh import MIRROR_TRANSPORT_MTU
 from axrange.adapter_proxmox.naming import (
     bridge_name_for_net,
     mac_for_nic,
+    mgmt_zone_id_for_plan,
     underlay_bridge_for_plan,
     vmid_for_op,
     vm_name_for_host,
@@ -474,6 +474,8 @@ class RestBackend:
         create-ovs-bridge; a Simple zone needs no bridge (PVE creates a bridge
         per vnet). Model C: check-then-act on the zone id.
         """
+        if inp.get("role") == "mgmt":
+            return self._create_mgmt_zone(inp, ctx)
         zone_id = zone_id_for_plan(ctx.plan_id, tier=ctx.tier)
         zone_type = (inp.get("zone_type") or "simple").lower()
         # A transport-only zone (the o2 plan's sensor transport) carries the mirror path MTU, so
@@ -502,6 +504,54 @@ class RestBackend:
             if not _is_already_present(e):
                 raise
         return {"zone_id": zone_id, "zone_type": zone_type}
+
+    def _create_mgmt_zone(self, inp: dict[str, Any], ctx: ExecutionContext) -> dict[str, Any]:
+        """The per-twin management zone (twin-egress-containment D6): a Simple
+        zone with PVE's SDN DHCP (dnsmasq) and IPAM, holding only the mgmt vnet
+        that VyOS routers' eth0 sits on. PVE runs one `dnsmasq@<zone>` per zone,
+        bound to that zone's bridges.
+
+        Preflight, because both failures are silent otherwise: without the
+        dnsmasq package the SDN apply succeeds and no router ever gets an
+        address; and the package's own `dnsmasq.service`, if left running,
+        answers DNS/DHCP on every interface of the node, corp included.
+        """
+        from axrange.adapter_proxmox.ssh import run_ssh
+
+        if (ctx.tier or "te") != "te":
+            raise AdapterError(
+                f"create-sdn-zone: a management zone is a te-tier resource, not {ctx.tier!r}",
+                error_class="adapter-input",
+            )
+        state = run_ssh(
+            self.cfg,
+            "command -v dnsmasq >/dev/null && echo pkg=yes || echo pkg=no; "
+            "echo svc=$(systemctl is-active dnsmasq.service 2>/dev/null)",
+            timeout_s=20,
+        )
+        if "pkg=yes" not in state:
+            raise AdapterError(
+                "create-sdn-zone: the node has no dnsmasq, which PVE SDN DHCP needs for the "
+                "routers' management network (D6). On the node: `systemctl mask dnsmasq.service "
+                "&& apt-get install dnsmasq` (masked first, so it never listens on corp).",
+                error_class="node-prerequisite",
+            )
+        if "svc=active" in state:
+            raise AdapterError(
+                "create-sdn-zone: dnsmasq.service is running on the node and answers on every "
+                "interface, corp included. Stop and mask it (`systemctl mask --now "
+                "dnsmasq.service`); PVE SDN runs its own per-zone dnsmasq@<zone>.",
+                error_class="node-prerequisite",
+            )
+        zone_id = mgmt_zone_id_for_plan(ctx.plan_id)
+        if not self._zone_exists(zone_id):
+            body = {"type": "simple", "zone": zone_id, "dhcp": "dnsmasq", "ipam": "pve"}
+            try:
+                self.client.request("POST", "/cluster/sdn/zones", body=body)
+            except AdapterError as e:
+                if not _is_already_present(e):
+                    raise
+        return {"zone_id": zone_id, "zone_type": "simple"}
 
     def op_create_vnet(
         self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext
@@ -571,6 +621,29 @@ class RestBackend:
                 "(twin-egress-containment R3)",
                 error_class="containment-violation",
             )
+        dhcp_range = inp.get("dhcp_range") or {}
+        if dhcp_range:
+            start, end = dhcp_range.get("start"), dhcp_range.get("end")
+            if not start or not end:
+                raise AdapterError(
+                    f"create-subnet: dhcp_range on {net_id!r} needs start and end",
+                    error_class="adapter-input",
+                )
+            body["dhcp-range"] = f"start-address={start},end-address={end}"
+            # The host takes the gateway address on this vnet, so a CIDR the
+            # node already holds elsewhere (another twin's mgmt net, a lab
+            # bridge) would give the host two connected routes for one prefix.
+            from axrange.adapter_proxmox.ssh import run_ssh
+
+            held = run_ssh(self.cfg, f"ip -4 -o addr show to {cidr} 2>/dev/null || true", timeout_s=15)
+            others = [ln.split()[1] for ln in held.splitlines()
+                      if len(ln.split()) > 1 and ln.split()[1] != vnet_id]
+            if others:
+                raise AdapterError(
+                    f"create-subnet: {cidr} for {net_id!r} overlaps an address the node already "
+                    f"holds on {sorted(set(others))}; refusing a second connected route",
+                    error_class="address-conflict",
+                )
         try:
             self.client.request(
                 "POST", f"/cluster/sdn/vnets/{vnet_id}/subnets", body=body
@@ -977,15 +1050,12 @@ exit 0
                 error_class="adapter-input",
             )
         # Containment R2 (docs/design/twin-egress-containment.md §7.1): a
-        # data-plane NIC lands only on an engine-owned bridge. The router
-        # `__wan__` uplink is the one exception until decision D1 moves it to
-        # the sink segment; the `o2` tier is management plane and exempt.
+        # data-plane NIC lands only on an engine-owned bridge. No exception
+        # since D1 (2026-12-09): the router's old `__wan__` corp uplink is
+        # gone, and its management leg is an engine vnet (`tem*`). The `o2`
+        # tier is management plane and exempt.
         net_id = str(inp.get("net_id") or op.scope.get("net") or "")
-        if (
-            (ctx.tier or "te") != "o2"
-            and net_id != WAN_NET_ID
-            and not is_engine_bridge(str(vnet_id))
-        ):
+        if (ctx.tier or "te") != "o2" and not is_engine_bridge(str(vnet_id)):
             raise AdapterError(
                 f"attach-vm-to-vnet: refusing to put {op.scope.get('host')!r} leg "
                 f"{net_id!r} on bridge {vnet_id!r}, which no engine tier owns: a "
@@ -1303,7 +1373,23 @@ exit 0
         if inp.get("router_os") == "vyos":
             return self._configure_vyos_router_ssh(op, inp, ctx)
 
-        script = ROUTER_NAT_SCRIPT
+        # Sink uplink (twin-egress-containment D1): the router has no WAN, so
+        # it forwards between its legs and masquerades nothing; its default
+        # route toward the sink arrives with the static routes below. A plan
+        # from before D1 asks for the corp-uplink NAT, which no longer exists.
+        if inp.get("uplink") != "sink":
+            raise AdapterError(
+                f"configure-router: vmid={vmid} has no sink uplink (a plan from before "
+                "twin-egress-containment D1); re-plan and redeploy",
+                error_class="adapter-input",
+            )
+        if inp.get("egress") is not None:
+            raise AdapterError(
+                f"configure-router: vmid={vmid} carries an egress phase policy, which "
+                "needs a WAN leg; a sink-uplink router has none (D1)",
+                error_class="egress-phase-unsupported",
+            )
+        script = ROUTER_FORWARD_SCRIPT
         ga = GuestAgent(self.client, ctx.cluster.default_node)
         ga.wait_ready(vmid, timeout_s=op.timeout_s or 300)
         res = ga.exec(vmid, ["/bin/bash", "-c", script], timeout_s=op.timeout_s or 300)
@@ -1399,13 +1485,21 @@ exit 0
         VyOS has no QGA, and the generic ISO ships no cloud-init, so config is
         delivered the way axDigitalTwin does it: a flat list of `set` commands
         executed through VyOS's vbash `script-template`. The template self-boots
-        eth0=DHCP on the uplink (vmbr0) + sshd + the operator key, so the router
-        is SSH-reachable on a DHCP address shortly after start-vm. We:
+        eth0=DHCP + sshd + the operator key, so the router is SSH-reachable on a
+        DHCP address shortly after start-vm.
 
-          1. read the WAN NIC (net0) MAC from the VM config,
-          2. resolve its DHCP IP via arp-scan on the PVE host (no QGA to ask),
-          3. SSH in as the binding user and apply LAN interface addresses,
-             source-NAT masquerade out eth0, name-servers, and static routes.
+        eth0 is the router's MANAGEMENT leg (twin-egress-containment D6): the
+        twin's host-only `tem*` vnet, where the node is the only other member
+        and PVE's SDN dnsmasq hands out the address. There is no uplink any
+        more (D1): no masquerade, and the DHCP default route is refused, so the
+        router's only default is the one the planner points at the twin's sink.
+        We:
+
+          1. read the mgmt NIC (net0) MAC from the VM config,
+          2. resolve its DHCP IP via arp-scan on the node's mgmt bridge,
+          3. SSH in through the node (`run_ssh_guest` jumps via the PVE host)
+             and apply LAN addresses, `no-default-route` on eth0, name-servers
+             and static routes.
 
         netN->ethN is deterministic on the template (hw-id stripped), so the WAN
         is eth0 and LAN net i is eth(i+1); the planner passes the eth name per
@@ -1418,7 +1512,6 @@ exit 0
         from axrange.adapter_proxmox.ssh import (
             apply_vyos_sets,
             discover_guest_ip_by_mac,
-            run_ssh_guest,
         )
 
         vmid = int(inp["vmid"])
@@ -1440,13 +1533,21 @@ exit 0
 
         target_node = ctx.cluster.default_node
         ssh_user = inp.get("ci_user") or "vyos"
-        wan_eth = inp.get("wan_eth") or "eth0"
-        wan_bridge = inp.get("wan_bridge") or "vmbr0"
+        mgmt_eth = inp.get("mgmt_eth") or "eth0"
+        mgmt_bridge = inp.get("mgmt_bridge")
+        if not mgmt_bridge:
+            # A plan made before D1 names a corp uplink (`wan_bridge`, vmbr0);
+            # attach-vm-to-vnet refuses that bridge now, so re-plan instead.
+            raise AdapterError(
+                f"configure-router(vyos): vmid={vmid} has no mgmt_bridge (a plan from before "
+                "twin-egress-containment D1); re-plan and redeploy",
+                error_class="adapter-input",
+            )
         lan_ifaces = inp.get("lan_ifaces") or []
         nameservers = inp.get("nameservers") or []
         static_routes = inp.get("static_routes") or []
 
-        # 1. WAN NIC MAC from the VM config (net0 for VyOS routers).
+        # 1. Mgmt NIC MAC from the VM config (net0 for VyOS routers).
         cfg_data = self.client.request(
             "GET", f"/nodes/{target_node}/qemu/{vmid}/config"
         )
@@ -1460,12 +1561,12 @@ exit 0
                     break
         if not mac:
             raise AdapterError(
-                f"configure-router(vyos): vmid={vmid} no WAN MAC in net0={net0!r}",
+                f"configure-router(vyos): vmid={vmid} no mgmt MAC in net0={net0!r}",
                 error_class="router-config-failed",
             )
 
-        # 2. Resolve the WAN DHCP IP via arp-scan on the host (polls for boot).
-        wan_ip = discover_guest_ip_by_mac(self.cfg, mac, bridge=wan_bridge)
+        # 2. Resolve the mgmt DHCP IP via arp-scan on the node (polls for boot).
+        mgmt_ip = discover_guest_ip_by_mac(self.cfg, mac, bridge=mgmt_bridge)
 
         # 3. Build the flat `set` script and apply via vbash script-template.
         from axrange.adapter_proxmox.fabric_render import render_lan_address
@@ -1476,8 +1577,9 @@ exit 0
             addr = lif.get("address")
             if eth and addr:
                 sets.append(render_lan_address(eth, addr))
-        sets.append(f"set nat source rule 100 outbound-interface name '{wan_eth}'")
-        sets.append("set nat source rule 100 translation address 'masquerade'")
+        # The mgmt leg's DHCP lease names the node as router; the node routes
+        # nothing (host table), but the router must not even try.
+        sets.append(f"set interfaces ethernet {mgmt_eth} dhcp-options no-default-route")
         for ns in nameservers:
             sets.append(f"set system name-server '{ns}'")
         for r in static_routes:
@@ -1492,28 +1594,20 @@ exit 0
         # Shared envelope + LES-005 error-detection order with configure-routing
         # (finding #4, 2026-07-07) — see `ssh.apply_vyos_sets` docstring.
         apply_vyos_sets(
-            self.cfg, wan_ip, ssh_user, sets,
+            self.cfg, mgmt_ip, ssh_user, sets,
             op_label=f"configure-router(vyos): vmid={vmid}",
             timeout_s=op.timeout_s or 180,
         )
-        # Discover the WAN default gateway — the fabric tenant-VRF egress leak
-        # (configure-routing) routes 0.0.0.0/0 to it with next-hop-vrf default.
-        wan_gw = ""
-        try:
-            _rc, gw_out = run_ssh_guest(
-                self.cfg, wan_ip, ssh_user, "ip -4 route show default", timeout_s=20
-            )
-            toks = gw_out.split()
-            if "via" in toks:
-                wan_gw = toks[toks.index("via") + 1]
-        except Exception:  # noqa: BLE001 — egress leak is best-effort
-            wan_gw = ""
+        # `wan_ip`/`wan_gw` keep their names for configure-routing and the
+        # access facts, which read them: `wan_ip` is the mgmt address now, and
+        # there is no uplink gateway (D1).
         return {
             "configured": True,
             "router_os": "vyos",
-            "wan_ip": wan_ip,
-            "wan_gw": wan_gw,
-            "wan_iface": wan_eth,
+            "mgmt_ip": mgmt_ip,
+            "wan_ip": mgmt_ip,
+            "wan_gw": "",
+            "mgmt_iface": mgmt_eth,
             "lan_ifaces": [lif.get("eth") for lif in lan_ifaces],
         }
 
@@ -1582,6 +1676,18 @@ ROUTER_NAT_SCRIPT = (
     # Apply now — don't wait for a reboot.
     "/usr/local/sbin/axr-router-nat.sh\n"
     'echo AXR_ROUTER_OK wan=$wan forward=$(cat /proc/sys/net/ipv4/ip_forward)\n'
+)
+
+
+# The Debian router installer under D1 (sink uplink): IPv4 forwarding only,
+# persistent through sysctl.d. No NAT and no WAN detection: the router has no
+# uplink, and its default route (toward the twin's sink) is one of the static
+# routes `router_routes_script` installs next.
+ROUTER_FORWARD_SCRIPT = (
+    "set -e\n"
+    "echo net.ipv4.ip_forward=1 > /etc/sysctl.d/99-axr-router.conf\n"
+    "sysctl -qw net.ipv4.ip_forward=1\n"
+    "echo AXR_ROUTER_OK uplink=sink forward=$(cat /proc/sys/net/ipv4/ip_forward)\n"
 )
 
 

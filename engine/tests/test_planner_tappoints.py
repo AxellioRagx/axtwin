@@ -469,17 +469,16 @@ def test_derive_default_tap_points_against_real_twin_inventory(tmp_path, manifes
     # one `segment` point. `__wan__` NEVER earns a `segment` point (M1:
     # excluded from segment derivation, that's `perimeter`'s job).
     assert set(by_scope["segment"]) == {"corp", "dmz"}
-    # r-edge is `kind: router` (this fixture's IR) -- its WAN uplink is
-    # published unconditionally too, so it earns its own `port` point (WAN
-    # included) and a `wan-perimeter` alongside the two segment-edge
-    # perimeter points its corp/dmz legs already earn. `h-other:dmz:0` is
-    # the headline D1 addition -- eligible with zero authoring.
+    # r-edge is `kind: router` (this fixture's IR). Since twin-egress-
+    # containment D1 it has no uplink leg, so no `__wan__` port and no
+    # `wan-perimeter`: its corp/dmz legs earn the segment-edge perimeters.
+    # `h-other:dmz:0` is eligible with zero authoring.
     assert set(by_scope["port"]) == {
         "h-a:corp:0", "h-other:dmz:0",
-        "r-edge:corp:0", "r-edge:dmz:1", "r-edge:__wan__:2",
+        "r-edge:corp:0", "r-edge:dmz:1",
     }
     assert by_scope["boundary"] == ["corp--dmz"]
-    assert set(by_scope["perimeter"]) == {"corp-perimeter", "dmz-perimeter", "wan-perimeter"}
+    assert set(by_scope["perimeter"]) == {"corp-perimeter", "dmz-perimeter"}
 
     seg = next(p for p in points if p.id == "corp")
     refs = {r.as_tuple() for r in resolve_tap_point(seg, twin)}
@@ -489,9 +488,6 @@ def test_derive_default_tap_points_against_real_twin_inventory(tmp_path, manifes
     dmz_refs = {r.as_tuple() for r in resolve_tap_point(dmz_seg, twin)}
     assert dmz_refs == {("h-other", "dmz", 0), ("r-edge", "dmz", 1)}
 
-    wan_perim = next(p for p in points if p.id == "wan-perimeter")
-    wan_refs = {r.as_tuple() for r in resolve_tap_point(wan_perim, twin)}
-    assert wan_refs == {("r-edge", "__wan__", 2)}
 
 
 # ---------------------------------------------------------------------------

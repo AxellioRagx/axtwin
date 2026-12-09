@@ -1451,6 +1451,18 @@ _BARRIERS: list[Barrier] = [
 #: legs does this twin have" matches on this tuple, never on one name.
 ATTACH_OP_NAMES: tuple[str, ...] = ("attach-vm-to-vnet", "attach-vm-to-switch-port")
 
+#: A router's legacy uplink leg on the host's corp bridge. No longer emitted
+#: (twin-egress-containment D1, 2026-12-09); still read, because deploys made
+#: before D1 carry it in state.db.
+WAN_NET_ID = "__wan__"
+#: A VyOS router's management leg (twin-egress-containment D6): one per-twin,
+#: host-only vnet with SDN DHCP and no default route, through which the
+#: orchestrator reaches the router by SSH via the node. Not a twin segment:
+#: never tapped, never published as a leg, never routed by the twin.
+MGMT_NET_ID = "__mgmt__"
+#: The synthetic legs the planner adds to routers. Neither is a twin segment.
+PSEUDO_NET_IDS: frozenset[str] = frozenset({WAN_NET_ID, MGMT_NET_ID})
+
 REGISTRY: dict[str, OpDefinition | Barrier] = {}
 for _op in _OPS:
     REGISTRY[_op.id] = _op

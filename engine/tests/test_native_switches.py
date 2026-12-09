@@ -376,7 +376,7 @@ def test_native_switch_emits_switch_ops_and_moves_office_off_sdn():
     assert ws01.inputs_from_outputs["bridge_name"][0].endswith("create-switch[sw]")
     # the vnet attach remains for SDN-hosted legs only
     assert set(_ops(plan, "attach-vm-to-vnet")) == {
-        "attach-vm-to-vnet[fs@servers]", "attach-vm-to-vnet[gw@servers]", "attach-vm-to-vnet[gw@__wan__]",
+        "attach-vm-to-vnet[fs@servers]", "attach-vm-to-vnet[gw@servers]",
     }
     assert "network-ready[office]" not in {b.split(":", 1)[1] for b in plan.barriers}
 

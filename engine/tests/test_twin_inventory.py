@@ -140,8 +140,7 @@ def test_hosts_cover_every_cloned_host(tmp_path, manifests):
     assert sorted(router.nets, key=lambda n: n.nic_index or 0) == [
         HostNet(net_id="corp", ip="10.0.0.1", nic_index=0),
         HostNet(net_id="dmz", ip="10.0.1.1", nic_index=1),
-        HostNet(net_id="__wan__", ip=None, nic_index=2, external=True),
-    ]
+    ]  # no `__wan__` leg since twin-egress-containment D1
 
 
 def test_os_is_none_without_a_manifests_registry(tmp_path, manifests):
@@ -263,9 +262,8 @@ def test_scan_te_inventory_discovers_the_full_topology_no_tap_gate(
     # LIST equality, not `set(...)` (review SHOULD-FIX #3): `_scan_te_
     # inventory` sorts each host's tappable list by nic_index.
     assert inv.tappable.get("h-a") == [(0, "corp")]
-    # r-edge (kind: router) carries its WAN uplink (nic 2) too -- recorded
-    # unconditionally by `attach-vm-to-vnet`, same as every other leg.
-    assert inv.tappable.get("r-edge") == [(0, "corp"), (1, "dmz"), (2, "__wan__")]
+    # r-edge (kind: router) has no uplink leg since twin-egress-containment D1.
+    assert inv.tappable.get("r-edge") == [(0, "corp"), (1, "dmz")]
     # h-other is now IN `tappable` -- the headline D1 behavior change (it
     # would have been ABSENT under the old tap-gated model).
     assert inv.tappable.get("h-other") == [(0, "dmz")]
