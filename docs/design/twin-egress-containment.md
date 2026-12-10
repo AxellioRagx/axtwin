@@ -23,8 +23,11 @@
   and the XOR gate logic are written and unit-tested** (`adapter_proxmox/
   window.py`, `o2control/window.py`). **Third brick, 2026-12-10 (§8.6 "Third
   brick"): the live `qm set` attach/detach and the open/close orchestration are
-  built and unit-tested.** The exr arm-path activation, the hypervisor-side
-  expiry and the CLI still follow.
+  built and unit-tested.** **Fourth brick, 2026-12-10 (§8.6 "Fourth brick"): the
+  arm gate is activated in `apply_exercise` — planting an adversary now runs
+  under the XOR lock and is refused on an open window or an uncontained twin.**
+  The hypervisor-side expiry, the `axprov0` host-table allow and the CLI still
+  follow.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -698,15 +701,31 @@ render-only posture the C2 legs and `egress_live` ship as), modelled on
   `test_window_xor.py` (42 cases). Adjacent suites unregressed
   (egress/exercise/proxmox-adapter: 350 pass).
 
-- **Still to build (the rest of D13):** **activation** — wiring `arm_gate` into
-  the exr adversary branch (`o2control/exercise.py`) and both transitions
-  through `xor_lock`, with the exr test suite updated for the gated path; the
-  hypervisor-side timed expiry (a PVE-side detach, never an in-guest timer); the
-  host-table allow for `axprov0` in lockstep (isolate the provisioning L2 from
-  the host, as `axlab0` already is); and the operator CLI (`te window
-  open|close|status`, modelled on `te egress`). The attach/detach is wired but
-  no CLI calls it yet, so nothing opens a window on a live twin until activation
-  lands.
+**Fourth brick built 2026-12-10 — arm-gate activation.** `apply_exercise`
+(`o2control/exercise.py`) now gates the one place an exr run plants an adversary.
+When the run arms (`resolution.adversary_entry is not None`), the whole run
+executes inside `_arm_transition`: the per-twin `xor_lock` is held across the
+plant (so a window cannot open mid-arm — no TOCTOU), and the run is refused
+(`ExercisePlanError 409`, before any op executes) if a provisioning window is
+open or the twin's router egress does not read verified `measure`. The window
+check is first and pure, so the live egress read-back (`_default_egress_contained`
+→ `containment.containment_verdict`) is taken only when the window is closed; an
+`egress_probe` test seam injects it (mirroring `config_backend`). An
+activity-only run never arms and takes a no-op context — never gated. A twin
+with **no** egress posture is a pre-D1 uncontained twin: the egress clause does
+not apply (the probe returns `None`), so arming such a twin is the old
+behaviour. Tests: `test_exercise.py` +5 (window-open refusal, not-contained
+refusal, contained allow, no-posture allow, activity-only not gated); the full
+exr suite is green (66), and the combined window/exercise/containment/adapter
+suites pass (397).
+
+- **Still to build (the rest of D13):** the hypervisor-side timed expiry (a
+  PVE-side detach, never an in-guest timer); the host-table allow for `axprov0`
+  in lockstep (isolate the provisioning L2 from the host, as `axlab0` already
+  is); and the operator CLI (`te window open|close|status`, modelled on `te
+  egress`) — the only surface that will open a window on a live twin. Until the
+  CLI lands, `open_window`/`close_window` are reachable only in-process, so no
+  operator path opens a window yet.
 
 ## 9. Spikes
 

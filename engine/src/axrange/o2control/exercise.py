@@ -152,9 +152,10 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from axrange.ir.schema import Activity as IRActivity
 from axrange.ir.schema import AdversaryEntry as IRAdversaryEntry
@@ -759,6 +760,66 @@ def _check_no_live_host_overlap(store: Any, twin: str, new_hosts: set[str]) -> N
 
 
 # ---------------------------------------------------------------------------
+# D13 arm gate (twin-egress-containment §8.6): planting an adversary is
+# "arming". It must be XOR with an open provisioning window, and must only
+# happen on a contained twin. The decision core lives in `o2control/window.py`
+# (`arm_gate`, `xor_lock`); this threads it into the one place an exr run
+# plants an agent, and only when it actually does (an activity-only run never
+# arms, so it is never gated).
+# ---------------------------------------------------------------------------
+def _default_egress_contained(store: Any, twin: str, cfg: Any) -> Optional[bool]:
+    """A LIVE read of the twin's router egress containment, for the arm gate:
+    `True`/`False` when the twin declares an `egress:` posture (contained only
+    on a verified-`measure` read-back), or `None` when it declares none (an
+    uncontained, pre-D1 twin -- the egress clause does not apply, arming is the
+    old behaviour). Stale recorded phase is deliberately not trusted -- the
+    gate wants the phase the router is IN right now (§8.6)."""
+    from axrange.o2control.containment import NodeResolvingGuestAgent, containment_verdict
+
+    verdict = containment_verdict(
+        store, twin,
+        ga_factory=lambda: NodeResolvingGuestAgent(cfg, cfg.default_node),
+    )
+    return None if verdict is None else verdict.contained
+
+
+@contextmanager
+def _arm_transition(
+    store: Any, twin: str, cfg: Any, holder: str, egress_probe: Any,
+) -> Iterator[None]:
+    """Hold the per-twin XOR lock across the arm (plant), and refuse if a
+    provisioning window is open or the twin is not contained. The window check
+    is first and cheap (pure state read), so the live egress read-back is only
+    taken when the window is already closed -- a run refused for an open window
+    never touches the guest. Fail-loud as `ExercisePlanError` (the exr caller
+    must not surface a `WindowError`)."""
+    from axrange.o2control.window import (
+        WindowError,
+        arm_gate,
+        window_open_ground_truth,
+        xor_lock,
+    )
+
+    try:
+        # The lock is held for the WHOLE arm (gate check through plant), so a
+        # window cannot open between the check and the agent landing (no TOCTOU).
+        with xor_lock(store, twin, holder, ttl_s=900):
+            if window_open_ground_truth(store, twin).open:
+                gate = arm_gate(store, twin, egress_contained=False)  # for the message
+                raise ExercisePlanError(f"refusing to arm {twin}: {gate.why}", status=409)
+            egress_contained = egress_probe(store, twin, cfg)
+            gate = arm_gate(
+                store, twin,
+                egress_contained=(True if egress_contained is None else bool(egress_contained)),
+            )
+            if not gate.allowed:
+                raise ExercisePlanError(f"refusing to arm {twin}: {gate.why}", status=409)
+            yield
+    except WindowError as e:
+        raise ExercisePlanError(e.message, status=e.status) from e
+
+
+# ---------------------------------------------------------------------------
 # Apply -- ALWAYS a fresh deploy_id/plan_id (ephemeral, see module docstring
 # -- no `find_deploy_for_plan` resume, unlike `taps`/`traffic`).
 # ---------------------------------------------------------------------------
@@ -771,6 +832,7 @@ def apply_exercise(
     target_node: Optional[str] = None,
     target: Optional[str] = None,
     config_backend: Any = None,
+    egress_probe: Any = None,
 ) -> ExerciseStatus:
     """Run an exercise: compose the attack playout's ops and run them through
     the engine executor (`run_deploy_executor` -- LES-037 reuse). Every call
@@ -779,6 +841,13 @@ def apply_exercise(
     (contrast `taps`/`traffic`'s "one deploy per target, re-apply converges"
     posture). `config_backend` is a test seam (inject a fake, no real QGA/
     Proxmox); production builds the real `axrange.config_exec.ConfigBackend`.
+
+    **D13 arm gate (§8.6):** when the run plants an adversary (arming), it runs
+    under the per-twin XOR lock and is refused if a provisioning window is open
+    or the twin is not contained (`_arm_transition`). An activity-only run never
+    arms and is never gated. `egress_probe` is a test seam for the live egress
+    read-back (`(store, twin, cfg) -> bool | None`); production uses
+    `_default_egress_contained`.
     """
     from axrange.planner.entry import release_deploy_resources, run_deploy_executor
     from axrange.platform import load_config
@@ -831,40 +900,54 @@ def apply_exercise(
         p_hash = playout_hash(plan)
         deploy_id = plan_id
 
-        lease = store.acquire_lease(plan_id, deploy_id, process_info=default_process_info())
-        if not lease.acquired:  # pragma: no cover -- plan_id is fresh per call
-            raise ExercisePlanError(
-                f"another exercise operation for {plan_id!r} is in progress "
-                f"(deploy_id={lease.held_by_deploy_id})",
-                status=409,
+        # D13: planting an adversary is "arming" -- gate it under the per-twin
+        # XOR lock (held across the whole run below, so a window cannot open
+        # mid-plant). An activity-only run takes a no-op context and is not
+        # gated.
+        is_arming = resolution.adversary_entry is not None
+        arm_ctx = (
+            _arm_transition(
+                store, resolved_spec.twin, cfg, plan_id,
+                egress_probe or _default_egress_contained,
             )
+            if is_arming else nullcontext()
+        )
 
-        heartbeat = Heartbeat(str(db_path), deploy_id=deploy_id, scenario_id=plan_id)
-        try:
-            store.create_deploy(
-                deploy_id=deploy_id, scenario_id=plan_id, scenario_version=None,
-                scenario_schema_version=1, plan_id=plan_id, ir_hash=p_hash,
-                placement={}, tier="exr",
-            )
+        with arm_ctx:
+            lease = store.acquire_lease(plan_id, deploy_id, process_info=default_process_info())
+            if not lease.acquired:  # pragma: no cover -- plan_id is fresh per call
+                raise ExercisePlanError(
+                    f"another exercise operation for {plan_id!r} is in progress "
+                    f"(deploy_id={lease.held_by_deploy_id})",
+                    status=409,
+                )
 
-            backend = config_backend
-            if backend is None:
-                from axrange.config_exec import ConfigBackend
+            heartbeat = Heartbeat(str(db_path), deploy_id=deploy_id, scenario_id=plan_id)
+            try:
+                store.create_deploy(
+                    deploy_id=deploy_id, scenario_id=plan_id, scenario_version=None,
+                    scenario_schema_version=1, plan_id=plan_id, ir_hash=p_hash,
+                    placement={}, tier="exr",
+                )
 
-                backend = ConfigBackend(cfg)
+                backend = config_backend
+                if backend is None:
+                    from axrange.config_exec import ConfigBackend
 
-            # `backend` fills BOTH the `adapter=` (infra) and `config_backend=`
-            # slots -- valid only because every op this module composes is
-            # config-class (deploy-behavior-agent/start-activity/
-            # wait-actor-ready/install-agent), so `Executor._backend_for`
-            # always routes to `config_backend` and the `adapter=` slot is
-            # never actually invoked (mirrors `traffic.py`'s identical note).
-            result = run_deploy_executor(
-                store, backend, backend, plan, ctx, deploy_id, heartbeat,
-            )
-            status = "completed" if result.succeeded else "failed"
-        finally:
-            release_deploy_resources(store, plan_id, deploy_id, heartbeat)
+                    backend = ConfigBackend(cfg)
+
+                # `backend` fills BOTH the `adapter=` (infra) and `config_backend=`
+                # slots -- valid only because every op this module composes is
+                # config-class (deploy-behavior-agent/start-activity/
+                # wait-actor-ready/install-agent), so `Executor._backend_for`
+                # always routes to `config_backend` and the `adapter=` slot is
+                # never actually invoked (mirrors `traffic.py`'s identical note).
+                result = run_deploy_executor(
+                    store, backend, backend, plan, ctx, deploy_id, heartbeat,
+                )
+                status = "completed" if result.succeeded else "failed"
+            finally:
+                release_deploy_resources(store, plan_id, deploy_id, heartbeat)
 
         return ExerciseStatus(
             deploy_id=deploy_id, twin=resolved_spec.twin, status=status,

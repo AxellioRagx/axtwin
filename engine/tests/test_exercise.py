@@ -1283,3 +1283,120 @@ def test_cmd_destroy_exr_cascade_survives_an_unrelated_sibling_cascade_crash(
     # The exr cascade (a DIFFERENT sibling, unaffected by the tap crash)
     # still ran and destroyed the exercise run.
     assert exr.status.value == "destroyed"
+
+
+# ---------------------------------------------------------------------------
+# D13 arm gate (twin-egress-containment §8.6): planting an adversary is
+# "arming" -- XOR with an open provisioning window, and only on a contained
+# twin. An activity-only run never arms, so it is never gated.
+# ---------------------------------------------------------------------------
+from axrange.o2control.window import window_marker  # noqa: E402
+
+
+def _seeded_db_with_router(tmp_path, *, window=None, egress_phase="measure"):
+    """A seeded twin PLUS a completed `configure-router` row carrying an
+    `egress:` posture (so the twin reads as a contained twin) and, optionally,
+    a `window` marker on its outputs (so the arm gate sees a window open)."""
+    db = str(tmp_path / "state.db")
+    store = StateStore(db)
+    try:
+        _seed_twin(store)
+        out = {"egress_phase": egress_phase}
+        if window is not None:
+            out["window"] = window
+        store.insert_ops(TWIN_DEPLOY, [_op_row(
+            TWIN_DEPLOY, "op-configure-router", "configure-router", "OP-NET-050",
+            {"host": "edge"},
+            inputs={"egress": {"phase": "measure", "mode": "default"}},
+            outputs=out,
+        )])
+    finally:
+        store.close()
+    return db
+
+
+def _yes(_store, _twin, _cfg):
+    return True
+
+
+def _no(_store, _twin, _cfg):
+    return False
+
+
+def _boom(_store, _twin, _cfg):
+    raise AssertionError("egress_probe must not be called when a window is open")
+
+
+def test_adversary_refused_when_window_open(tmp_path):
+    """Arming is refused while a provisioning window is open -- and the gate
+    fires BEFORE the executor, so no install-agent op runs, and the egress
+    read-back is never taken (window check is first)."""
+    db = _seeded_db_with_router(tmp_path, window=window_marker(open=True, leg_iface="wpabc"))
+    backend = _FakeConfigBackend()
+    with pytest.raises(ExercisePlanError, match="window is OPEN"):
+        apply_exercise(
+            spec=parse_exercise_spec(_spec_raw(activity=False, adversary=True)),
+            db_path=db, target_node="pxtest1", config_backend=backend,
+            egress_probe=_boom,
+        )
+    assert backend.calls == []  # nothing planted
+
+
+def test_adversary_refused_when_not_contained(tmp_path):
+    """Window closed but the router egress does not read verified measure:
+    arming is refused."""
+    db = _seeded_db_with_router(tmp_path)  # no window marker
+    backend = _FakeConfigBackend()
+    with pytest.raises(ExercisePlanError, match="measure"):
+        apply_exercise(
+            spec=parse_exercise_spec(_spec_raw(activity=False, adversary=True)),
+            db_path=db, target_node="pxtest1", config_backend=backend,
+            egress_probe=_no,
+        )
+    assert backend.calls == []
+
+
+def test_adversary_allowed_when_contained_and_no_window(tmp_path):
+    """Window closed and egress verified measure: arming proceeds, the
+    install-agent ops run."""
+    db = _seeded_db_with_router(tmp_path)
+    backend = _FakeConfigBackend()
+    status = apply_exercise(
+        spec=parse_exercise_spec(_spec_raw(activity=False, adversary=True)),
+        db_path=db, target_node="pxtest1", config_backend=backend,
+        egress_probe=_yes,
+    )
+    assert status.status == "completed"
+    assert sorted(status.adversary_targets) == ["ws01", "ws02"]
+    assert [n for n, _ in backend.calls] == ["install-agent", "install-agent"]
+
+
+def test_adversary_allowed_on_uncontained_twin_with_no_posture(tmp_path):
+    """A twin that declares NO egress posture is a pre-D1 uncontained twin:
+    the egress clause does not apply and arming is the old behaviour (the
+    default live probe returns None for a no-posture twin -- no guest call)."""
+    db = _seeded_db(tmp_path)  # no configure-router row at all
+    backend = _FakeConfigBackend()
+    status = apply_exercise(
+        spec=parse_exercise_spec(_spec_raw(activity=False, adversary=True)),
+        db_path=db, target_node="pxtest1", config_backend=backend,
+    )
+    assert status.status == "completed"
+    assert [n for n, _ in backend.calls] == ["install-agent", "install-agent"]
+
+
+def test_activity_only_run_is_not_gated_even_with_window_open(tmp_path):
+    """An activity-only exercise never plants an adversary, so it never arms
+    and is never gated -- even on a twin with a window open. The egress probe
+    is not consulted."""
+    db = _seeded_db_with_router(tmp_path, window=window_marker(open=True, leg_iface="wpabc"))
+    backend = _FakeConfigBackend()
+    status = apply_exercise(
+        spec=parse_exercise_spec(_spec_raw()),  # activity only
+        db_path=db, target_node="pxtest1", config_backend=backend,
+        egress_probe=_boom,
+    )
+    assert status.status == "completed"
+    assert [n for n, _ in backend.calls] == [
+        "deploy-behavior-agent", "start-activity", "wait-actor-ready",
+    ]
