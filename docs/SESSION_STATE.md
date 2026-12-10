@@ -19,12 +19,8 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   web sign-in, phone authenticator enrolment by QR (`qrencode` + `otpauth://` URI, on ragx-dev)
   or by manual key, user/operator admin, seed rotation, and troubleshooting. It is linked
   from design §8.3 and `docs/OPERATIONS.md` §2.
-- Live checks (read-only, 2026-12-10, from ragx-dev):
-  - the jump reaches `:22` on .10/.11/.40/.43, and `fxadmin` key login works on XPress-SW-A and SW-B;
-  - a multiplexed master to the jump is reused by ProxyJump;
-  - `debian@o2-host` is refused (publickey), and caldera-c2 is not in `known_hosts`;
-  - all four web ports serve `/axr-auth/login`;
-  - the `ops` client cert passes the proxy (axquery then wants its own key).
+- Live checks of the guide's SSH/web steps from ragx-dev (2026-12-10): all passed, except no SSH
+  login on o2-host/caldera-c2 (use the guest agent).
 - **dev45 audit, then destroyed `dc-baseline-ad-76da5655`** (user's go, 2026-12-10). It was the
   stopped `te-186106` (14 VMs) plus `tfc-e0e39a` (4). Four of its pre-D1 routers (agg-1/2,
   core-1/2) still had a NIC on `vmbr0`, so starting them would have put a twin on corp.
@@ -34,14 +30,10 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   16 resources removed, 0 left; its C2 leg on caldera-c2 went with it. Log:
   `~/.axrange/d1verify-destroy.log`.
 
-- **New twin `catalog/twins/corp-hq-trex`** (untracked, like the other operator twins): a clone of
-  `corp-hq-combined` with a TRex ASTF layer. It has 576 emulated hosts, 6 lines and 4 generators (2 vCPU,
-  2253 MiB each), using three twin-local mixes: `trex-corp-dc-client` (DNS/LDAP/NTP for corp.axr.lab),
-  `trex-corp-web-out` and `trex-corp-intranet`, plus the built-in `sql-oltp`, `api-east-west` and
-  `infra-telemetry`. `tfc/default.yaml` combines the cast's real personas with the TRex layer;
-  `tfc/trex-only.yaml` has generators only and installs nothing on twin VMs. Both pass `tfc validate`.
-  The te plan builds (500 ops) after an explicit `c3850`↔`hq-mx` link that fixes an NSW-040 the
-  original also has. Not deployed yet.
+- **New twin `catalog/twins/corp-hq-trex`** (untracked): `corp-hq-combined` + a TRex layer, 576
+  emulated hosts, 6 lines, 4 generators, twin-local mixes `trex-corp-dc-client`/`-web-out`/`-intranet`
+  (+ `sql-oltp`, `api-east-west`, `infra-telemetry`). `tfc/default.yaml` = real personas + TRex;
+  `tfc/trex-only.yaml` = generators only. An explicit `c3850`↔`hq-mx` link fixes the original's NSW-040.
 
 ## Current state
 
@@ -50,14 +42,19 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   box, per-twin C2 leg, agent filter `:8889`, Caldera locked down) live 12-09. **For
   sign-off:** D4, D7–D12. D9 (baked images) is a hard dependency: twins can't install
   packages under sink mode.
-- **dev45, checked 2026-12-10 after both destroys: no twins.**
-  - No `te-`/`tfc-`/`exr-` VMs, and no deploy in `state.db` is anything but `destroyed`.
-  - SDN holds only the o2 capture net (`o2zbe2d1`/`o2v7dc98`), and there are no OVS bridges.
-  - caldera-c2 has only its lab leg (`net0` on `axlab0`).
-  - Standing lab running: XPress-SW-A/B, o2-host, caldera-c2, lab-proxy, ragx-dev. Load
-    average is ~20, mostly the XPress nodes.
+- **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
+  - te `corp-hq-trex-f513b88d` completed in 33 min.
+  - tfc `tfc-corp-hq-trex-f513b88d-55e425d2` (trex-only: 4 generators, 6 lines).
+  - tap `tap-corp-hq-trex-f513b88d-87c30633` (9 segments → XPress-SW-A, via `POST /api/taps`: the
+    CLI `tap deploy` can't see lab sensors). Runner and logs: `~/.axrange/corp-hq-trex/`.
+  - Capture verified 06:48 UTC: gre-cap went 130,039 → 328,548 packets, ~1,360 pkt/s, ~290 KB/s.
+    All 9 app ports are in the GRE stream (53, 389, 123, 80, 443, 3306, 8080, 514, 161). SW-A disk
+    is 14% used.
+  - Schedules are in UTC: workstation lines are full from 07:00 to 19:00 UTC, and app-db peaks at 14:00.
+  - The twin's `te.yaml` has every `pkg` install and Linux `serve-*.sh` stripped (76 actions) so it
+    deploys under sink mode. Real VMs run no services. The full file is `te.with-installs.yaml.bak`.
+  - Standing lab: XPress-SW-A/B, o2-host, caldera-c2, lab-proxy, ragx-dev.
   - Destroyed 12-10: `dc-baseline-ad-76da5655` (+ tap + tfc) and `d1verify-92893307` (+ tap).
-    Redeploy fresh when needed.
   - All `new-corp*` deploys destroyed: `new-corp-v3-5ca31f59` on 11-30, `new-corp-v3-0393c93e` (v3f) on 12-02.
 - **Console:** `axrange serve` on `0.0.0.0:8080` (API + `ui/dist`) restarted 2026-12-10 05:50 UTC
   from `~/work/axtwin`, pid 403636. It had been down since the 2026-12-03 reboot. Auth mode is
@@ -75,8 +72,8 @@ None. No half-edited code.
 
 ## Next steps (ordered)
 
-1. **dev45 is empty of twins.** Deploy a fresh throwaway twin for EX-01: `d1verify` again,
-   with an adversary agent, so it gets a C2 leg. dev45 fits one large twin.
+1. **Morning check of `corp-hq-trex` capture:** gre-cap on SW-A, plus axquery on XPress-SW-Reader with
+   `--scope 10.78.0.0/16`. Then destroy it before EX-01: dev45 fits one large twin.
 2. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
    throwaway twin (a `d1verify` redeploy), never `te-186106` or corp. Take a baseline
    capture first.
