@@ -16,8 +16,10 @@
   2026-12-09** (§8.5). User go-ahead 2026-12-09 ("go ahead with D5").
 - **D13 (the provisioning window): signed off 2026-12-10** (§8.6), chosen over
   D9 as the package strategy. User go-ahead 2026-12-10 ("go with Sign off D13 +
-  stand up the mirror"). Being built first-brick-first; the pinned package
-  mirror is the first standalone piece. The leg/XOR/arm-gate pieces follow.
+  stand up the mirror"). Being built first-brick-first: **the pinned mirror is
+  built and live on dev45 (2026-12-10, §8.6 "First brick built")** — `axprov0`
+  segment + `lab-mirror` VM (105) serving a signed 173-package repo, offline-
+  verified. The leg/XOR/arm-gate/expiry pieces still follow.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -605,6 +607,39 @@ store, with the host-table allow added/removed in lockstep. The mirror is a new
 pinned lab host (apt-cacher-ng or a static Debian mirror) on a non-corp
 segment. corp-hq-trex, being disarmed (`default_agents: false`), is the safe
 first user of the window: the XOR has nothing to exclude for it yet.
+
+**First brick built 2026-12-10 — the pinned mirror.**
+
+- **Provisioning segment `axprov0`** on dev45: a host-internal Linux bridge
+  (`bridge-ports none`, no host IP, IPv6 disabled via
+  `/etc/sysctl.d/90-axprov0-no-ipv6.conf`), the same pattern as `axlab0`. Subnet
+  `10.255.244.0/24`. This is the segment the future window-leg attaches twins to.
+- **`lab-mirror` VM (vmid 105)** cloned from `img-debian-12-cloud` (620):
+  dual-homed on `axlab0` (mgmt, `10.255.240.12`) and `axprov0` (serve,
+  `10.255.244.10`), **no corp NIC** (confirmed absent from the vmbr0 inventory).
+  Mgmt key in `~/.axrange/lab-pki/lab-mirror.key`; managed via the dev45 guest
+  agent (not in the jump allowlist).
+- **The repo:** a signed partial Debian mirror — the 173-package dependency
+  closure of corp-hq-trex's install set (bind9, dnsutils, chrony, curl, nginx,
+  openssl, isc-dhcp-server, ldap-utils, sasl modules, samba, smbclient,
+  openssh-client, sshpass), 70 MB, built in a throwaway `debian:12` container on
+  ragx-dev and signed with a lab key (`B321B1C6C40BFCCC`; pubkey
+  `~/.axrange/lab-pki/lab-mirror-repo.asc` and `/srv/mirror/axr-lab-mirror.gpg`).
+  Served read-only by `python3 -m http.server` (systemd unit `axr-mirror`, bound
+  to `10.255.244.10:80`) off a 300 MB ext4 data disk (`scsi1`, label
+  `axrmirror`). No upstream — the mirror has no internet; it is pinned by
+  construction.
+- **Verified:** with its own stock Debian sources disabled, lab-mirror's apt did
+  a signature-checked `apt-get update` against the mirror and an offline
+  `apt-get install --download-only bind9` (fetched bind9 + deps). apt rejects
+  untrusted repos by default, so this confirms the lab key is trusted and the
+  offline path works.
+- **Still to build (the rest of D13):** the window-leg attach/detach as a `qm
+  set` hypervisor op; the window↔arm XOR gates (window-open gate + the arm-gate
+  in the D10 path and `o2control/containment.py`); the per-twin lock wiring; the
+  hypervisor-side timed expiry; and the twin-side `sources.list` + trusted-key
+  drop that the window installs. Until those exist, nothing attaches a twin to
+  `axprov0`, so the mirror is reachable by no twin yet.
 
 ## 9. Spikes
 

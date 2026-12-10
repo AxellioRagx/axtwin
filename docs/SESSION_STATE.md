@@ -39,9 +39,16 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
 
 - **Containment** (`docs/design/twin-egress-containment.md`): D3 (lab-mgmt + lab-proxy) live
   since 12-03; D1+D6 (sink uplink, VyOS host-only mgmt vnet) built 12-09; D5 (caldera-c2
-  box, per-twin C2 leg, agent filter `:8889`, Caldera locked down) live 12-09. **For
-  sign-off:** D4, D7–D12. D9 (baked images) is a hard dependency: twins can't install
-  packages under sink mode.
+  box, per-twin C2 leg, agent filter `:8889`, Caldera locked down) live 12-09.
+  **D13 (provisioning window): signed off 12-10** (§8.6), chosen over D9 as the package
+  strategy for getting app packages/real-app servers onto contained twins — a hypervisor-
+  enforced, XOR-interlocked window to a pinned mirror, fresh-twin-only (hardened against a
+  smart AI-aided adversary). **First brick built 12-10:** the pinned mirror — `axprov0`
+  host-internal segment (10.255.244.0/24) + `lab-mirror` VM 105 (dual-homed axlab0 mgmt .12 /
+  axprov0 serve .244.10, no corp NIC) serving a signed 173-pkg partial Debian repo via
+  python3 http.server; offline signature-checked install verified. Still to build: the
+  window-leg (`qm set`), the window↔arm XOR gates (+ arm-gate in the D10 path), the per-twin
+  lock, and the hypervisor-side expiry. **Still for sign-off:** D4, D7–D12.
 - **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
   - te `corp-hq-trex-f513b88d` completed in 33 min.
   - tfc `tfc-corp-hq-trex-f513b88d-55e425d2` (trex-only: 4 generators, 6 lines).
@@ -72,18 +79,22 @@ None. No half-edited code.
 
 ## Next steps (ordered)
 
-1. **Morning check of `corp-hq-trex` capture:** gre-cap on SW-A, plus axquery on XPress-SW-Reader with
-   `--scope 10.78.0.0/16`. Then destroy it before EX-01: dev45 fits one large twin.
-2. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
-   throwaway twin (a `d1verify` redeploy), never `te-186106` or corp. Take a baseline
-   capture first.
-3. **D5 leftovers** (design §8.5, "Not done"):
-   - `firewall=1` on the C2 NIC (D7/S4);
-   - `exr` should read `attach-c2-leg`'s output instead of an explicit `server:`;
-   - `install-agent` has no teardown.
-4. **Sign-off round:** D4, D7–D12 (design §8.2). D9 first, because the catalog fails
-   `provision-app` without it.
-5. **Parked corp round trip:**
+1. **Finish D13 (the provisioning window), mirror is already built.** Remaining bricks
+   (design §8.6 "Still to build"): the window-leg attach/detach as a `qm set` hypervisor op
+   onto `axprov0`; the window↔arm XOR gates (window-open gate + the arm-gate in the D10 path
+   and `o2control/containment.py`); the per-twin lock wiring; the hypervisor-side timed
+   expiry; and the twin-side `sources.list` + trusted-key drop the window installs (key
+   `~/.axrange/lab-pki/lab-mirror-repo.asc`). Nothing attaches a twin to `axprov0` yet.
+2. **Then the real-app + TRex mix on `corp-hq-trex`** — the original goal: open a window,
+   redeploy with `tfc/default.yaml` (real personas + TRex) instead of `trex-only`, verify,
+   close the window. Blocked until step 1.
+3. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
+   throwaway twin, never `te-186106` or corp. Needs arming (D10 ← spike S6). Baseline first.
+4. **D5 leftovers** (design §8.5, "Not done"): `firewall=1` on the C2 NIC (D7/S4); `exr`
+   should read `attach-c2-leg`'s output instead of an explicit `server:`; `install-agent`
+   has no teardown.
+5. **Sign-off round:** D4, D7–D12 (design §8.2); D7←spike S4, D10←spike S6.
+6. **Parked corp round trip:**
    - v3f results (`~/.axrange/newcorp-rt/v3f-h1|v3f-h4/compare.txt`, 11-30) are unread and unrecorded;
    - the P1 traffic fixes are still open: Windows `command` personas, a PowerShell serve
      recipe, and exempting Kerberos/LDAP/RPC to the DC from `below_persona_floor`
