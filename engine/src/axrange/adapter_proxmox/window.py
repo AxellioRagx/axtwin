@@ -1,0 +1,186 @@
+"""The D13 provisioning-window leg (docs/design/twin-egress-containment.md §8.6).
+
+Under D1 a contained twin has no route to a package mirror, so its VMs cannot
+`apt install` the servers a real-app traffic mix needs. D13's answer is a
+short, hypervisor-gated **egress window** to the pinned lab mirror (the first
+brick, `lab-mirror` on `axprov0` at `10.255.244.10`), opened before the twin is
+ever armed and closed before it is.
+
+This module is the ADAPTER-SIDE, pure-render half, modelled line-for-line on
+`adapter_proxmox/c2.py` (the CALDERA box's twin legs, D5): no Proxmox calls, no
+state -- just the shell an attach/detach runs on the guest, and the NIC helpers
+the orchestrator uses to pick a free index. The XOR interlock and the live
+`qm set` / state wiring live in `o2control/window.py` and the exr arm path.
+
+TWO PIECES, as §8.6's "still to build" lists them:
+
+  * **The router leg.** Opening the window = attach one `axprov0` NIC to the
+    twin's EDGE ROUTER (the VM that already runs the egress engine,
+    `egress_render.EGRESS_ENGINE`) with `qm set`, then flip that engine to
+    `provision` + `mode: cidrs` pinned to the mirror prefix. The existing
+    egress machine then masquerades the twin LAN -> mirror out this leg, exactly
+    as it used to masquerade LAN -> corp WAN -- D13 reuses that machine rather
+    than building a second egress path. `render_window_leg_script` brings the
+    hotplugged NIC up on `axprov0`, refuses an address another leg already
+    holds (two twins must never share the provisioning L2), and proves it can
+    reach the mirror before returning `AXR_WIN_OK`.
+  * **The twin-side apt pin.** Every data-plane VM that installs packages needs
+    `apt` pointed at the mirror and the mirror's signing key trusted.
+    `render_mirror_sources_script` drops the keyring and a single
+    `signed-by=` source; `apt` rejects an untrusted repo by default, so a
+    poisoned or spoofed mirror cannot deliver unsigned code even with the leg
+    up (§8.6, honest residual: the mirror is a trust anchor).
+
+Why this is a leg on `axprov0` and not an engine bridge: `axprov0` is NOT an
+`is_engine_bridge` (adapter_proxmox/containment.py) -- a data-plane NIC on it is
+exactly what R2's guard refuses. The window leg is the SANCTIONED, transient
+exception to R2, which is why it exists only while the hypervisor has attached
+it and the XOR says the twin is not armed. Nothing here attaches anything; it
+renders the scripts the gated orchestrator runs.
+
+The generic NIC helpers (`free_nic_index`, `nic_on_bridge`, `nic_mac`) are the
+same shape the C2 legs use, so they are REUSED from `c2.py` (LES-037) rather
+than copied.
+"""
+from __future__ import annotations
+
+import ipaddress
+import shlex
+
+from axrange.adapter_proxmox.c2 import (  # noqa: F401  (reuse, LES-037)
+    free_nic_index,
+    nic_mac,
+    nic_on_bridge,
+)
+
+#: The host-internal provisioning bridge (the first brick, §8.6). No physical
+#: port, no host IP, IPv6 off -- the same pattern as `axlab0`, and like it NOT
+#: an engine bridge (a data-plane NIC on it is the R2 exception D13 sanctions).
+AXPROV_BRIDGE = "axprov0"
+
+#: The pinned mirror's address on `axprov0` and the provisioning subnet.
+MIRROR_IP = "10.255.244.10"
+AXPROV_SUBNET = "10.255.244.0/24"
+
+#: Debian suite + component the lab mirror serves (the 173-package closure).
+MIRROR_SUITE = "bookworm"
+MIRROR_COMPONENT = "main"
+
+#: Where the twin-side apt pin lands. The keyring path matches what the mirror
+#: build and the 2026-12-10 verification used.
+MIRROR_KEYRING = "/etc/apt/keyrings/axr-lab-mirror.gpg"
+MIRROR_SOURCES_LIST = "/etc/apt/sources.list.d/axr-mirror.list"
+
+
+def window_iface(twin_token: str) -> str:
+    """The leg's interface name on the router: `wp` + a twin token (<= 15 chars,
+    the Linux IFNAMSIZ limit `c2_iface` also respects). `wp` = window/prov."""
+    return f"wp{twin_token}"[:15]
+
+
+def window_netplan_path(twin_token: str) -> str:
+    return f"/etc/netplan/62-axr-window-{twin_token}.yaml"
+
+
+def render_window_leg_script(
+    *, twin_token: str, mac: str, win_ip: str, prefix: int,
+    mirror_ip: str = MIRROR_IP,
+) -> str:
+    """Shell run on the twin's EDGE ROUTER (as root, via the guest agent) when
+    the window opens: refuse an address another leg already holds, write the
+    leg's netplan file on `axprov0`, rename the hotplugged NIC, apply, and PROVE
+    it reaches the mirror before returning. Prints `AXR_WIN_OK`,
+    `AXR_WIN_CONFLICT <iface>`, or `AXR_WIN_FAIL ...`.
+
+    The leg carries only the connected `axprov0` route (the mirror is on the
+    same L2) -- NO default route out of it, so the router cannot use this leg as
+    a general WAN. Pinning egress to the mirror prefix is the egress engine's
+    job (`provision` + `mode: cidrs`), flipped separately by the orchestrator;
+    this script only makes the mirror reachable on the leg.
+    """
+    net = ipaddress.ip_network(f"{win_ip}/{prefix}", strict=False)
+    iface = window_iface(twin_token)
+    yaml = (
+        "# D13 provisioning-window leg (twin-egress-containment §8.6),\n"
+        "# written by axrange open-window; removed by close-window.\n"
+        "network:\n"
+        "  version: 2\n"
+        "  ethernets:\n"
+        f"    {iface}:\n"
+        f'      match: {{macaddress: "{mac}"}}\n'
+        f"      set-name: {iface}\n"
+        "      dhcp4: false\n"
+        "      dhcp6: false\n"
+        "      accept-ra: false\n"
+        "      link-local: []\n"
+        f"      addresses: [{win_ip}/{prefix}]\n"
+    )
+    path = window_netplan_path(twin_token)
+    return f"""set -e
+held=$(ip -4 -o addr show to {shlex.quote(str(net))} | awk '{{print $2}}' | grep -vx {shlex.quote(iface)} | head -1)
+if [ -n "$held" ]; then echo "AXR_WIN_CONFLICT $held"; exit 0; fi
+umask 077
+cat > {shlex.quote(path)} <<'AXR_WIN_EOF'
+{yaml}AXR_WIN_EOF
+udevadm trigger --action=add --subsystem-match=net
+udevadm settle --timeout=10 || true
+netplan apply 2>&1 | grep -v openvswitch || true
+ok=
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  ip -4 -o addr show dev {shlex.quote(iface)} 2>/dev/null | grep -q " {win_ip}/" && {{ ok=1; break; }}
+  sleep 1
+done
+[ -n "$ok" ] || {{ echo "AXR_WIN_FAIL no {win_ip} on {iface}"; ip -br addr; exit 1; }}
+for i in 1 2 3 4 5; do
+  if curl -fsS --max-time 5 http://{mirror_ip}/dists/{MIRROR_SUITE}/InRelease >/dev/null 2>&1; then
+    echo AXR_WIN_OK; exit 0
+  fi
+  sleep 2
+done
+echo "AXR_WIN_FAIL mirror {mirror_ip} unreachable from {iface}"; exit 1
+"""
+
+
+def render_window_unleg_script(twin_token: str) -> str:
+    """Shell run on the router before its leg NIC is removed: drop the leg's
+    netplan file and flush its address. Prints `AXR_WIN_GONE`. Idempotent -- a
+    leg that was never fully up still tears down cleanly."""
+    iface = window_iface(twin_token)
+    return f"""rm -f {shlex.quote(window_netplan_path(twin_token))}
+ip -4 addr flush dev {shlex.quote(iface)} 2>/dev/null || true
+netplan apply 2>&1 | grep -v openvswitch || true
+echo AXR_WIN_GONE
+"""
+
+
+def render_mirror_sources_script(keyring_b64: str, *, mirror_ip: str = MIRROR_IP) -> str:
+    """Shell run on each data-plane VM that installs packages during the window:
+    drop the mirror's signing key (base64 of the binary keyring, so the
+    transport carries no armor-parsing step) and a single `signed-by=` apt
+    source, then `apt-get update` to PROVE the signature verifies. Prints
+    `AXR_WIN_SRC_OK` or fails loud.
+
+    `signed-by=` scopes trust to THIS key for THIS repo only; combined with
+    apt's default refusal of an unsigned repo, a spoofed mirror on the
+    provisioning L2 cannot inject a package (§8.6)."""
+    return f"""set -e
+umask 022
+mkdir -p /etc/apt/keyrings
+printf %s {shlex.quote(keyring_b64)} | base64 -d > {shlex.quote(MIRROR_KEYRING)}
+cat > {shlex.quote(MIRROR_SOURCES_LIST)} <<'AXR_WIN_SRC_EOF'
+# D13 provisioning window -- pinned lab mirror (twin-egress-containment §8.6).
+deb [signed-by={MIRROR_KEYRING}] http://{mirror_ip}/ {MIRROR_SUITE} {MIRROR_COMPONENT}
+AXR_WIN_SRC_EOF
+apt-get update -o Dir::Etc::sourcelist={shlex.quote(MIRROR_SOURCES_LIST)} \\
+  -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
+echo AXR_WIN_SRC_OK
+"""
+
+
+def render_mirror_sources_teardown_script() -> str:
+    """Shell run on each data-plane VM when the window closes: remove the apt
+    source and the trusted key, so a destroyed window leaves no path to the
+    mirror even if the leg were somehow reattached. Prints `AXR_WIN_SRC_GONE`."""
+    return f"""rm -f {shlex.quote(MIRROR_SOURCES_LIST)} {shlex.quote(MIRROR_KEYRING)}
+echo AXR_WIN_SRC_GONE
+"""

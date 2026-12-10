@@ -19,7 +19,10 @@
   stand up the mirror"). Being built first-brick-first: **the pinned mirror is
   built and live on dev45 (2026-12-10, §8.6 "First brick built")** — `axprov0`
   segment + `lab-mirror` VM (105) serving a signed 173-package repo, offline-
-  verified. The leg/XOR/arm-gate/expiry pieces still follow.
+  verified. **Second brick, 2026-12-10 (§8.6 "Second brick"): the leg primitive
+  and the XOR gate logic are written and unit-tested** (`adapter_proxmox/
+  window.py`, `o2control/window.py`); live `qm set` wiring, the exr arm-path
+  activation, the hypervisor-side expiry and the CLI still follow.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -634,12 +637,50 @@ first user of the window: the XOR has nothing to exclude for it yet.
   `apt-get install --download-only bind9` (fetched bind9 + deps). apt rejects
   untrusted repos by default, so this confirms the lab key is trusted and the
   offline path works.
-- **Still to build (the rest of D13):** the window-leg attach/detach as a `qm
-  set` hypervisor op; the window↔arm XOR gates (window-open gate + the arm-gate
-  in the D10 path and `o2control/containment.py`); the per-twin lock wiring; the
-  hypervisor-side timed expiry; and the twin-side `sources.list` + trusted-key
-  drop that the window installs. Until those exist, nothing attaches a twin to
-  `axprov0`, so the mirror is reachable by no twin yet.
+**Second brick built 2026-12-10 — the leg primitive and the XOR gate logic.**
+
+The pure, unit-tested halves (no live Proxmox/guest calls yet — the same
+render-only posture the C2 legs and `egress_live` ship as), modelled on
+`adapter_proxmox/c2.py` and sitting beside `o2control/containment.py`:
+
+- **`adapter_proxmox/window.py` — the leg render.** `render_window_leg_script`
+  brings a hotplugged `axprov0` NIC up on the twin's **edge router** (the VM
+  that already runs the egress engine), refuses an address another leg holds,
+  and proves it reaches the mirror's signed `InRelease` before returning
+  `AXR_WIN_OK`. The leg carries **no default route** — pinning egress to the
+  mirror prefix stays the egress engine's job (`provision` + `mode: cidrs`), so
+  D13 reuses that machine rather than building a second egress path.
+  `render_window_unleg_script` tears the leg down idempotently.
+  `render_mirror_sources_script` is the twin-side apt pin: it drops the mirror's
+  signing key and one `signed-by=` source and runs `apt-get update` to prove the
+  signature verifies (apt refuses an unsigned repo by default, so a spoofed
+  mirror on the provisioning L2 cannot inject a package). The generic NIC
+  helpers are reused from `c2.py`, not copied (LES-037).
+- **`o2control/window.py` — the XOR decision core.** `armed_ground_truth` reads
+  both `armed_now` (a non-destroyed `exr` adversary plant) and `ever_armed`
+  (any such plant, destroyed included) from `state.db` — the same scan
+  `exercise._check_no_live_host_overlap` already does, no new schema.
+  `window_open_ground_truth` reads a `window` marker co-located on the twin's
+  `configure-router` row (beside `egress_live`'s `egress_phase`).
+  `window_open_gate` refuses a twin that is armed now **or ever armed** (the
+  fresh-twin-only lifecycle rule — a once-armed twin is contaminated and must be
+  destroyed, never re-provisioned). `arm_gate` refuses while a window is open or
+  the router egress is not verified `measure`. Both gates **fail closed** (an
+  unreadable state denies the transition). `xor_lock` is the per-twin
+  serialization — a `StateStore` lease keyed on the twin (`d13-xor-<twin>`),
+  held across a transition so a window-open and an arm cannot interleave their
+  check-then-act (no TOCTOU). Tests: `test_window_leg.py`,
+  `test_window_xor.py` (29 cases).
+
+- **Still to build (the rest of D13):** the live `qm set` leg attach/detach
+  (adapter op keyed on the state store, host-table allow in lockstep) driving
+  the render above; **activation** — wiring `arm_gate` into the exr adversary
+  branch (`o2control/exercise.py`) and both transitions through `xor_lock`, with
+  the exr test suite updated for the gated path; the hypervisor-side timed
+  expiry (a PVE-side detach, never an in-guest timer); and the operator CLI
+  (`te window open|close|status`, modelled on `te egress`). Until the live
+  attach exists, nothing puts a NIC on `axprov0`, so the mirror is reachable by
+  no twin yet.
 
 ## 9. Spikes
 
