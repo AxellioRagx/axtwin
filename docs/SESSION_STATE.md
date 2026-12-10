@@ -4,10 +4,10 @@
 start (`/catchup`). Keep it under 8 KB and about NOW. A stale handoff is worse than none,
 because it will be believed. Earlier handoffs: docs/handoffs/<YYYY-MM>.md. -->
 
-**Last updated:** 2026-12-10 · **Branch:** `wip/design-platforms-canvas`. `origin/<branch>`,
-`master` and `origin/master` are all at `3e4848c` (the trafficgen T14–T17a gate). Local is
-**23 commits ahead, unpushed** (containment D1/D3/D5/D6, lab-proxy, Caldera lockdown, EX-01,
-this guide). Rule: commit locally, push only when asked. Previous handoff (2026-11-29, corp
+**Last updated:** 2026-12-10 · **Branch:** `wip/design-platforms-canvas`, **pushed** to origin
+(2026-12-10, at the user's request) with containment D1/D3/D5/D6, lab-proxy, Caldera
+lockdown, EX-01 and the lab-proxy guide. `master` and `origin/master` stay at `3e4848c` (the
+trafficgen T14–T17a gate): the branch is not merged. Rule: commit locally, push only when asked. Previous handoff (2026-11-29, corp
 round trip): `docs/handoffs/2026-11.md`. Nothing between 11-30 and 12-09 was handed off.
 That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress containment.
 
