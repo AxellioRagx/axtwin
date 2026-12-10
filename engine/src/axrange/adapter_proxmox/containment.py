@@ -94,8 +94,20 @@ MGMT_IFACE_GLOBS = ("tem*",)
 #: data-plane NIC must never land on it (R2).
 LAB_IFACE_GLOBS = ("axlab*",)
 
+#: The D13 provisioning fabric (§8.6): the host-internal bridge `axprov0`, no
+#: physical port, no host IP, where the pinned mirror sits and a twin's window
+#: leg attaches. Contained exactly like the lab fabric -- the host drops input
+#: from it and forwards nothing into/out of it, and holds no IPv6 on it -- so a
+#: twin on the provisioning L2 can reach ONLY the mirror (its own L2 peer),
+#: never the hypervisor and never off the segment. Router<->mirror traffic is
+#: L2 inside the bridge, so it never hits these host hooks; the window leg's
+#: reachability is gated by the NIC existing (attach/detach), not by this table.
+#: NOT an engine bridge: a data-plane NIC lands here only as D13's sanctioned,
+#: hypervisor-gated window-leg exception (R2).
+PROV_IFACE_GLOBS = ("axprov*",)
+
 #: Every interface glob the host table and the sysctls cover.
-HOST_CONTAIN_GLOBS = ENGINE_IFACE_GLOBS + LAB_IFACE_GLOBS
+HOST_CONTAIN_GLOBS = ENGINE_IFACE_GLOBS + LAB_IFACE_GLOBS + PROV_IFACE_GLOBS
 
 NFT_TABLE = "axr_contain"
 

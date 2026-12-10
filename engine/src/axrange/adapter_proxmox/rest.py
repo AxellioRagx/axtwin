@@ -1333,6 +1333,40 @@ exit 0
         self.client.request("PUT", cfg_path, body={"delete": nic})
         return "removed"
 
+    def schedule_window_expiry(
+        self, *, node: str, vmid: int, nic: str, twin_token: str, seconds: int,
+    ) -> str:
+        """Arm a node-side transient timer that detaches the leg NIC in
+        `seconds` (§8.6 control 4 -- the expiry lives on the hypervisor, never
+        in the guest). Runs on the node over SSH, like the host-containment
+        apply. Returns 'scheduled'."""
+        from axrange.adapter_proxmox.ssh import run_ssh
+        from axrange.adapter_proxmox.window import render_window_expiry_cmd
+
+        cmd = render_window_expiry_cmd(
+            vmid=int(vmid), nic=str(nic), twin_token=twin_token, seconds=int(seconds),
+        )
+        out = run_ssh(self.cfg, cmd, timeout_s=30, host_override=node) or ""
+        if "AXR_WIN_EXP_SCHEDULED" not in out:
+            raise AdapterError(
+                f"schedule-window-expiry: the node timer did not arm "
+                f"(no marker; output: {out[-200:]!r})",
+                error_class="window-expiry-failed",
+            )
+        return "scheduled"
+
+    def cancel_window_expiry(self, *, node: str, twin_token: str) -> str:
+        """Cancel a pending node-side expiry timer (an explicit close beat it).
+        Idempotent. Returns 'cancelled'."""
+        from axrange.adapter_proxmox.ssh import run_ssh
+        from axrange.adapter_proxmox.window import render_window_expiry_cancel_cmd
+
+        run_ssh(
+            self.cfg, render_window_expiry_cancel_cmd(twin_token),
+            timeout_s=30, host_override=node,
+        )
+        return "cancelled"
+
     def op_attach_vm_to_switch_port(
         self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext
     ) -> dict[str, Any]:

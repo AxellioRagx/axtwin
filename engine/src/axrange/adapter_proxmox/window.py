@@ -184,3 +184,49 @@ def render_mirror_sources_teardown_script() -> str:
     return f"""rm -f {shlex.quote(MIRROR_SOURCES_LIST)} {shlex.quote(MIRROR_KEYRING)}
 echo AXR_WIN_SRC_GONE
 """
+
+
+# ---------------------------------------------------------------------------
+# Hypervisor-side timed expiry (§8.6 control 4): the deadline is enforced ON
+# THE NODE, never in the guest -- an in-guest systemd timer is maskable by a
+# root agent and so worthless here. A transient `systemd-run` timer on the
+# hypervisor runs `qm set <vmid> --delete <nic>` at the deadline, detaching the
+# leg with no cooperation from (and no reachability to) the twin. A node reboot
+# drops the transient timer, but it also stops every VM and nothing re-attaches
+# a leg on boot, so expiry fails safe (leg gone) either way.
+# ---------------------------------------------------------------------------
+def window_expiry_unit(twin_token: str) -> str:
+    """The node-side transient unit name for a twin's expiry timer."""
+    return f"axr-window-expiry-{twin_token}"
+
+
+def render_window_expiry_cmd(
+    *, vmid: int, nic: str, twin_token: str, seconds: int,
+    qm_path: str = "/usr/sbin/qm",
+) -> str:
+    """Node shell: schedule a one-shot detach of the leg NIC in `seconds`.
+    Clears any prior timer of the same name first (a re-open re-arms cleanly),
+    then `systemd-run`s a transient timer that runs `qm set <vmid> --delete
+    <nic>` at the deadline. Prints `AXR_WIN_EXP_SCHEDULED`."""
+    unit = window_expiry_unit(twin_token)
+    u = shlex.quote(unit)
+    return (
+        f"systemctl stop {u}.timer {u}.service 2>/dev/null || true\n"
+        f"systemctl reset-failed {u}.timer {u}.service 2>/dev/null || true\n"
+        f"systemd-run --unit={u} --on-active={int(seconds)}s "
+        f"--timer-property=AccuracySec=1s "
+        f"{shlex.quote(qm_path)} set {int(vmid)} --delete {shlex.quote(str(nic))}\n"
+        "echo AXR_WIN_EXP_SCHEDULED\n"
+    )
+
+
+def render_window_expiry_cancel_cmd(twin_token: str) -> str:
+    """Node shell: cancel a pending expiry timer (an explicit close got there
+    first). Idempotent -- a timer already gone is fine. Prints
+    `AXR_WIN_EXP_CANCELLED`."""
+    u = shlex.quote(window_expiry_unit(twin_token))
+    return (
+        f"systemctl stop {u}.timer {u}.service 2>/dev/null || true\n"
+        f"systemctl reset-failed {u}.timer {u}.service 2>/dev/null || true\n"
+        "echo AXR_WIN_EXP_CANCELLED\n"
+    )

@@ -424,6 +424,24 @@ def test_lab_mgmt_bridge_is_contained_but_not_an_engine_bridge():
     assert not is_engine_bridge("axlab0")
 
 
+def test_provisioning_bridge_is_contained_but_not_an_engine_bridge():
+    """D13 (§8.6): the provisioning fabric (`axprov*`, where the mirror sits and
+    the window leg attaches) gets the host table and the sysctls like the lab
+    fabric -- the host holds no IPv6 on it, drops input from it, forwards
+    nothing into/out of it -- but it is NOT an engine bridge: a data-plane NIC
+    lands there only as the sanctioned, hypervisor-gated window-leg exception."""
+    from axrange.adapter_proxmox.containment import (
+        PROV_IFACE_GLOBS, is_engine_bridge, render_host_containment_nft,
+        render_host_containment_script)
+
+    assert PROV_IFACE_GLOBS == ("axprov*",)
+    assert '"axprov*"' in render_host_containment_nft()
+    assert "/sys/class/net/axprov*" in render_host_containment_script()
+    assert not is_engine_bridge("axprov0")
+    # still no corp bridge named anywhere
+    assert "vmbr" not in render_host_containment_nft()
+
+
 def test_apply_fails_closed_when_containment_does_not_install(monkeypatch):
     import axrange.adapter_proxmox.ssh as ssh_mod
 

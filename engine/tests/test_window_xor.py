@@ -148,6 +148,8 @@ class _FakeWindowBackend:
     def __init__(self):
         self.attached = []
         self.detached = []
+        self.scheduled = []
+        self.cancelled = []
 
     def attach_window_leg(self, **kw):
         self.attached.append(kw)
@@ -160,6 +162,14 @@ class _FakeWindowBackend:
     def detach_window_leg(self, **kw):
         self.detached.append(kw)
         return "removed"
+
+    def schedule_window_expiry(self, **kw):
+        self.scheduled.append(kw)
+        return "scheduled"
+
+    def cancel_window_expiry(self, **kw):
+        self.cancelled.append(kw)
+        return "cancelled"
 
 
 # ---- armed ground truth -----------------------------------------------------
@@ -397,3 +407,37 @@ def test_open_then_arm_is_refused_end_to_end():
     open_window(st, TWIN, backend=be, node="dev45")
     v = arm_gate(st, TWIN, egress_contained=True)
     assert not v.allowed and "window is OPEN" in v.why
+
+
+# ---- hypervisor-side expiry wiring ------------------------------------------
+def test_open_window_arms_expiry_and_records_deadline():
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    res = open_window(
+        st, TWIN, backend=be, node="dev45", expire_seconds=3600, now="2026-12-10T12:00:00Z",
+    )
+    assert len(be.scheduled) == 1
+    assert be.scheduled[0]["vmid"] == 5551 and be.scheduled[0]["seconds"] == 3600
+    assert be.scheduled[0]["nic"] == "net3"
+    # the operator-facing deadline is recorded on the marker, 1h out
+    assert res.expires_at == "2026-12-10T13:00:00Z"
+    assert window_open_ground_truth(st, TWIN).expires_at == "2026-12-10T13:00:00Z"
+
+
+def test_open_window_without_expire_seconds_arms_no_timer():
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    open_window(st, TWIN, backend=be, node="dev45")
+    assert be.scheduled == []
+
+
+def test_close_window_cancels_pending_expiry():
+    st = _FakeStore()
+    marker = window_marker(open=True, leg_iface="wpabc")
+    _add_twin_with_router(st, vmid=5551, window=marker)
+    be = _FakeWindowBackend()
+    close_window(st, TWIN, backend=be, node="dev45")
+    assert len(be.cancelled) == 1 and be.cancelled[0]["twin_token"] == twin_leg_token(TWIN)
+    assert be.detached[0]["vmid"] == 5551

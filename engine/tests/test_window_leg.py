@@ -215,3 +215,72 @@ def test_detach_window_leg_absent_is_noop(monkeypatch):
     status = backend.detach_window_leg(node="dev45", vmid=5551, twin_token="abc12345")
     assert status == "absent"
     assert not [c for c in client.calls if c[0] == "PUT"]
+
+
+# ---- hypervisor-side expiry render + scheduling -----------------------------
+def test_expiry_cmd_schedules_node_side_detach():
+    s = window.render_window_expiry_cmd(vmid=5551, nic="net3", twin_token="abc12345", seconds=3600)
+    # a transient node timer that runs qm set --delete at the deadline
+    assert "systemd-run --unit=axr-window-expiry-abc12345 --on-active=3600s" in s
+    assert "set 5551 --delete net3" in s
+    # pre-cleans any prior timer of the same name so a re-open re-arms
+    assert "systemctl stop axr-window-expiry-abc12345.timer" in s
+    assert "AXR_WIN_EXP_SCHEDULED" in s
+    # the timer is on the node, not in the guest: no netplan / in-guest bits
+    assert "netplan" not in s
+
+
+def test_expiry_cancel_cmd_is_idempotent():
+    s = window.render_window_expiry_cancel_cmd("abc12345")
+    assert "systemctl stop axr-window-expiry-abc12345.timer" in s
+    assert "AXR_WIN_EXP_CANCELLED" in s
+
+
+def test_expiry_unit_name_is_per_twin():
+    assert window.window_expiry_unit("a") != window.window_expiry_unit("b")
+    assert window.window_expiry_unit("abc12345") == "axr-window-expiry-abc12345"
+
+
+class _FakeSSH:
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def __call__(self, _cfg, cmd, *, timeout_s=0, host_override=None, **_k):
+        self.calls.append((cmd, host_override))
+        return self.reply
+
+
+def test_schedule_window_expiry_runs_on_the_node(monkeypatch):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    fake = _FakeSSH("AXR_WIN_EXP_SCHEDULED\n")
+    monkeypatch.setattr(ssh_mod, "run_ssh", fake)
+    backend = RestBackend(AdapterConfig(), client=_FakeClient())
+    status = backend.schedule_window_expiry(
+        node="dev45", vmid=5551, nic="net3", twin_token="abc12345", seconds=3600,
+    )
+    assert status == "scheduled"
+    assert fake.calls and fake.calls[0][1] == "dev45"  # ran on the node
+    assert "systemd-run" in fake.calls[0][0]
+
+
+def test_schedule_window_expiry_loud_on_missing_marker(monkeypatch):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    monkeypatch.setattr(ssh_mod, "run_ssh", _FakeSSH(""))  # no marker
+    backend = RestBackend(AdapterConfig(), client=_FakeClient())
+    with pytest.raises(AdapterError) as ei:
+        backend.schedule_window_expiry(
+            node="dev45", vmid=5551, nic="net3", twin_token="abc12345", seconds=60,
+        )
+    assert ei.value.error_class == "window-expiry-failed"
+
+
+def test_cancel_window_expiry_runs_on_the_node(monkeypatch):
+    import axrange.adapter_proxmox.ssh as ssh_mod
+
+    fake = _FakeSSH("AXR_WIN_EXP_CANCELLED\n")
+    monkeypatch.setattr(ssh_mod, "run_ssh", fake)
+    backend = RestBackend(AdapterConfig(), client=_FakeClient())
+    assert backend.cancel_window_expiry(node="dev45", twin_token="abc12345") == "cancelled"
+    assert fake.calls[0][1] == "dev45"

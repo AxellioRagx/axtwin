@@ -335,21 +335,38 @@ def _resolve_router(store: Any, twin: str) -> tuple[Any, int, str]:
     return cr_row, int(vmid), str(plan_id)
 
 
+def _expiry_stamp(seconds: int, now: Optional[str]) -> str:
+    """ISO deadline `seconds` from `now` (or wall-clock now) -- the marker's
+    operator-facing `expires_at`, parallel to the node-side timer's fire time."""
+    base = (
+        _dt.datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+        if now else _dt.datetime.now(_dt.timezone.utc)
+    )
+    return (base + _dt.timedelta(seconds=int(seconds))).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def open_window(
     store: Any, twin: str, *, backend: Any, node: str,
     win_ip: Optional[str] = None, prefix: int = 24,
-    mirror_ip: Optional[str] = None, expires_at: Optional[str] = None,
-    now: Optional[str] = None, timeout_s: int = 180,
+    mirror_ip: Optional[str] = None, expire_seconds: Optional[int] = None,
+    expires_at: Optional[str] = None, now: Optional[str] = None, timeout_s: int = 180,
 ) -> WindowOpenResult:
     """Open a provisioning window on `twin`: under the per-twin XOR lock, pass
     the window-open gate (never-armed), attach the `axprov0` leg to the router
-    (`backend.attach_window_leg`), and record the open `window` marker. Fail
-    loud (`WindowError`) if the gate refuses or the attach fails -- and on
-    failure the marker is NOT written, so the record never claims a window that
-    did not actually open."""
+    (`backend.attach_window_leg`), arm the hypervisor-side expiry timer (when
+    `expire_seconds` is given), and record the open `window` marker. Fail loud
+    (`WindowError`) if the gate refuses or the attach fails -- and on failure
+    the marker is NOT written, so the record never claims a window that did not
+    actually open. The expiry is armed BEFORE the marker is written, so a window
+    recorded open always has its deadline already set on the node (a crash after
+    attach but before arming expiry fails closed: the leg is up but unrecorded,
+    which no reader treats as a clean window)."""
     cr_row, vmid, plan_id = _resolve_router(store, twin)
     token = twin_leg_token(twin)
     ip = win_ip or default_window_ip(twin)
+    deadline = expires_at
+    if expire_seconds is not None and deadline is None:
+        deadline = _expiry_stamp(expire_seconds, now)
     with xor_lock(store, twin, f"window-open:{twin}"):
         gate = window_open_gate(store, twin)
         if not gate.allowed:
@@ -361,13 +378,18 @@ def open_window(
         if mirror_ip is not None:
             kwargs["mirror_ip"] = mirror_ip
         res = backend.attach_window_leg(**kwargs)
+        if expire_seconds is not None:
+            backend.schedule_window_expiry(
+                node=node, vmid=vmid, nic=res.get("win_nic"), twin_token=token,
+                seconds=int(expire_seconds),
+            )
         marker = window_marker(
-            open=True, leg_iface=res.get("win_iface"), expires_at=expires_at, now=now,
+            open=True, leg_iface=res.get("win_iface"), expires_at=deadline, now=now,
         )
         store.merge_op_outputs(twin, cr_row.op_id, {"window": marker})
     return WindowOpenResult(
         twin=twin, leg_iface=res.get("win_iface") or "", win_ip=res.get("win_ip") or ip,
-        win_nic=res.get("win_nic") or "", expires_at=expires_at,
+        win_nic=res.get("win_nic") or "", expires_at=deadline,
     )
 
 
@@ -375,15 +397,18 @@ def close_window(
     store: Any, twin: str, *, backend: Any, node: str, now: Optional[str] = None,
     timeout_s: int = 60,
 ) -> str:
-    """Close the window on `twin`: under the XOR lock, detach the leg
-    (`backend.detach_window_leg`, idempotent) and record the closed marker.
-    Always allowed -- closing can only move toward the safe corner. The marker
-    is written AFTER the detach, so a crash mid-close leaves the record saying
-    'open' (fail closed: a reader then still treats the twin as not-safe-to-arm
-    until a clean close lands)."""
+    """Close the window on `twin`: under the XOR lock, cancel any pending
+    node-side expiry timer, detach the leg (`backend.detach_window_leg`,
+    idempotent) and record the closed marker. Always allowed -- closing can only
+    move toward the safe corner. The marker is written AFTER the detach, so a
+    crash mid-close leaves the record saying 'open' (fail closed: a reader then
+    still treats the twin as not-safe-to-arm until a clean close lands)."""
     cr_row, vmid, _plan_id = _resolve_router(store, twin)
     token = twin_leg_token(twin)
     with xor_lock(store, twin, f"window-close:{twin}"):
+        cancel = getattr(backend, "cancel_window_expiry", None)
+        if cancel is not None:
+            cancel(node=node, twin_token=token)
         status = backend.detach_window_leg(
             node=node, vmid=vmid, twin_token=token, timeout_s=timeout_s,
         )

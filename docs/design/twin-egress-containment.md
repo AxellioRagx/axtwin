@@ -26,8 +26,9 @@
   built and unit-tested.** **Fourth brick, 2026-12-10 (§8.6 "Fourth brick"): the
   arm gate is activated in `apply_exercise` — planting an adversary now runs
   under the XOR lock and is refused on an open window or an uncontained twin.**
-  The hypervisor-side expiry, the `axprov0` host-table allow and the CLI still
-  follow.
+  **Fifth brick, 2026-12-10 (§8.6 "Fifth brick"): the hypervisor-side expiry
+  timer and the `axprov0` host-table containment are built and unit-tested.**
+  Only the operator CLI still follows.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -719,13 +720,39 @@ refusal, contained allow, no-posture allow, activity-only not gated); the full
 exr suite is green (66), and the combined window/exercise/containment/adapter
 suites pass (397).
 
-- **Still to build (the rest of D13):** the hypervisor-side timed expiry (a
-  PVE-side detach, never an in-guest timer); the host-table allow for `axprov0`
-  in lockstep (isolate the provisioning L2 from the host, as `axlab0` already
-  is); and the operator CLI (`te window open|close|status`, modelled on `te
-  egress`) — the only surface that will open a window on a live twin. Until the
-  CLI lands, `open_window`/`close_window` are reachable only in-process, so no
-  operator path opens a window yet.
+**Fifth brick built 2026-12-10 — hypervisor-side expiry and the `axprov0`
+host-table containment.**
+
+- **Expiry (control 4, enforced on the node, never in-guest).**
+  `RestBackend.schedule_window_expiry` arms a transient `systemd-run` timer ON
+  THE HYPERVISOR (over SSH, like the host-containment apply) that runs `qm set
+  <vmid> --delete <nic>` at the deadline — a root agent inside the twin cannot
+  mask a timer that lives on the node. `open_window` arms it (when
+  `expire_seconds` is given) right after the attach and before writing the
+  marker, and records the ISO deadline on the marker; `close_window` cancels it
+  (`cancel_window_expiry`) before detaching. A node reboot drops the transient
+  timer, but it also stops every VM and nothing re-attaches a leg on boot, so
+  expiry fails safe either way. The renderers (`render_window_expiry_cmd` /
+  `_cancel_cmd`) are pure and unit-tested; the scheduling is tested with a fake
+  node-SSH runner.
+- **`axprov0` host-table containment.** `adapter_proxmox/containment.py` now
+  covers the provisioning fabric (`PROV_IFACE_GLOBS = ("axprov*",)`) in
+  `HOST_CONTAIN_GLOBS` exactly like the lab fabric: the host holds no IPv6 on
+  it, drops anything new from it toward the host, and forwards nothing into/out
+  of it. A twin on the provisioning L2 can reach ONLY the mirror (its own L2
+  peer), never the hypervisor and never off-segment. Router↔mirror traffic is
+  L2 inside the bridge, so it never hits these host hooks — the window leg's
+  reachability stays gated by the NIC existing (attach/detach), and this table
+  is the isolation around it. `axprov0` is still NOT an `is_engine_bridge` (a
+  data-plane NIC lands there only as the sanctioned window-leg exception). Tests
+  in `test_egress_containment.py`.
+- Suites green: window/exercise/containment/adapter (115 + 292 across the two
+  runs).
+
+- **Still to build (the rest of D13):** the operator CLI (`te window
+  open|close|status`, modelled on `te egress`) — the only surface that will open
+  a window on a live twin. Until the CLI lands, `open_window`/`close_window` are
+  reachable only in-process, so no operator path opens a window yet.
 
 ## 9. Spikes
 
