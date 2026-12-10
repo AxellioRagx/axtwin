@@ -30,6 +30,9 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   core-1/2) still had a NIC on `vmbr0`, so starting them would have put a twin on corp.
   `te destroy` cascaded tfc → tap → te: 36 resources removed, 0 left. The only warnings were
   persona stops on VMs that were already off. Log: `~/.axrange/dc-baseline-ad-destroy.log`.
+- **Then destroyed `d1verify-92893307`** (`te-07f5f5` + tap; user: "destroy any running twins").
+  16 resources removed, 0 left; its C2 leg on caldera-c2 went with it. Log:
+  `~/.axrange/d1verify-destroy.log`.
 
 ## Current state
 
@@ -38,12 +41,14 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   box, per-twin C2 leg, agent filter `:8889`, Caldera locked down) live 12-09. **For
   sign-off:** D4, D7–D12. D9 (baked images) is a hard dependency: twins can't install
   packages under sink mode.
-- **dev45, checked 2026-12-10 after the destroy:**
-  - The only twin is **`d1verify-92893307`** (`te-07f5f5`: web01, core-1, agg-1, sink; running
-    since 12-09) + its tap. caldera-c2 has its C2 leg (`net1` on `tevfc4b1`).
-  - Standing lab running: XPress-SW-A/B, o2-host, caldera-c2, lab-proxy, ragx-dev.
-  - No `te-`/`tfc-` VM has a NIC on `vmbr0`. Load average is ~20, mostly the XPress nodes.
-  - `dc-baseline-ad-76da5655` (+ tap + tfc) destroyed 12-10; redeploy fresh when needed.
+- **dev45, checked 2026-12-10 after both destroys: no twins.**
+  - No `te-`/`tfc-`/`exr-` VMs, and no deploy in `state.db` is anything but `destroyed`.
+  - SDN holds only the o2 capture net (`o2zbe2d1`/`o2v7dc98`), and there are no OVS bridges.
+  - caldera-c2 has only its lab leg (`net0` on `axlab0`).
+  - Standing lab running: XPress-SW-A/B, o2-host, caldera-c2, lab-proxy, ragx-dev. Load
+    average is ~20, mostly the XPress nodes.
+  - Destroyed 12-10: `dc-baseline-ad-76da5655` (+ tap + tfc) and `d1verify-92893307` (+ tap).
+    Redeploy fresh when needed.
   - All `new-corp*` deploys destroyed: `new-corp-v3-5ca31f59` on 11-30, `new-corp-v3-0393c93e` (v3f) on 12-02.
 - **Console:** nothing listening on :8080. `~/work/axtwin-canvas` is gone, and serve now runs
   from `~/work/axtwin` (start or restart only when asked; memory has the recipe).
@@ -59,8 +64,8 @@ None. No half-edited code.
 
 ## Next steps (ordered)
 
-1. **dev45 has room again** (only the small `d1verify` twin is up). It fits one large twin.
-   Decide whether EX-01 reuses `d1verify` or gets a fresh redeploy.
+1. **dev45 is empty of twins.** Deploy a fresh throwaway twin for EX-01: `d1verify` again,
+   with an adversary agent, so it gets a C2 leg. dev45 fits one large twin.
 2. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
    throwaway twin (a `d1verify` redeploy), never `te-186106` or corp. Take a baseline
    capture first.
