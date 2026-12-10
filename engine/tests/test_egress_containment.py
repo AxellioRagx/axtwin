@@ -338,6 +338,84 @@ def test_d6_mgmt_leg_never_reaches_the_published_inventory(tmp_path):
     assert (edge.kind or "") == "router"
 
 
+def _exec_twin_into_store(raw: dict, tmp_path, dep: str):
+    """Plan `raw`, execute it into a real StateStore with a fake adapter, and
+    return the (open) store -- the caller closes it. Records enough ops for
+    `build_twin_inventory` and the topological containment reader."""
+    from axrange.planner import Executor, StateStore
+
+    class _Fake:
+        _vmid = 600000
+
+        def run(self, op, resolved_inputs, ctx):
+            if op.op_name == "clone-vm":
+                self._vmid += 1
+                return {"vmid": self._vmid}
+            if op.op_name == "create-vnet":
+                return {"vnet_id": "tev" + (op.scope.get("net") or "x")[:5]}
+            return {}
+
+    plan = _plan_twin(raw)
+    ctx = ClusterContext.single_node("px1", sensor_transport_ip="10.255.255.10")
+    store = StateStore(str(tmp_path / "state.db"))
+    store.create_deploy(
+        deploy_id=dep, scenario_id=plan.scenario_id,
+        scenario_version=plan.scenario_version, scenario_schema_version=1,
+        plan_id=plan.plan_id, ir_hash=plan.ir_hash, placement=plan.placement, tier="te",
+    )
+    fake = _Fake()
+    ex = Executor(plan, store, fake, ctx, config_backend=fake, deploy_id=dep,
+                  sleep_fn=lambda _: None)
+    ex.persist_plan()
+    assert ex.run().succeeded
+    return store
+
+
+def test_d1_topological_containment_resolves_edge_and_verdict(tmp_path):
+    """Post-D1 a contained twin carries NO `egress` op input (the planner nulls
+    `measure`), so the shared containment reader must find the edge router and
+    report contained from TOPOLOGY alone -- the bug the D13 window dry-run
+    surfaced live (2026-12-10). `_resolve_router`/`egress_live`/the arm+tap
+    gate all go through this path."""
+    from axrange.o2control.containment import (
+        _router_op_and_vmid, _topology, containment_verdict,
+    )
+    from axrange.planner.opview import op_fields
+
+    store = _exec_twin_into_store(_with_sink(TWIN), tmp_path, "d1-top")
+    try:
+        crs = [op_fields(o) for o in store.ops_for_deploy("d1-top")
+               if op_fields(o)[0] == "configure-router"]
+        assert crs and all("egress" not in (ins or {}) for _n, _s, ins, _o in crs)
+
+        edge, contained, any_router = _topology(store, "d1-top")
+        assert edge is not None and edge.host_id == "edge" and contained and any_router
+
+        cr, host, vmid = _router_op_and_vmid(store, "d1-top")
+        assert host == "edge" and isinstance(vmid, int)
+
+        verdict = containment_verdict(store, "d1-top")  # no ga: structural read
+        assert verdict is not None and verdict.contained is True
+    finally:
+        store.close()
+
+
+def test_d1_sinkless_single_router_twin_is_structurally_contained(tmp_path):
+    """A routered twin with no sink still plans (no default route, nothing
+    leaves) -- the lone router is its edge and the verdict is contained, with
+    no guest read."""
+    from axrange.o2control.containment import _topology, containment_verdict
+
+    store = _exec_twin_into_store(TWIN, tmp_path, "d1-sinkless")
+    try:
+        edge, contained, any_router = _topology(store, "d1-sinkless")
+        assert any_router and edge is not None and edge.host_id == "edge" and contained
+        verdict = containment_verdict(store, "d1-sinkless")
+        assert verdict is not None and verdict.contained is True
+    finally:
+        store.close()
+
+
 def test_d6_mgmt_subnet_steps_past_a_twin_segment():
     from axrange.planner.uplink import mgmt_subnet
 

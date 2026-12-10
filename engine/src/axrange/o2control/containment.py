@@ -120,10 +120,61 @@ def _parse_show(text: str) -> dict[str, str]:
     return out
 
 
+def _is_sink_role(role: Any) -> bool:
+    """True for the external-world roles a router's way out points at
+    (`planner.uplink._SINK_ROLES`): `sink`, `internet-sink`,
+    `internet-sink-<n>`."""
+    r = str(role or "").strip().lower()
+    return r in ("sink", "internet-sink") or r.startswith("internet-sink-")
+
+
+def _topology(store: Any, deploy_id: str) -> tuple[Any, bool, bool]:
+    """D1 topological containment facts, read from the twin inventory
+    (`build_twin_inventory` -- the same recorded op rows everything else
+    scans, LES-037):
+
+      * the EDGE router -- a `kind: router` host with a leg on a segment a
+        sink node is also on (`planner.uplink`'s definition of an edge
+        router); for a single-router twin, that lone router;
+      * `contained` -- there IS a router, NONE carries a synthetic WAN
+        (`__wan__`) leg, and an edge router was found.
+
+    Since twin-egress-containment D1 a contained twin's only way off-twin is
+    its sink and its routers hold no host-bridge/WAN leg, so the planner stops
+    emitting the `egress` op input (`pass1_emit` nulls `measure`, refuses
+    `provision`). Containment is then STRUCTURAL -- readable here without any
+    in-guest phase engine (the engine path in this module's docstring is the
+    pre-D1 shape). Returns `(edge_host_or_None, contained, any_router)`."""
+    from axrange.planner.inventory import build_twin_inventory
+
+    inv = build_twin_inventory(store, deploy_id)
+    routers = [h for h in inv.hosts if str(h.kind or "").lower() == "router"]
+    sink_segs = {
+        n.net_id
+        for h in inv.hosts
+        if _is_sink_role(h.role) or _is_sink_role(h.role_baseline)
+        for n in h.nets
+        if n.net_id
+    }
+    router_has_wan = any(n.external for r in routers for n in r.nets)
+    edge = next((r for r in routers if any(n.net_id in sink_segs for n in r.nets)), None)
+    if edge is None and len(routers) == 1:
+        edge = routers[0]
+    contained = bool(routers) and not router_has_wan and edge is not None
+    return edge, contained, bool(routers)
+
+
 def _router_op_and_vmid(store: Any, deploy_id: str) -> tuple[Any, str, int]:
-    """The declaring `configure-router` row, its host, and that host's VM id
+    """The edge `configure-router` row, its host, and that host's VM id
     (from the host's `clone-vm` outputs -- the persisted `configure-router`
-    inputs never carry the runtime-resolved `vmid`)."""
+    inputs never carry the runtime-resolved `vmid`).
+
+    Finds the router two ways, in order:
+      1. a `configure-router` op carrying an `egress` input -- the pre-D1
+         DECLARED posture the in-guest phase engine reads/flips;
+      2. the D1 TOPOLOGICAL edge router (`_topology`) -- since D1 the posture
+         is the absence of a WAN uplink, not an op input, so this is the only
+         way to find the router on a twin deployed after D1."""
     from axrange.planner.opview import op_fields
 
     get_deploy = getattr(store, "get_deploy", None)
@@ -137,22 +188,37 @@ def _router_op_and_vmid(store: Any, deploy_id: str) -> tuple[Any, str, int]:
     ops = store.ops_for_deploy(deploy_id)
     cr_row = None
     host: Optional[str] = None
+    # (1) DECLARED egress input -- first router wins (the block is twin-level).
     for op in ops:
         name, scope, inputs, _out = op_fields(op)
         if name == "configure-router" and isinstance(inputs.get("egress"), dict):
             cr_row, host = op, scope.get("host")
             break
+    # (2) D1 TOPOLOGICAL edge router.
+    if cr_row is None:
+        try:
+            edge, _contained, _any = _topology(store, deploy_id)
+        except Exception:  # noqa: BLE001 -- inventory unreadable: fail closed to "no router"
+            edge = None
+        if edge is not None:
+            host = edge.host_id
+            for op in ops:
+                name, scope, _inp, _out = op_fields(op)
+                if name == "configure-router" and scope.get("host") == host:
+                    cr_row = op
+                    break
     if cr_row is None or not host:
         raise ContainmentError(
-            f"deploy {deploy_id}: no router carries an `egress:` posture -- this twin "
-            "declares no containment, so there is no phase to read or flip"
+            f"deploy {deploy_id}: no router to read or flip -- the twin declares no "
+            "`egress:` posture and has no sink-uplinked edge router (nothing is "
+            "contained here)"
         )
     status = getattr(cr_row, "status", None)
     if str(getattr(status, "value", status)).lower() != "completed":
         raise ContainmentError(
             f"deploy {deploy_id}: configure-router[{host}] has not completed "
-            f"(status {getattr(status, 'value', status)}) -- the egress engine is not "
-            "installed on the router yet; finish the deploy first"
+            f"(status {getattr(status, 'value', status)}) -- the router is not "
+            "configured yet; finish the deploy first"
         )
     for op in ops:
         name, scope, _inp, out = op_fields(op)
@@ -324,13 +390,32 @@ def containment_verdict(
     on the router row) and the verdict: any failure to read is NOT contained
     -- an unknown phase is not a contained one.
 
-    `ga` or `ga_factory` (called only when there IS a posture, so a caller
-    need not build a guest agent -- or read the posture itself -- for the
-    common undeclared twin, S10)."""
+    `ga` or `ga_factory` (called only when there IS a DECLARED posture, so a
+    caller need not build a guest agent -- or read the posture itself -- for
+    the common undeclared twin, S10). The D1 TOPOLOGICAL case needs no guest
+    agent: containment there is structural (no WAN uplink), read offline."""
     from axrange.planner.egress import egress_posture_from_ops
 
     posture = egress_posture_from_ops(store.ops_for_deploy(deploy_id))
     if posture is None:
+        # No DECLARED (pre-D1) posture. Since twin-egress-containment D1,
+        # containment is TOPOLOGICAL: a twin whose edge router routes only to
+        # its sink and carries no WAN leg is contained STRUCTURALLY -- there
+        # is no in-guest phase engine to read. Report that directly, with no
+        # guest agent. Only a POSITIVE verdict is added here: an uncontained
+        # or routerless twin still returns None (nothing to gate), byte-for-
+        # byte as before -- LES-213, a config that never opted in must not
+        # newly refuse.
+        try:
+            _edge, contained, _any = _topology(store, deploy_id)
+        except Exception:  # noqa: BLE001 -- inventory read failure: fall back to "no posture"
+            return None
+        if contained:
+            return ContainmentVerdict(
+                deploy_id=deploy_id, contained=True,
+                why="contained by topology (edge router routes only to the twin "
+                    "sink; no WAN uplink) -- twin-egress-containment D1",
+            )
         return None
     try:
         if ga is None:

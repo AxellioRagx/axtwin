@@ -494,7 +494,9 @@ def test_te_egress_refuses_a_twin_with_no_posture(tmp_path, capsys):
     store.close()
     args = build_parser().parse_args(["te", "egress", "--show", "d1", "--db", str(db)])
     assert climain.cmd_te_egress(args, ga=_FakeGA()) == 1
-    assert "declares no containment" in capsys.readouterr().err
+    # Post-D1 wording: no declared `egress:` input AND no sink-uplinked edge
+    # router (the topological fallback finds nothing) -> still refuses.
+    assert "nothing is contained here" in capsys.readouterr().err
 
 
 def test_gate_passes_after_te_egress_without_allow_uncontained(egress_db, monkeypatch, capsys):
