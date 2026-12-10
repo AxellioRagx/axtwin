@@ -29,8 +29,15 @@
   **Fifth brick, 2026-12-10 (§8.6 "Fifth brick"): the hypervisor-side expiry
   timer and the `axprov0` host-table containment are built and unit-tested.**
   **Sixth brick, 2026-12-10 (§8.6 "Sixth brick"): the `te window
-  open|close|status` CLI — D13 is code-complete.** Next is a live dry-run on
-  `corp-hq-trex`.
+  open|close|status` CLI — D13 is code-complete.** **Live window dry-run passed
+  2026-12-10 (§8.6 "Live window dry-run")** on a throwaway contained twin
+  (`d13-winverify`): open → leg up + router→mirror http 200 + expiry armed + XOR
+  refused arming; close → clean teardown. It surfaced and fixed two bugs: the
+  shared containment reader keyed on the pre-D1 `egress` op input the planner no
+  longer emits (edge router + "contained" now read from topology), and the
+  window marker read/write disagreed on which op row holds it. Next is **part
+  C** — make the window actually route the LAN to the mirror and install the
+  real personas (edge forwarding + per-host apt pin + install driver).
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -770,10 +777,46 @@ fake adapter backend. The full touched set is green (window/exercise/containment
 adapter/corp-twin/CLI: 386 across the runs).
 
 **D13 is now code-complete** (mirror + leg render + XOR gates + live attach/detach
-+ arm-gate activation + hypervisor expiry + `axprov0` containment + CLI). Next is
-a live dry-run on `corp-hq-trex` — the disarmed twin that is the safe first user
-(the XOR has nothing to exclude for it yet): open a window, redeploy its real
-personas off the mirror, close, verify `measure`.
++ arm-gate activation + hypervisor expiry + `axprov0` containment + CLI).
+
+**Live window dry-run — passed 2026-12-10, after fixing two bugs it surfaced.**
+Ran against `d13-winverify`, a throwaway minimal contained twin (one Debian `gw`
+router + bare sink + host, `phase: measure`, no installs, so it deploys clean
+under D1). `te window open` → the `axprov0` leg (`net2` on `gw`) came up at
+`10.255.244.54`, the router reached the pinned mirror's signed `InRelease`
+(http 200), the hypervisor-side expiry timer armed (`axr-window-expiry-*.timer`,
+30 min), the marker recorded, `status` read OPEN, and **the XOR refused arming**
+(`arm_gate.allowed=False`). `te window close` → leg, in-guest address and timer
+all removed; `status` closed. Twin then destroyed (9 resources, 0 left).
+
+The dry-run caught — and this build fixed — a gap D13's unit tests could not,
+because their fakes seed an `egress` op input real post-D1 deploys lack:
+1. **The resolver keyed on a dead signal.** Since **D1** containment is
+   topological (`configure-router` `uplink: sink`, no `egress` op input —
+   `pass1_emit` nulls `measure`). But `_router_op_and_vmid`/`egress_live`/
+   `containment_verdict` (and so `_resolve_router` and the arm gate) found the
+   router only by that `egress` input, so `te window open` could not resolve any
+   post-D1 twin and the arm gate's containment check silently no-opped. Fixed:
+   resolve the edge router + "contained" from topology (`_topology`, reusing
+   `build_twin_inventory`) — the edge router is a `kind: router` host sharing a
+   segment with a sink (or the lone router), contained = a router with no
+   `__wan__` leg. Declared-egress path kept first; positive-only verdict so no
+   twin newly refuses (LES-213).
+2. **The marker read disagreed with the write.** `window_open_ground_truth`
+   read the marker off the egress-bearing op, but `open_window` wrote it on the
+   topological edge router — so `status` read closed and the XOR let arming
+   through. Fixed: the read selects the op by the same precedence as the write.
+
+A side effect of fix (1): `corp-hq-trex` (internet-sinks, no corp NIC, but never
+a declared `egress:` block) is now correctly read as topologically contained and
+is a resolvable window target.
+
+Next (part C) is the one still-missing piece for the real-app + TRex mix: the
+window does not yet route the twin LAN → mirror or install anything — `open`
+makes the mirror reachable **from the router** only (the leg carries no default
+route; `render_mirror_sources_script` and a redeploy driver are not yet wired).
+C = edge-router forwarding/route to the mirror prefix while the window is open +
+the per-host apt pin + the real-persona install driver, then teardown on close.
 
 ## 9. Spikes
 
