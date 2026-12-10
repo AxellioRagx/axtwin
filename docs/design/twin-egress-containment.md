@@ -234,7 +234,8 @@ another NIC does not shrink it; that is D11.
 ### 8.3 The management-plane leg, as built (D3, 2026-12-03)
 
 Config in `o2/lab-proxy/` (templates, `lab.env`, idempotent `provision.sh`
-run from ragx-dev). Secrets live only in `~/.axrange/lab-pki` (0700, never in
+run from ragx-dev). Operator guide (SSH and web access, authenticator enrolment by QR,
+user admin, troubleshooting): `o2/lab-proxy/README.md`. Secrets live only in `~/.axrange/lab-pki` (0700, never in
 the repo): the lab CA (key included), the proxy's server cert, the `ops`
 client cert (`ops.p12` plus its password), the jump account's TOTP seed, and
 copies of web users' seeds for enrollment (`web-<user>.totp`).

@@ -4,101 +4,98 @@
 start (`/catchup`). Keep it under 8 KB and about NOW. A stale handoff is worse than none,
 because it will be believed. Earlier handoffs: docs/handoffs/<YYYY-MM>.md. -->
 
-**Last updated:** 2026-11-29 · **Branch:** `wip/design-platforms-canvas`, pushed to origin
-through `a35ccff` (force-with-lease once, at the user's request, to replace 11 pre-rebase
-copies). Tag `imprint-v2-flows-first` (`677b4b5`) pushed. Rule unchanged: commit locally, push
-only when asked. Previous handoff (2026-11-20, pace-test): `docs/handoffs/2026-11.md`.
+**Last updated:** 2026-12-10 · **Branch:** `wip/design-platforms-canvas`. `origin/<branch>`,
+`master` and `origin/master` are all at `3e4848c` (the trafficgen T14–T17a gate). Local is
+**23 commits ahead, unpushed** (containment D1/D3/D5/D6, lab-proxy, Caldera lockdown, EX-01,
+this guide). Rule: commit locally, push only when asked. Previous handoff (2026-11-29, corp
+round trip): `docs/handoffs/2026-11.md`. Nothing between 11-30 and 12-09 was handed off.
+That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress containment.
 
 ## What this session did
 
-The corp round trip: ingest corp-apcn-reader → cast `new-corp` → deploy on dev45, tap XPress-SW-A
-→ recapture via XPress-SW-Reader → recast → compare, iterating on discovery. Topology converged
-(router tree, scope, gateways); roles did not (see open items). Then, at the user's direction,
-axquery's **dimension tables** (`/api/subnets/discover`, `/api/devices`, `/api/addresses`) were
-added — first applied after the flows (`new-corp-v2`, tag `imprint-v2-flows-first`), then
-**dimensions first** (site skeleton read before the flows, IR 1.9, `ingest --dimensions`):
-`new-corp-v3`; `/api/devices` then closed the router-tree gap (nested VM routers, NAT boxes).
-Also: canvas expanded-fold layout fix (`a35ccff`), deployed to the :8080 console.
+- `/catchup`: the 11-29 handoff was stale (deploys, console, push state). Reconciled and archived.
+- Wrote **`o2/lab-proxy/README.md`**, the containment operator guide. It covers the three
+  networks, the published endpoints, SSH through the jump (with a `ControlMaster` config),
+  web sign-in, phone authenticator enrolment by QR (`qrencode` + `otpauth://` URI, on ragx-dev)
+  or by manual key, user/operator admin, seed rotation, and troubleshooting. It is linked
+  from design §8.3 and `docs/OPERATIONS.md` §2.
+- Live checks (read-only, 2026-12-10, from ragx-dev):
+  - the jump reaches `:22` on .10/.11/.40/.43, and `fxadmin` key login works on XPress-SW-A and SW-B;
+  - a multiplexed master to the jump is reused by ProxyJump;
+  - `debian@o2-host` is refused (publickey), and caldera-c2 is not in `known_hosts`;
+  - all four web ports serve `/axr-auth/login`;
+  - the `ops` client cert passes the proxy (axquery then wants its own key).
 
 ## Current state
 
-- **dev45:** `new-corp-v3-5ca31f59` deployed, tap `tap-new-corp-v3-5ca31f59-64ba5ff0` (8
-  bindings, XPress-SW-A), tfc `tfc-new-corp-v3-5ca31f59-4dd81662` (18 assignments, traffic on
-  since ~19:17 UTC). `canvas-test-exp1` untouched (user: leave it). `new-corp` (v1) destroyed.
-- **Catalog only (not deployed; dev45 fits ONE such twin):** `new-corp` (v1, 10.76/16),
-  `new-corp-v2` (10.77/16), `new-corp-v3b` (10.79/16, has the router fix, ~1.5 h data). The
-  deployed `new-corp-v3` (10.78/16) was cast from 6 h BEFORE the router fix.
-- **Tests:** discovery 2553 pass / 1 skip; UI 1241 pass (66 files / 1258 on wip/canvas-issues);
-  UI typecheck has 3 pre-existing errors in `ui/test/canvas.trafficgen.model.test.ts`
-  (present before `a35ccff`). Engine: 4 failures from untracked `catalog/twins/*` folders
-  (pre-existing class).
-- **Console (:8080, pid 3938331)** serves `~/work/axtwin-canvas` (branch `wip/canvas-issues`).
-  That branch got ONLY the fold fix (cherry-pick `0589ab0`, pushed; the push also published two
-  local commits already there: `0a4a9a8` Caldera 5.3.0, `77de479` per-node agent controls).
-  UI rebuilt to `dist.new` and swapped; previous bundle in `ui/dist.bak-202611291948`.
+- **Containment** (`docs/design/twin-egress-containment.md`): D3 (lab-mgmt + lab-proxy) live
+  since 12-03; D1+D6 (sink uplink, VyOS host-only mgmt vnet) built 12-09; D5 (caldera-c2
+  box, per-twin C2 leg, agent filter `:8889`, Caldera locked down) live 12-09. **For
+  sign-off:** D4, D7–D12. D9 (baked images) is a hard dependency: twins can't install
+  packages under sink mode.
+- **Deploys** (local `~/.axrange/state.db`, not checked on dev45):
+  - `completed`: `d1verify-92893307` + tap (12-09); `dc-baseline-ad-76da5655` + tap + tfc (12-02).
+  - All `new-corp*` deploys destroyed: `new-corp-v3-5ca31f59` on 11-30, `new-corp-v3-0393c93e` (v3f) on 12-02.
+- **Console:** nothing listening on :8080. `~/work/axtwin-canvas` is gone, and serve now runs
+  from `~/work/axtwin` (start or restart only when asked; memory has the recipe).
+- **Tests:** not run this session. The counts in the archive predate 74 commits, so they are
+  **unverified**.
+- **Untracked (the user's, leave):** `catalog/twins/*` (22 folders + 2 canvas-test files),
+  `l3-switch-canvas-prompt.md`, and `ui/dist.bak-*`/`dist.old`/`dist.prev` (`ui/.gitignore` covers
+  only `dist/`).
 
 ## Work in progress / uncommitted
 
-- **Step 3 for v3, running in background** (each waits for the reader's index):
-  `~/.axrange/newcorp-rt/run-step3-v3.sh v3r-h1 <20:00> <21:00>` and `v3r-h4 <20:00> <00:00>`
-  (UTC 2026-11-29/30). Output in `~/.axrange/newcorp-rt/v3r-h1|v3r-h4/` (`compare.txt` = recast vs
-  `catalog/twins/new-corp-v3`). Results not read yet. v1 baseline: `~/.axrange/newcorp-rt/r2h4/`.
-- No half-edited code. Docs written for the user (claude.ai docs): "axquery Endpoints in Network
-  Discovery" and "Twin Traffic Generation: Coverage and Gaps".
+None. No half-edited code.
 
 ## Next steps (ordered)
 
-1. Read `v3r-h1`/`v3r-h4` `compare.txt`; compare against v1 (`r2h4`). Expect roles still short
-   (Windows ports unserved, Kerberos floor) — those are the P1 fixes below.
-2. When corp-apcn-reader retains ≥6 h again, re-ingest v3 with the router fix
-   (`~/.axrange/newcorp-rt/run-v3.sh`, check `/api/info` span first) and redeploy:
-   `~/.axrange/newcorp-rt/redeploy-as.sh new-corp-v3-5ca31f59 ~/.axrange/newcorp-rt/v3/cast new-corp-v3`.
-3. P1 traffic fixes (report "Twin Traffic Generation"): cast uses every `command` protocol
-   (`COMMAND_PROTO_PACKAGES` in `discovery/src/aximprint/synth/personas.py`); Windows cast
-   personas on `drive: command` (`engine/.../drivers/command_windows.py` exists); a PowerShell
-   serve recipe for Windows nodes (3389/7680/135); exempt Kerberos/LDAP/RPC to the DC from the
-   persona floor (`below_persona_floor`).
-4. Propagate this session's engine + discovery commits to `wip/canvas-issues` (or merge) so
-   console-driven casts/deploys get them — then a user-asked serve restart.
+1. **Confirm what is actually running on dev45** (`d1verify`, `dc-baseline-ad`) before
+   deploying anything. dev45 fits one large twin.
+2. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
+   throwaway twin (a `d1verify` redeploy), never `te-186106` or corp. Take a baseline
+   capture first.
+3. **D5 leftovers** (design §8.5, "Not done"):
+   - `firewall=1` on the C2 NIC (D7/S4);
+   - `exr` should read `attach-c2-leg`'s output instead of an explicit `server:`;
+   - `install-agent` has no teardown.
+4. **Sign-off round:** D4, D7–D12 (design §8.2). D9 first, because the catalog fails
+   `provision-app` without it.
+5. **Parked corp round trip:**
+   - v3f results (`~/.axrange/newcorp-rt/v3f-h1|v3f-h4/compare.txt`, 11-30) are unread and unrecorded;
+   - the P1 traffic fixes are still open: Windows `command` personas, a PowerShell serve
+     recipe, and exempting Kerberos/LDAP/RPC to the DC from `below_persona_floor`
+     (`discovery/src/aximprint/synth/personas.py`).
 
 ## Gotchas
 
-- **Sink addressing:** private `10.200.254.0/24` is always rediscovered as an internal /24
-  (step 3 casts move it to 10.201.254.0/24 "ANALYSIS ONLY"). (a) public stand-in addresses vs
-  (b) keep private and label it. User not decided.
-- **"10.78" site label** on relocated twins: canvas site key = two-octet prefix of the DEPLOYED
-  CIDR, so a relocated twin is one site. Proposed (not built): `TreeOptions.siteOf(segment)` from
-  `cast.segment_roster[].observed_cidr` in `CanvasPage`.
-- Closed-fold chevron (▸) — left off to keep collapsed rendering identical; user's call.
-- Drop our own lab GRE (10.80.72.52 → 10.255.251.x) from the corp source? It creates a phantom
-  segment (10.76.16 in v1). Changes step 1; not done.
-- Carried: merge of `wip/design-platforms-canvas`; 600 s pace clamp over-offering rare emits;
-  resolver recursion/forwarding not reproduced; serve auth mode `none` on 0.0.0.0;
-  `corp-apcn-reader-20261028` twin folder still invalid.
-
-## Mental model / gotchas
-
-- **corp-apcn-reader retention is HOURS, shrinking** (first_ts 13:56 → 16:56 UTC within 15 min on
-  2026-11-29; disk 80%; other people's test axquery instances on the box — don't touch). Always
-  check `/api/info` span and report hours actually ingested.
-- **XPress-SW-A's index holds 11 address-rewritten replicas** of twin traffic: always ingest step 3
-  with `--scope <twin /16>`.
-- **Dimension tables are current state**, not history (`firstSeen/lastSeen` = resident chunks).
-  `/api/devices` `relation: is` on a router trunk is polluted by routed hosts (merged-copy MAC
-  artifact) — use `interfaces[].ip` and self-only interfaces.
-- **Two checkouts:** `~/work/axtwin` (this branch, CLI runs) vs `~/work/axtwin-canvas` (console
-  serve, `wip/canvas-issues`) — engine/discovery differ (e.g. no apt-daily quiesce `c0c5b72`).
-- **Deploy gotchas fixed this session:** host segment shared by two routers needs an explicit
-  gateway (`89b277e`); hung boot `apt-daily` held the apt lock (`c0c5b72`); band personas took
-  linux OS (`642c403`). `te deploy` without `--fresh` resumes the last deploy.
-- Scripts in `~/.axrange/newcorp-rt/`: `run-v3.sh`, `run-step3-v3.sh`, `redeploy-as.sh OLD CAST NAME`,
-  `resume.sh`. Tap via `POST /api/taps` (CLI tap can't see lab sensors).
-- Carried: build `ui/` to `dist.new` and swap; engine changes need the serve restart (only when
-  asked); router legs — declare `gateway:`, leave legs unpinned.
+- **Lab access:** only via lab-proxy `10.80.72.15` (`o2/lab-proxy/README.md`).
+  - Web needs the TOTP sign-in (12 h, every port), the `ops` cert, or ragx-dev's IP.
+  - SSH: `-J jump@10.80.72.15`, key-only from ragx-dev, key + code elsewhere. The jump seed is
+    **shared**; rotating it re-enrols everyone.
+  - o2-host/caldera-c2: no verified SSH login, so use the guest agent (`qm guest exec 121|122`).
+- **Never put a lab VM NIC on `vmbr0`.** SW-A's snapshot `snap_20260722_autofs` still has it,
+  so re-bridge after any rollback.
+- **Lab hosts have no default route, DNS or apt.** Twins reach only caldera-c2 `:8889`, never `:8888`.
+- **Caldera credentials are generated** (`~/.axrange/lab-pki/caldera.env`): no `red/admin`. Re-apply
+  the box with `o2/caldera-c2/apply.sh`.
+- **After D1,** untracked twins declaring `egress: provision` (corp-tree, corp-twin-native) fail to
+  plan. `perimeter: wan` resolves to nothing: tap `<sink-seg>-perimeter` instead.
+- **corp-apcn-reader retention is hours.** Check the `/api/info` span first. Always ingest
+  XPress-SW-A step 3 with `--scope <twin /16>` (11 rewritten replicas in its index).
+- Carried, undecided:
+  - sink addressing for recasts (public stand-ins vs private + label);
+  - the "10.78" canvas site label on relocated twins;
+  - dropping the lab GRE (10.80.72.52 → 10.255.251.x) from the corp source;
+  - serve auth mode `none` on 0.0.0.0.
 
 ## Environment
 
-One venv `.venv/` (engine + discovery editable), node 22 for `ui/` (`npm ci`, not install). Live
-state `~/.axrange/` (targets `targets.yaml`, `state.db`, logs `new-corp-v3-*.log`, round-trip
-data `newcorp-rt/`). Corp source key helper `~/.axrange/newcorp-rt/env-corp.sh`; reader
-`env-xpr.sh`. dev45 API 10.80.76.108:8006; XPress-SW-A mgmt 10.80.72.43 (`fxadmin`).
+- One venv `.venv/` (engine + discovery editable); node 22 for `ui/` (`npm ci`, not install).
+- Live state is in `~/.axrange/`: `targets.yaml`, `state.db`, deploy logs, `newcorp-rt/`.
+- Lab secrets are only in `~/.axrange/lab-pki/` (0700).
+- Addresses:
+  - dev45 API `10.80.76.108:8006`;
+  - lab-proxy VM 130 (corp `.15` / lab `10.255.240.1`);
+  - o2-host 121 `.10`, caldera-c2 122 `.11`, XPress-SW-B 103 `.40`, XPress-SW-A 104 `.43`;
+  - orchestrator ragx-dev `10.80.72.52`.

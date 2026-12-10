@@ -31,6 +31,7 @@ import. The engine's API tests inject fake backends and never run the real
 | Named deploy targets, each with its state stores and protected deploys | `config/adapter.targets.example.yaml`, pointed at by `AXRANGE_TARGETS` |
 | Observability stack | `o2/observability.conf` (gitignored), from its example beside the compose files |
 | Image roots (manifests and bindings) | outside the checkout; `--images <root>` / `AXRANGE_IMAGES_ROOT`, the parent of `images/` |
+| The contained lab (lab-mgmt behind lab-proxy): SSH jump, web sign-in, authenticator enrolment, user admin | `o2/lab-proxy/README.md`; secrets only in `~/.axrange/lab-pki/` on the orchestrator |
 | Planner state DB and every other live-deploy artifact | with that deployment, `~/.axrange/state.db` by default; `--db` to choose |
 
 Environment variables the API and CLI read:
