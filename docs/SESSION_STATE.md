@@ -50,8 +50,10 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   - Destroyed 12-10: `dc-baseline-ad-76da5655` (+ tap + tfc) and `d1verify-92893307` (+ tap).
     Redeploy fresh when needed.
   - All `new-corp*` deploys destroyed: `new-corp-v3-5ca31f59` on 11-30, `new-corp-v3-0393c93e` (v3f) on 12-02.
-- **Console:** nothing listening on :8080. `~/work/axtwin-canvas` is gone, and serve now runs
-  from `~/work/axtwin` (start or restart only when asked; memory has the recipe).
+- **Console:** `axrange serve` on `0.0.0.0:8080` (API + `ui/dist`) restarted 2026-12-10 05:50 UTC
+  from `~/work/axtwin`, pid 403636. It had been down since the 2026-12-03 reboot. Auth mode is
+  `none` (as before, still undecided). The log is `~/.axrange/serve-8080.log`; the recipe is in
+  memory. Nothing restarts it after a reboot.
 - **Tests:** not run this session. The counts in the archive predate 74 commits, so they are
   **unverified**.
 - **Untracked (the user's, leave):** `catalog/twins/*` (22 folders + 2 canvas-test files),
