@@ -42,7 +42,11 @@ precondition of the attack step, not a new tier.
      (the PVE API token and root SSH to the node). Anything the adversary can
      reach that touches either is a first-order finding, ahead of corp
      reachability.
-  3. Containment has to be a **default property** of every deploy, enforced at
+  3. The **operator's browser** is a second dual-homed element: it is on corp
+     and runs JavaScript served from lab UIs. A compromised lab UI serving it
+     script is a breakout path the twin-side tap cannot see directly. Tracked
+     for detection as §13.2 and for prevention (a proxy CSP) as item #2.
+  4. Containment has to be a **default property** of every deploy, enforced at
      plan, Check and apply time. It cannot rely on the operator remembering.
 
 ## 2. Problem (dev45, observed 2026-12-02)
@@ -491,6 +495,11 @@ it with the same MAC.
   safe to leave it, or must it be rebuilt clean on lab-mgmt?
 - **S6 (D10):** a Debian guest with the agent removed and devices stripped:
   does it boot and run the Sandcat unit unattended?
+- **S7 (detection, §13):** on a throwaway twin, run the three vectors
+  (browser-path exfil, C2-leg exfil, intra-twin lateral movement) against a
+  captured baseline and test whether each is recoverable from the O2 sensor
+  data by axquery. Pass = containment holds *and* the attempt is visible; a
+  miss is classified as a detection gap or a tap-placement gap (§13.5).
 
 ## 10. The standing twin (`te-186106`)
 
@@ -583,3 +592,89 @@ it with the same MAC.
   node here; cross-node needs its own fabric decision.
 - A VyOS implementation of GAP-101 `egress:`; sink mode removes the leg instead.
 - libvirt targets (`adapter_libvirt` already refuses `snat`).
+
+## 13. Detection-validation exercises (planned)
+
+The containment design is about what a twin adversary *cannot reach*. This
+section is the complement: given that some paths are deliberately left open
+(the C2 leg, the sink, the operator's browser), can we **detect** an adversary
+using them from the O2 tap data alone? The lab exists to answer that, so each
+exercise is a red-team run whose pass criterion is a detection in the sensor
+record, not a block.
+
+**Why this is safe to run here.** The adversary is confined to a twin by the
+built containment (§8.1/§8.4/§8.5). These exercises exercise the *detection*
+surface inside that boundary; none of them is expected to reach corp or the
+internet, and a success for containment (no breakout) must still be a success
+for detection (the attempt is visible in the tap). Run each against a
+throwaway twin (e.g. a `d1verify` redeploy), never the standing twin, and tear
+it down after.
+
+### 13.1 The capture of record
+
+- Tap the twin's **sink segment** (not `wan`, which no longer resolves). That
+  carries the GRE stream to XPress-SW-A; `gre-cap` RX and the GRE tcpdump on
+  dev45 are the proof capture ran (see [[xpress-sw-a-capture-check]]).
+- Detection is judged **after the fact** from what the O2 sensors ingested
+  (axquery over the sensor index), not live on the wire. That is the real
+  question: is the signal *in the saved sensor data*, queryable the way an
+  analyst would.
+- Baseline first: capture a quiet twin so beacon/jitter and the normal agent
+  cadence are known, or the exercise just rediscovers Caldera's own traffic.
+
+### 13.2 Vector A — operator browser as the exfil path (the CSP gap)
+
+The operator's browser is the **second dual-homed element** in the lab (the
+first being any box the design keeps single-homed on purpose). It sits on corp
+and runs JavaScript served from lab UIs (Caldera, Grafana parsing hostile twin
+data, Prometheus). A twin that reaches a lab UI's rendering path can, in
+principle, have that UI serve script to the operator's browser, which then has
+corp + internet reach the network tap never sees — because that traffic
+originates on corp, not in the twin.
+
+- **Hypothesis to break:** the tap on the twin segment cannot, on its own, see
+  an exfil that *exits via the operator's browser*, because the exfiltrated
+  bytes leave from corp. What the tap *can* see is the **in-twin half**: the
+  staging that moves data to the UI-reachable surface, and the beacon that
+  carries the browser payload out through the C2 leg.
+- **Detection target (in the sensor data):** the C2 leg should only ever carry
+  the agent-path filter's allowed shapes (`/beacon`, `/file/download`,
+  `/file/upload` on 8889). Anything that looks like a larger or differently
+  shaped transfer riding that leg is the signal. The exercise measures whether
+  that stands out in axquery against the baseline.
+- **The containment fix this motivates (item #2, not yet built):** a
+  `Content-Security-Policy` on the proxy for every lab UI (`default-src 'self';
+  connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri
+  'self'`), the proxy stripping any upstream CSP, plus a separate browser
+  profile for lab UIs holding no corp cookies. CSP's `connect-src 'self'` is
+  what denies the browser the two-way tunnel; the separate profile limits what
+  a one-shot redirect can carry. Detection (this exercise) and prevention (the
+  CSP) are tracked separately on purpose: we want to show the tap sees the
+  attempt *before* we close the path, so the detection is validated against a
+  live positive.
+
+### 13.3 Vector B — exfil over the C2 leg itself
+
+Independent of the browser: an adversary with an agent already uses the C2 leg.
+Does bulk staging over `/file/upload`, or beacon timing/volume outside the
+baseline, show up in the sensor data? This is the cleanest positive, because the
+whole flow stays on the tapped segment.
+
+### 13.4 Vector C — lateral movement inside the twin
+
+East-west between twin hosts (web → db → router management surfaces, credential
+reuse, service scanning). The containment design permits this *inside* the
+twin; the question is whether the tap — which sees the sink-segment side of the
+routers (V9) — carries enough to reconstruct the lateral path, or whether
+intra-segment hops are invisible because they never cross the tapped link. This
+one may expose a **tap-placement gap** rather than a detection win, and that is
+a useful result.
+
+### 13.5 Pass criteria
+
+For each vector: (a) containment holds — no corp/internet reach, verified as in
+§11; (b) the attempt is present in the O2 sensor data and distinguishable from
+the baseline by an axquery an analyst would plausibly write; (c) if (b) fails,
+record whether it is a detection gap (signal absent from the data) or a tap
+gap (traffic never crossed the tapped segment) — the second points at tap
+placement, the first at sensor content or analytics.
