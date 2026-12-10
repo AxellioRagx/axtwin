@@ -14,8 +14,11 @@
   2026-12-09 ("move on to the data-plane leg", then "go ahead").
 - **D5 (the dedicated CALDERA box and its C2 legs): built and live on dev45,
   2026-12-09** (§8.5). User go-ahead 2026-12-09 ("go ahead with D5").
-- **Still for sign-off (§8.2):** D4, D7–D12. D9 (baked images) is now a hard dependency: a twin that
+- **Still for sign-off (§8.2):** D4, D7–D13. D9 (baked images) is now a hard dependency: a twin that
   installs packages at deploy time has no way to reach a package mirror.
+- **D13 (§8.6): proposed 2026-12-10**, the controlled-window alternative to D9 for getting packages
+  (and real-app servers) onto twin VMs under containment, hardened against a smart, AI-aided Caldera
+  adversary. Revises D1/R7/R11. Not built; awaiting sign-off.
 - **The old live twin:** `te-186106` (deployed before D1) is down; its plan
   cannot be resumed (the adapter refuses its `__wan__` legs and pre-D1
   router inputs). Redeploy fresh (§10 step 4).
@@ -48,6 +51,15 @@ precondition of the attack step, not a new tier.
      for detection as §13.2 and for prevention (a proxy CSP) as item #2.
   4. Containment has to be a **default property** of every deploy, enforced at
      plan, Check and apply time. It cannot rely on the operator remembering.
+  5. Any **controlled egress window** opened for provisioning is itself an
+     actuation target. Assume the adversary is not a dumb beacon but a smart,
+     AI-aided agent: given root on a twin host and the in-scope lateral path to
+     the router (§13.4), it would drive the window's own control from inside —
+     run the in-guest egress engine, raise a dormant NIC, mask an in-guest
+     expiry timer. A window enforced *in the guest* is therefore defeatable by
+     root in the guest. The window must be enforced **below the guest** (at the
+     hypervisor/fabric, where the twin has no credentials or route) and must
+     **never overlap an armed agent**. Tracked as D13 (§8.6).
 
 ## 2. Problem (dev45, observed 2026-12-02)
 
@@ -135,11 +147,11 @@ bridges and D11 asks where its management lives.
 | R4 | Every node is `management` or `data`; management deploys onto lab-mgmt; data never binds corp/lab; unclassifiable → refuse. | **[sign-off] D4** | plane follows from tier, fail-closed (§6) |
 | R5 | Only the proxy and the CALDERA box are dual-homed; forwarding off, default-deny per leg. | **[sign-off] D3/D5** | built with those boxes |
 | R6 | Dedicated CALDERA VM on lab-mgmt plus a tapped C2 segment; contacts bound to the C2 IP only; UI and Prometheus only via the proxy. | **[sign-off] D5** | `tap deploy` wires the C2 leg; Sandcat server URL = C2 IP |
-| R7 | Egress off for adversary twins; any real outbound is opt-in, non-corp, allowlisted, and never while an attacker role is armed. | **[sign-off] D9** (with D1) | default: no egress leg exists at all |
+| R7 | Egress off for adversary twins; any real outbound is opt-in, non-corp, allowlisted, and never while an attacker role is armed. | **[sign-off] D9** (with D1); **D13** for the controlled-window case | default: no egress leg exists at all; a window, if used, is hypervisor-gated and XOR with arm (D13) |
 | R8 | Dedicated physical substrate for adversary twins. | **[sign-off] D8**, restated (§7) | apply-time check: no engine or lab bridge has a physical port |
 | R9 | The adversary-facing box holds no privileges: no PVE/orchestration credentials, no API route, not the orchestrator. | **[sign-off] D5** | validator over the lab manifest, plus a live probe at deploy (spike S5) |
 | R10 | Attacker VMs without the guest agent, hardened device set; the PVE API/SSH never twin- or lab-reachable. | **[ship]** for the API/SSH reach (host table); **[sign-off] D10** for the agent and devices | |
-| R11 | Provision → cut egress → verify → arm. | **[sign-off] D10** | the engine's arm step (§6.3) |
+| R11 | Provision → cut egress → verify → arm. | **[sign-off] D10**; **D13** hardens the ordering into an interlock | the engine's arm step (§6.3); D13 makes window↔arm a hypervisor-enforced XOR, fresh-twin-only |
 | R12 | Dual-stack default-drop; log and alert on boundary events. | **[ship]** dual-stack host table with counted, logged drops, and IPv6 off on engine bridges; **[sign-off] D12** for alerting | |
 
 ## 6. Modes and placement
@@ -155,7 +167,10 @@ bridges and D11 asks where its management lives.
 - **Controlled egress (R7):** a per-twin egress vnet on a non-corp NIC/VLAN with
   default-deny and an allowlist, used only during provisioning (R11). dev45 has
   no known upstream on `nic1/2/3` today, so D9 recommends baking packages into
-  images rather than building this.
+  images rather than building this. **D13 (§8.6)** is the alternative: when a
+  window *is* used, it must be hypervisor-gated, XOR-interlocked with the armed
+  adversary, and opened only on a never-armed twin — because an in-guest egress
+  control is actuatable by a smart agent that reaches the router (§1.5, §13.4).
 
 ### 6.2 Management channel into the twin (the host backdoor)
 
@@ -230,6 +245,7 @@ another NIC does not shrink it; that is D11.
 | **D10** | **Attacker VMs (R10/R11).** The engine provisions over QGA, which installs the Sandcat unit **disabled**. Arm step: `qm set --agent 0` and strip unused devices (serial, spice/clipboard, virtiofs, balloon); verify no egress leg exists and the host table is live; then **restart**. The unit is enabled for that boot, so arming *is* the restart that removes the agent. After that, no QGA and no backdoor, by design. | Yes. Arming becomes a `tap`/`exr` step, not a `te` deploy step. |
 | **D11** | **Hypervisor management.** dev45's API/SSH stays on corp (nic0), behind host ACLs (allow corp only from ragx-dev and the proxy north leg). Moving it to lab-mgmt behind the jump needs a second host IP and a PVE cluster-network decision. | ACL now; relocation later. |
 | **D12** | **Boundary alerting (R12):** a small engine check (`axrange contain status`, also in `te info`) that reads the host-table counters, finds any `te-`/`tfc-`/`exr-` VM with a non-engine bridge, any engine bridge with `forwarding=1` or IPv6, and any SNAT rule, and exports them to Prometheus for an alert rule. | Yes, as one small read-only check. |
+| **D13** | **[sign-off] AI-aided-adversary provisioning window (§8.6), revises D1/R7/R11.** A twin may open a *provisioning egress window* to a package mirror (so deploy-time installs and real-app servers work under containment), but the window is enforced **below the guest** and is XOR-interlocked with the armed adversary. The window leg is a hypervisor NIC: attach/detach is a PVE operation the twin has no credentials for (R9/D5), and the host table (R12) drops it until attached. Arming physically detaches the leg; opening the window physically refuses the C2 leg — the interlock is the actual NIC set, not a flag, and the arm gate requires a verified-`measure` read-back (`o2control/containment.py`). The window opens only **human + MFA, out-of-band** via the proxy; nothing in the twin can trigger or request it. Expiry is a hypervisor-side timed detach, **never** an in-guest timer (a root agent masks that). `mode: cidrs` pins the leg to a single signed, pinned mirror. A window may open **only on a never-armed, freshly-cloned twin**; once armed, a twin is contaminated and **destroyed, never re-provisioned** (closes the dormant-implant path without having to prove absence of one). | Yes **if** you accept weakening D1 from "no egress leg ever exists" (structural) to "a leg may exist transiently, hypervisor-gated, XOR with arm, fresh-twin-only" (enforced mutual exclusion). It is the companion to D9: D9 avoids egress by baking; D13 permits a controlled window where baking is impractical. |
 
 ### 8.3 The management-plane leg, as built (D3, 2026-12-03)
 
@@ -466,6 +482,110 @@ it with the same MAC.
   read the te deploy's `attach-c2-leg` output.
 - An agent stays installed after its op is removed (install-agent has no
   teardown), and then beacons to nothing.
+
+### 8.6 The provisioning window vs a smart adversary (D13, proposed 2026-12-10)
+
+**Why this exists.** Under D1 a contained twin has no route to a package
+mirror, so its VMs cannot `apt install` the servers a real-app traffic mix
+needs (`bind9`, `nginx`, `chrony`, `curl`, `dnsutils`, `openssl`). D9 answers
+this by baking packages into images. D13 is the alternative answer: open a
+short, controlled **egress window** to a mirror during provisioning, then close
+it before the twin is ever armed. The two are companions — bake where you can,
+window where you cannot.
+
+**What already exists (do not rebuild).** The egress posture is a twin-level
+`egress:` block (`axrange.ir.schema.Egress`) with two phases rendered by
+`adapter_proxmox/egress_render.py` and flipped in-guest on the router by
+`/usr/local/sbin/axr-egress-phase.sh`:
+
+- `measure` — contained: drop everything forwarded to/from WAN, default-route
+  to the `role: sink` node. This is the fail-safe default (missing/unknown
+  phase → `measure`; a failed `provision` transition forces `measure` back on
+  before it errors; the state row is invalidated to not-contained *before* the
+  guest is touched, so a crash never leaves a stale `measure`).
+- `provision` — real egress: re-assert the LAN→WAN masquerade.
+- `mode: cidrs` restricts egress to an allowlist of prefixes instead of
+  `mode: default`. §6 capture scoring already refuses to score a window that
+  ran in `provision`.
+
+**The weakness D13 fixes.** That machine is enforced *in the router guest*. The
+router is a twin VM, and lateral movement to it is in-scope (§13.4). A smart,
+AI-aided Caldera agent that reaches the router does not defeat the interlock —
+it *becomes* what the interlock trusts: it runs the egress engine, raises a
+dormant NIC, rewrites the phase file, masks the expiry timer. An interlock a
+root agent can actuate is not an interlock. The agent's intelligence only
+matters where it can actuate; the fix is to make opening egress an operation it
+cannot perform even with root on every twin VM.
+
+**The control, enforced below the guest.**
+
+1. **The window leg is a hypervisor object, not a guest object.** Opening the
+   window = `qm set` to attach a mirror NIC + a fabric route; that needs PVE
+   credentials the twin does not hold (R9/D5), and the host table (R12) drops
+   the leg until it is actually attached. A root agent can raise interfaces that
+   *exist*; it cannot make the hypervisor wire a NIC to the mirror network.
+2. **The XOR is the actual NIC set, not a flag.** `armed` ⇒ the mirror NIC is
+   physically detached at PVE and has no host-table allow. `window-open` ⇒ PVE
+   will not attach the C2 leg and no Sandcat unit is planted. The two
+   transitions are gated by one per-twin lock (no TOCTOU), and each reads the
+   other's ground truth — the arm gate requires a verified-`measure` read-back
+   (`egress_live(…, "show").contained`), the window-open gate probes for any
+   adversary artifact (planted/running Sandcat, an attached C2 segment). Both
+   fail closed to `measure` + disarmed, so a crash mid-transition lands in the
+   safe corner, never "open and armed."
+3. **Human + MFA, out-of-band.** The window is opened by an operator through
+   the lab-proxy path (TOTP/MFA, built in D3) against the orchestrator, which
+   the twin has no route to. There is no API, file, or queue inside the twin
+   that can request or forge a window. An agent in the twin has no channel to
+   ask for the door.
+4. **Expiry lives at the hypervisor, never in-guest.** The deadline is a timed
+   PVE-side detach (or the fabric drops the leg), because an in-guest
+   systemd timer is maskable by root and so worthless here.
+5. **Mirror-only and signed.** `mode: cidrs` pins the leg to one mirror prefix;
+   the mirror serves only apt-signature-verified packages and is itself minimal
+   and pinned. Even a hypothetically-raised leg reaches one host and cannot
+   deliver unsigned code; D12 boundary alerting and the capture tap both watch
+   the window.
+
+**Why this beats an intelligent agent.** Because the XOR is enforced below the
+guest, **while the window is open the agent is provably not executing** (the arm
+gate guarantees Sandcat is not planted). There is never an instant when "agent
+running" and "egress reachable" coexist, so the agent's cleverness has no moment
+to act in. It cannot re-attach a NIC, and it cannot be alive during the only
+time a NIC is attached.
+
+**The persistence residual, and the lifecycle rule that closes it.** The move a
+smart agent would reach for is to survive an armed phase as a dormant implant
+and fire during a *later* window. You cannot prove absence of an implant on a
+once-compromised live host, so the answer is structural, not a probe: a window
+may open **only on a twin that has never been armed** — freshly-cloned, pristine
+images. Once armed, a twin is contaminated: it finishes its exercise and is
+**destroyed, never re-provisioned**. The lifecycle is one-way and matches the
+§13 ROE (throwaway twin, tear down after):
+
+```
+deploy fresh (clean images) → [optional provisioning window on pristine VMs]
+   → detach leg + verify measure → ARM → exercise → DESTROY
+                                   └──── no path back to a window ────┘
+```
+
+**Honest residuals.** The mirror is a trust anchor (poison it and you poison
+provisioning — mitigated by signed packages and a pinned, minimal mirror). The
+operator is in the loop (a smart adversary might try to manufacture a reason for
+a window — mitigated because the open is out-of-band, MFA'd, and a pre-arm
+lifecycle step, never driven by in-exercise telemetry). And D13 is a real
+weakening of D1's strongest claim: from "no egress leg ever exists" to "a leg
+may exist transiently, hypervisor-gated, XOR with arm, fresh-twin-only." That
+trade is the decision to sign off.
+
+**Build sketch (not built).** The arm gate and window-open gate land in the
+D10 arm path and in `o2control/containment.py` (beside `egress_live`); the
+per-twin lock and the phase read-back already exist there. The leg attach/detach
+and the timed expiry are adapter (`qm set`) operations keyed on the state
+store, with the host-table allow added/removed in lockstep. The mirror is a new
+pinned lab host (apt-cacher-ng or a static Debian mirror) on a non-corp
+segment. corp-hq-trex, being disarmed (`default_agents: false`), is the safe
+first user of the window: the XOR has nothing to exclude for it yet.
 
 ## 9. Spikes
 
