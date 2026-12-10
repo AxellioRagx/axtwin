@@ -332,6 +332,34 @@ def _add_te_egress(group):
     return p
 
 
+def _add_te_window(group):
+    """`te window open|close|status [TARGET]` -- the D13 provisioning egress
+    window (docs/design/twin-egress-containment.md §8.6). `open` attaches the
+    `axprov0` leg to the twin's router so it can reach the pinned mirror, under
+    the per-twin XOR lock and only on a never-armed twin; `close` detaches it;
+    `status` reads the window + armed posture. Deploy-scoped, like `egress`."""
+    p = group.add_parser(
+        "window",
+        help="Open/close/inspect a D13 provisioning egress window to the pinned mirror",
+    )
+    p.add_argument("window_action", choices=["open", "close", "status"],
+                   help="open the window (never-armed only), close it, or show status")
+    p.add_argument("target", nargs="?", metavar="[ID|TWIN]",
+                   help="Deploy id or twin/scenario name (default: most recent te deploy)")
+    p.add_argument("--seconds", type=int, default=3600,
+                   help="Hypervisor-side auto-expiry for `open`, in seconds; 0 disables "
+                        "(default: 3600)")
+    p.add_argument("--win-ip", default=None,
+                   help="Router-side address on the provisioning subnet (default: deterministic)")
+    p.add_argument("--db", default=_DEFAULT_DB_PATH,
+                   help=f"State-store DB path (default: {_DEFAULT_DB_PATH})")
+    p.add_argument("--adapter-config", default=None, help="Path to adapter.conf")
+    p.add_argument("--node", default=None, help="Override DEFAULT_NODE from adapter.conf")
+    p.add_argument("--json", action="store_true", help="Emit the result as JSON")
+    p.set_defaults(tier="te", verb="window")
+    return p
+
+
 def _add_te_scorecard(group):
     """`te scorecard [ID]` — the golden-twin fidelity scorecard
     (`docs/design/13-golden-twin-fidelity.md` §6 "certify",
@@ -938,6 +966,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_te_inventory(te_sub)
     _add_te_scorecard(te_sub)
     _add_te_egress(te_sub)
+    _add_te_window(te_sub)
 
     # --- o2 (the standing O2 surface — sensors + transport vnet) ---
     p_o2 = sub.add_parser(
@@ -3281,6 +3310,113 @@ def cmd_te_egress(args: argparse.Namespace, *, ga: Any = None) -> int:
     return 0 if res.healthy else 1
 
 
+def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
+    """`te window` (see `_add_te_window`). `backend` is a test seam: a fake
+    with `attach_window_leg`/`detach_window_leg`/`schedule_window_expiry`/
+    `cancel_window_expiry`; the real one is the Proxmox `RestBackend` built
+    from adapter.conf. `status` needs no backend (pure state read)."""
+    from axrange.platform import ConfigError, load_config
+    from axrange.o2control.taps import TapPlanError, resolve_target_deploy
+    from axrange.o2control.window import (
+        WindowError, armed_ground_truth, close_window, open_window,
+        window_open_ground_truth,
+    )
+    from axrange.planner import StateStore
+    from axrange.planner.executor import AdapterError  # AdapterTimeout subclasses it
+
+    if not Path(args.db).exists():
+        sys.stderr.write(f"axrange te window: no state DB at {args.db}\n")
+        return 2
+    store = StateStore(args.db)
+    try:
+        target = args.target
+        if target is None:
+            row = _latest_te_deploy(store, exclude_destroyed=True)
+            if row is None:
+                sys.stderr.write("axrange te window: no live te deploy recorded\n")
+                return 2
+            deploy_id = row.deploy_id
+        else:
+            try:
+                deploy_id = resolve_target_deploy(store, target)
+            except TapPlanError as e:
+                sys.stderr.write(f"axrange te window: {e}\n")
+                return 2
+
+        if args.window_action == "status":
+            w = window_open_ground_truth(store, deploy_id)
+            a = armed_ground_truth(store, deploy_id)
+            if getattr(args, "json", False):
+                _print_json({"deploy_id": deploy_id, "window": w.to_dict(), "armed": a.to_dict()})
+                return 0
+            state = "OPEN" if w.open else "closed"
+            sys.stdout.write(
+                f"te window {deploy_id}: window={state}"
+                + (f" (leg {w.leg_iface or '?'}, since {w.since or '?'}"
+                   + (f", expires {w.expires_at}" if w.expires_at else "") + ")" if w.open else "")
+                + f"; armed_now={a.armed_now} ever_armed={a.ever_armed}\n"
+            )
+            if a.ever_armed and not a.armed_now:
+                sys.stdout.write(
+                    "  note: this twin has been armed before -- D13 opens a window only on a "
+                    "never-armed twin; it must be destroyed and redeployed fresh\n"
+                )
+            return 0
+
+        # open/close need the adapter backend + a node.
+        try:
+            cfg = load_config(args.adapter_config)
+        except ConfigError as e:
+            sys.stderr.write(f"axrange te window: {e}\n")
+            return 2
+        if args.node:
+            cfg.default_node = args.node
+        node = cfg.default_node
+        if not node:
+            sys.stderr.write("axrange te window: DEFAULT_NODE missing; set it in "
+                             "adapter.conf or pass --node\n")
+            return 2
+        if backend is None:
+            from axrange.adapter_proxmox.rest import RestBackend
+
+            backend = RestBackend(cfg)
+
+        try:
+            if args.window_action == "open":
+                expire = args.seconds if (args.seconds and args.seconds > 0) else None
+                res = open_window(
+                    store, deploy_id, backend=backend, node=node,
+                    win_ip=args.win_ip, expire_seconds=expire,
+                )
+                if getattr(args, "json", False):
+                    _print_json({
+                        "opened": True, "twin": res.twin, "leg_iface": res.leg_iface,
+                        "win_ip": res.win_ip, "win_nic": res.win_nic,
+                        "expires_at": res.expires_at,
+                    })
+                    return 0
+                sys.stdout.write(
+                    f"te window open {res.twin}: leg {res.leg_iface} up on axprov0 "
+                    f"({res.win_ip}) -> mirror reachable"
+                    + (f"; expires {res.expires_at}" if res.expires_at else
+                       "; NO auto-expiry (close it manually)")
+                    + "\n"
+                )
+                return 0
+            # close
+            status = close_window(store, deploy_id, backend=backend, node=node)
+            if getattr(args, "json", False):
+                _print_json({"closed": True, "twin": deploy_id, "detach": status})
+                return 0
+            sys.stdout.write(f"te window close {deploy_id}: leg detached ({status})\n")
+            return 0
+        except (WindowError, AdapterError, ConfigError) as e:
+            sys.stderr.write(f"axrange te window: {e}\n")
+            return 1
+    finally:
+        store.close()
+
+
 def _containment_gate(args: argparse.Namespace, tier: str) -> Optional[int]:
     """Refuse a `tap deploy`/`tfc deploy` whose target twin is NOT contained
     (LES-001/LES-004: never trust a declaration or a green deploy;
@@ -4704,6 +4840,7 @@ _HANDLERS: dict[tuple[str, str], Any] = {
     ("te", "inventory"): cmd_te_inventory,
     ("te", "scorecard"): cmd_te_scorecard,
     ("te", "egress"): cmd_te_egress,
+    ("te", "window"): cmd_te_window,
     ("o2", "validate"): cmd_o2_validate,
     ("o2", "plan"): cmd_o2_plan,
     ("o2", "deploy"): cmd_o2_deploy,

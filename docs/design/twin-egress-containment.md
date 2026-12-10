@@ -28,7 +28,9 @@
   under the XOR lock and is refused on an open window or an uncontained twin.**
   **Fifth brick, 2026-12-10 (§8.6 "Fifth brick"): the hypervisor-side expiry
   timer and the `axprov0` host-table containment are built and unit-tested.**
-  Only the operator CLI still follows.
+  **Sixth brick, 2026-12-10 (§8.6 "Sixth brick"): the `te window
+  open|close|status` CLI — D13 is code-complete.** Next is a live dry-run on
+  `corp-hq-trex`.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -749,10 +751,29 @@ host-table containment.**
 - Suites green: window/exercise/containment/adapter (115 + 292 across the two
   runs).
 
-- **Still to build (the rest of D13):** the operator CLI (`te window
-  open|close|status`, modelled on `te egress`) — the only surface that will open
-  a window on a live twin. Until the CLI lands, `open_window`/`close_window` are
-  reachable only in-process, so no operator path opens a window yet.
+**Sixth brick built 2026-12-10 — the operator CLI; D13 is code-complete.**
+`axrange te window open|close|status [TARGET]` (`cli.main.cmd_te_window`,
+modelled on `te egress`):
+
+- **`open`** takes the XOR lock, passes the never-armed gate, attaches the
+  `axprov0` leg to the router, arms the hypervisor-side expiry (`--seconds`,
+  default 3600; `0` disables with a loud "NO auto-expiry" note), and records the
+  marker. Refused loud on an armed/ever-armed twin before anything attaches.
+- **`close`** cancels the pending expiry and detaches the leg.
+- **`status`** is a pure state read (no backend): window open/closed + leg +
+  deadline, and `armed_now`/`ever_armed`, with a note when an ever-armed twin
+  can no longer host a window. `--json` on all three; `--node`/`--adapter-config`
+  as `te egress`.
+
+Tests: `test_cli_window.py` (9) drive the handler through the real parser with a
+fake adapter backend. The full touched set is green (window/exercise/containment/
+adapter/corp-twin/CLI: 386 across the runs).
+
+**D13 is now code-complete** (mirror + leg render + XOR gates + live attach/detach
++ arm-gate activation + hypervisor expiry + `axprov0` containment + CLI). Next is
+a live dry-run on `corp-hq-trex` — the disarmed twin that is the safe first user
+(the XOR has nothing to exclude for it yet): open a window, redeploy its real
+personas off the mirror, close, verify `measure`.
 
 ## 9. Spikes
 
