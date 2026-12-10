@@ -14,11 +14,26 @@
   2026-12-09 ("move on to the data-plane leg", then "go ahead").
 - **D5 (the dedicated CALDERA box and its C2 legs): built and live on dev45,
   2026-12-09** (§8.5). User go-ahead 2026-12-09 ("go ahead with D5").
-- **Still for sign-off (§8.2):** D4, D7–D13. D9 (baked images) is now a hard dependency: a twin that
-  installs packages at deploy time has no way to reach a package mirror.
-- **D13 (§8.6): proposed 2026-12-10**, the controlled-window alternative to D9 for getting packages
-  (and real-app servers) onto twin VMs under containment, hardened against a smart, AI-aided Caldera
-  adversary. Revises D1/R7/R11. Not built; awaiting sign-off.
+- **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
+  ledger in §8.2 stays the record of each decision (with its `[built]` dates);
+  this is the open-items view over it:
+  - **Package strategy — pick ONE:** **D9** (bake each twin's package set into
+    image profiles; no egress leg ever) *or* **D13** (a controlled provisioning
+    window to a mirror; §8.6, proposed 2026-12-10, hardened against a smart
+    AI-aided adversary, revises D1/R7/R11). They are alternatives, not both — a
+    twin that installs at deploy time has no mirror route, so exactly one must
+    hold. D9 is strongest containment but needs an image-build round per profile;
+    D13 needs no baking but weakens D1.
+  - **Arming:** **D10** (agent-removal, device-strip, restart) — carries D13's
+    arm-gate as a precondition; gated on spike **S6**.
+  - **Firewall:** **D7** (host table + `firewall=1` only on chokepoint NICs),
+    plus the D5 C2-NIC leftover (§8.5); gated on spike **S4**.
+  - **Plane & substrate:** **D4** (plane = tier, fail-closed), **D8** (no physical
+    port on engine/lab bridges).
+  - **Management location:** **D2** (orchestrator), **D11** (hypervisor API/SSH).
+  - **Boundary alerting:** **D12**.
+  - **Detection track (§13):** run **EX-01** (spike **S7**); prevention item #2
+    (proxy CSP) is held until Vector A is detected-or-proven-invisible.
 - **The old live twin:** `te-186106` (deployed before D1) is down; its plan
   cannot be resumed (the adapter refuses its `__wan__` legs and pre-D1
   router inputs). Redeploy fresh (§10 step 4).
@@ -241,11 +256,11 @@ another NIC does not shrink it; that is D11.
 | **D6** | **[built 2026-12-09, §8.4]** **Host-only mgmt vnet for VyOS** (§6.2). | Yes, with D1. |
 | **D7** | **Firewall model.** The brief: enable `pve-firewall` plus `firewall=1` on twin legs. That breaks every tap (V9), and enabling the datacenter firewall changes the hypervisor's input policy cluster-wide. Proposal: the **host table** (built) as the hypervisor and forwarding guard; `firewall=1` **only on the chokepoint VMs' legs** (proxy, CALDERA C2 NIC), which are not mirror sources; **no** `firewall=1` on twin-internal legs. Under the threat model those legs carry no corp or lab path once R1/R2 hold. | Proposal as stated. If the user wants per-NIC filtering on twin legs as well, that is a tap-fabric rework (mirror `fwln` ports) plus a capture re-verify. |
 | **D8** | **R8 restated** (§7): no physical port on any engine or lab-mgmt bridge, enforced at apply time; `nic1/2/3` only for R7. | Yes. |
-| **D9** | **Packages under sink mode:** bake each twin's package set into image profiles (`catalog/image-profiles.yaml`), so deploy installs nothing. | Yes (the user chose this 2026-12-02). Needs an image-build round per profile. |
-| **D10** | **Attacker VMs (R10/R11).** The engine provisions over QGA, which installs the Sandcat unit **disabled**. Arm step: `qm set --agent 0` and strip unused devices (serial, spice/clipboard, virtiofs, balloon); verify no egress leg exists and the host table is live; then **restart**. The unit is enabled for that boot, so arming *is* the restart that removes the agent. After that, no QGA and no backdoor, by design. | Yes. Arming becomes a `tap`/`exr` step, not a `te` deploy step. |
+| **D9** | **Packages under sink mode:** bake each twin's package set into image profiles (`catalog/image-profiles.yaml`), so deploy installs nothing. | Yes (the user chose this 2026-12-02). Needs an image-build round per profile. **Either/or with D13** (bake *or* window) — adopt one for the package problem, not both. |
+| **D10** | **Attacker VMs (R10/R11).** The engine provisions over QGA, which installs the Sandcat unit **disabled**. Arm step: `qm set --agent 0` and strip unused devices (serial, spice/clipboard, virtiofs, balloon); verify no egress leg exists and the host table is live; then **restart**. The unit is enabled for that boot, so arming *is* the restart that removes the agent. After that, no QGA and no backdoor, by design. **D13's arm-gate is a precondition inside this step:** it extends the "verify no egress leg exists" check into the full window↔arm XOR (§8.6). | Yes. Arming becomes a `tap`/`exr` step, not a `te` deploy step. |
 | **D11** | **Hypervisor management.** dev45's API/SSH stays on corp (nic0), behind host ACLs (allow corp only from ragx-dev and the proxy north leg). Moving it to lab-mgmt behind the jump needs a second host IP and a PVE cluster-network decision. | ACL now; relocation later. |
 | **D12** | **Boundary alerting (R12):** a small engine check (`axrange contain status`, also in `te info`) that reads the host-table counters, finds any `te-`/`tfc-`/`exr-` VM with a non-engine bridge, any engine bridge with `forwarding=1` or IPv6, and any SNAT rule, and exports them to Prometheus for an alert rule. | Yes, as one small read-only check. |
-| **D13** | **[sign-off] AI-aided-adversary provisioning window (§8.6), revises D1/R7/R11.** A twin may open a *provisioning egress window* to a package mirror (so deploy-time installs and real-app servers work under containment), but the window is enforced **below the guest** and is XOR-interlocked with the armed adversary. The window leg is a hypervisor NIC: attach/detach is a PVE operation the twin has no credentials for (R9/D5), and the host table (R12) drops it until attached. Arming physically detaches the leg; opening the window physically refuses the C2 leg — the interlock is the actual NIC set, not a flag, and the arm gate requires a verified-`measure` read-back (`o2control/containment.py`). The window opens only **human + MFA, out-of-band** via the proxy; nothing in the twin can trigger or request it. Expiry is a hypervisor-side timed detach, **never** an in-guest timer (a root agent masks that). `mode: cidrs` pins the leg to a single signed, pinned mirror. A window may open **only on a never-armed, freshly-cloned twin**; once armed, a twin is contaminated and **destroyed, never re-provisioned** (closes the dormant-implant path without having to prove absence of one). | Yes **if** you accept weakening D1 from "no egress leg ever exists" (structural) to "a leg may exist transiently, hypervisor-gated, XOR with arm, fresh-twin-only" (enforced mutual exclusion). It is the companion to D9: D9 avoids egress by baking; D13 permits a controlled window where baking is impractical. |
+| **D13** | **[sign-off] AI-aided-adversary provisioning window (§8.6), revises D1/R7/R11.** A twin may open a *provisioning egress window* to a package mirror (so deploy-time installs and real-app servers work under containment), but the window is enforced **below the guest** and is XOR-interlocked with the armed adversary. The window leg is a hypervisor NIC: attach/detach is a PVE operation the twin has no credentials for (R9/D5), and the host table (R12) drops it until attached. Arming physically detaches the leg; opening the window physically refuses the C2 leg — the interlock is the actual NIC set, not a flag, and the arm gate requires a verified-`measure` read-back (`o2control/containment.py`). The window opens only **human + MFA, out-of-band** via the proxy; nothing in the twin can trigger or request it. Expiry is a hypervisor-side timed detach, **never** an in-guest timer (a root agent masks that). `mode: cidrs` pins the leg to a single signed, pinned mirror. A window may open **only on a never-armed, freshly-cloned twin**; once armed, a twin is contaminated and **destroyed, never re-provisioned** (closes the dormant-implant path without having to prove absence of one). | Yes **if** you accept weakening D1 from "no egress leg ever exists" (structural) to "a leg may exist transiently, hypervisor-gated, XOR with arm, fresh-twin-only" (enforced mutual exclusion). It is the **either/or alternative to D9** for the package problem (pick one, not both): D9 avoids egress by baking; D13 permits a controlled window where baking is impractical. |
 
 ### 8.3 The management-plane leg, as built (D3, 2026-12-03)
 
@@ -490,8 +505,9 @@ mirror, so its VMs cannot `apt install` the servers a real-app traffic mix
 needs (`bind9`, `nginx`, `chrony`, `curl`, `dnsutils`, `openssl`). D9 answers
 this by baking packages into images. D13 is the alternative answer: open a
 short, controlled **egress window** to a mirror during provisioning, then close
-it before the twin is ever armed. The two are companions — bake where you can,
-window where you cannot.
+it before the twin is ever armed. The two are **per-twin alternatives** — for a
+given twin's package problem you pick one, not both; across the fleet you may
+bake where you can and window where you cannot.
 
 **What already exists (do not rebuild).** The egress posture is a twin-level
 `egress:` block (`axrange.ir.schema.Egress`) with two phases rendered by
