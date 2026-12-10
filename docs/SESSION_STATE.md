@@ -34,6 +34,15 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   16 resources removed, 0 left; its C2 leg on caldera-c2 went with it. Log:
   `~/.axrange/d1verify-destroy.log`.
 
+- **New twin `catalog/twins/corp-hq-trex`** (untracked, like the other operator twins): a clone of
+  `corp-hq-combined` with a TRex ASTF layer. It has 576 emulated hosts, 6 lines and 4 generators (2 vCPU,
+  2253 MiB each), using three twin-local mixes: `trex-corp-dc-client` (DNS/LDAP/NTP for corp.axr.lab),
+  `trex-corp-web-out` and `trex-corp-intranet`, plus the built-in `sql-oltp`, `api-east-west` and
+  `infra-telemetry`. `tfc/default.yaml` combines the cast's real personas with the TRex layer;
+  `tfc/trex-only.yaml` has generators only and installs nothing on twin VMs. Both pass `tfc validate`.
+  The te plan builds (500 ops) after an explicit `c3850`↔`hq-mx` link that fixes an NSW-040 the
+  original also has. Not deployed yet.
+
 ## Current state
 
 - **Containment** (`docs/design/twin-egress-containment.md`): D3 (lab-mgmt + lab-proxy) live
