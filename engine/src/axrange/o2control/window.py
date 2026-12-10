@@ -145,16 +145,43 @@ class WindowState:
 
 
 def _configure_router_outputs(store: Any, twin: str) -> Optional[dict[str, Any]]:
-    """The twin's `configure-router` op outputs, or None if the twin declares
-    no router/egress posture (then it can hold no window). Read directly off
-    the op rows, not via a raising helper -- a twin with no posture is a
-    legitimate 'no window' answer, not an error."""
+    """The edge `configure-router` op outputs (where the `window` marker lives),
+    or None if the twin has no resolvable router (then it can hold no window).
+
+    Selects the SAME op row `open_window`/`close_window` write through, by the
+    same precedence as `containment._router_op_and_vmid`: a `configure-router`
+    with a DECLARED `egress` input first (pre-D1), else the D1 TOPOLOGICAL edge
+    router (`_topology`). Keying this read on the `egress` input alone made the
+    marker unfindable on any post-D1 twin -- the write landed on the
+    topological router, this read looked only for an egress-bearing one -- so
+    `status` read `closed` and the XOR let arming through while a window was up.
+    Read directly off the op rows (no vmid/completed gate a marker read does
+    not need), not via a raising helper -- a twin with no router is a
+    legitimate 'no window', not an error."""
     from axrange.planner.opview import op_fields
 
-    for op in store.ops_for_deploy(twin):
-        name, _scope, inp, out = op_fields(op)
-        if name == "configure-router" and isinstance(inp.get("egress"), dict):
-            return out or {}
+    crs = [
+        (scope.get("host"), out or {}, inp or {})
+        for name, scope, inp, out in (op_fields(op) for op in store.ops_for_deploy(twin))
+        if name == "configure-router" and scope.get("host")
+    ]
+    if not crs:
+        return None
+    # (1) DECLARED egress input -- first router wins (the block is twin-level).
+    for _host, out, inp in crs:
+        if isinstance(inp.get("egress"), dict):
+            return out
+    # (2) D1 TOPOLOGICAL edge router -- the same one the write path resolved.
+    try:
+        from axrange.o2control.containment import _topology
+
+        edge, _contained, _any = _topology(store, twin)
+    except Exception:  # noqa: BLE001 -- inventory unreadable: no readable window
+        edge = None
+    if edge is not None:
+        for host, out, _inp in crs:
+            if host == edge.host_id:
+                return out
     return None
 
 
