@@ -46,6 +46,8 @@ writes):
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
+import ipaddress
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
@@ -284,3 +286,106 @@ def window_marker(*, open: bool, leg_iface: Optional[str] = None,
         "leg_iface": leg_iface,
         "expires_at": expires_at,
     }
+
+
+# ---------------------------------------------------------------------------
+# Live open/close orchestration -- the XOR gate + lock around the adapter's
+# `attach_window_leg`/`detach_window_leg`. Operator-driven (like `te egress`),
+# not a plan op; works through an injected `backend` seam so it is testable
+# with a fake (same posture as `containment.egress_live`'s injected `ga`).
+# ---------------------------------------------------------------------------
+def twin_leg_token(twin: str) -> str:
+    """A short, stable iface token for a twin's window leg (`wp<token>`,
+    <= 15 chars). A hash of the deploy id -- independent of any vnet, since the
+    leg lives on `axprov0`, not a twin vnet."""
+    return hashlib.sha1(twin.encode()).hexdigest()[:8]
+
+
+def default_window_ip(twin: str) -> str:
+    """A deterministic router-side address on the provisioning subnet
+    (`10.255.244.0/24`), avoiding `.0/.1/.10` (mirror) and the broadcast. One
+    leg per subnet is enforced by the leg script's own conflict probe."""
+    net = ipaddress.ip_network("10.255.244.0/24")
+    octet = 20 + (int(hashlib.sha1(twin.encode()).hexdigest(), 16) % 220)  # 20..239
+    return str(net.network_address + octet)
+
+
+@dataclass
+class WindowOpenResult:
+    twin: str
+    leg_iface: str
+    win_ip: str
+    win_nic: str
+    expires_at: Optional[str] = None
+
+
+def _resolve_router(store: Any, twin: str) -> tuple[Any, int, str]:
+    """`(configure-router op row, router vmid, twin plan_id)` -- reuses
+    `containment._router_op_and_vmid` (the same resolve `egress_live` uses, so
+    a twin with no router/egress posture fails the same way) and adapts its
+    error type. LES-037: do not re-walk the ops here."""
+    from axrange.o2control.containment import ContainmentError, _router_op_and_vmid
+
+    try:
+        cr_row, _host, vmid = _router_op_and_vmid(store, twin)
+    except ContainmentError as e:
+        raise WindowError(str(e), status=400) from e
+    deploy = store.get_deploy(twin)
+    plan_id = getattr(deploy, "plan_id", None) or twin
+    return cr_row, int(vmid), str(plan_id)
+
+
+def open_window(
+    store: Any, twin: str, *, backend: Any, node: str,
+    win_ip: Optional[str] = None, prefix: int = 24,
+    mirror_ip: Optional[str] = None, expires_at: Optional[str] = None,
+    now: Optional[str] = None, timeout_s: int = 180,
+) -> WindowOpenResult:
+    """Open a provisioning window on `twin`: under the per-twin XOR lock, pass
+    the window-open gate (never-armed), attach the `axprov0` leg to the router
+    (`backend.attach_window_leg`), and record the open `window` marker. Fail
+    loud (`WindowError`) if the gate refuses or the attach fails -- and on
+    failure the marker is NOT written, so the record never claims a window that
+    did not actually open."""
+    cr_row, vmid, plan_id = _resolve_router(store, twin)
+    token = twin_leg_token(twin)
+    ip = win_ip or default_window_ip(twin)
+    with xor_lock(store, twin, f"window-open:{twin}"):
+        gate = window_open_gate(store, twin)
+        if not gate.allowed:
+            raise WindowError(f"refusing to open a window on {twin}: {gate.why}", status=409)
+        kwargs: dict[str, Any] = dict(
+            node=node, vmid=vmid, twin_token=token, win_ip=ip, prefix=prefix,
+            plan_id=plan_id, timeout_s=timeout_s,
+        )
+        if mirror_ip is not None:
+            kwargs["mirror_ip"] = mirror_ip
+        res = backend.attach_window_leg(**kwargs)
+        marker = window_marker(
+            open=True, leg_iface=res.get("win_iface"), expires_at=expires_at, now=now,
+        )
+        store.merge_op_outputs(twin, cr_row.op_id, {"window": marker})
+    return WindowOpenResult(
+        twin=twin, leg_iface=res.get("win_iface") or "", win_ip=res.get("win_ip") or ip,
+        win_nic=res.get("win_nic") or "", expires_at=expires_at,
+    )
+
+
+def close_window(
+    store: Any, twin: str, *, backend: Any, node: str, now: Optional[str] = None,
+    timeout_s: int = 60,
+) -> str:
+    """Close the window on `twin`: under the XOR lock, detach the leg
+    (`backend.detach_window_leg`, idempotent) and record the closed marker.
+    Always allowed -- closing can only move toward the safe corner. The marker
+    is written AFTER the detach, so a crash mid-close leaves the record saying
+    'open' (fail closed: a reader then still treats the twin as not-safe-to-arm
+    until a clean close lands)."""
+    cr_row, vmid, _plan_id = _resolve_router(store, twin)
+    token = twin_leg_token(twin)
+    with xor_lock(store, twin, f"window-close:{twin}"):
+        status = backend.detach_window_leg(
+            node=node, vmid=vmid, twin_token=token, timeout_s=timeout_s,
+        )
+        store.merge_op_outputs(twin, cr_row.op_id, {"window": window_marker(open=False, now=now)})
+    return status

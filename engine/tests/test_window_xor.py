@@ -17,6 +17,10 @@ from axrange.o2control.window import (
     WindowError,
     arm_gate,
     armed_ground_truth,
+    close_window,
+    default_window_ip,
+    open_window,
+    twin_leg_token,
     window_marker,
     window_open_ground_truth,
     window_open_gate,
@@ -37,8 +41,11 @@ class _OpRow:
     """Mimics planner.state.OpRow: JSON-encoded columns, no `.scope` attr (so
     op_fields takes the persisted-row branch and reads outputs)."""
 
-    def __init__(self, op_name, *, inputs=None, outputs=None, scope=None):
+    def __init__(self, op_name, *, inputs=None, outputs=None, scope=None,
+                 op_id=None, status="completed"):
         self.op_name = op_name
+        self.op_id = op_id or f"{op_name}-op"
+        self.status = _Status(status)
         self.scope_json = json.dumps(scope or {})
         self.inputs_resolved_json = json.dumps(inputs or {})
         self.outputs_json = json.dumps(outputs) if outputs is not None else None
@@ -77,6 +84,21 @@ class _FakeStore:
     def ops_for_deploy(self, deploy_id):
         return self._ops.get(deploy_id, [])
 
+    def get_deploy(self, deploy_id):
+        for d in self._deploys:
+            if d.deploy_id == deploy_id:
+                return d
+        return None
+
+    def merge_op_outputs(self, deploy_id, op_id, patch):
+        for op in self._ops.get(deploy_id, []):
+            if getattr(op, "op_id", None) == op_id:
+                cur = json.loads(op.outputs_json) if op.outputs_json else {}
+                cur.update(patch)
+                op.outputs_json = json.dumps(cur)
+                return True
+        return False
+
     # lease surface for xor_lock
     def acquire_lease(self, scenario_id, deploy_id, *, ttl_s=300.0, **_k):
         from axrange.planner.state import LeaseResult
@@ -100,11 +122,44 @@ def _benign_op():
     return _OpRow("deploy-behavior-agent", inputs={"host_id": "attacker"})
 
 
-def _router_op(window=None):
+def _router_op(window=None, host="edge"):
     out = {}
     if window is not None:
         out["window"] = window
-    return _OpRow("configure-router", inputs={"egress": {"phase": "measure"}}, outputs=out)
+    return _OpRow(
+        "configure-router", inputs={"egress": {"phase": "measure"}},
+        outputs=out, scope={"host": host}, op_id="cr-op",
+    )
+
+
+def _clone_op(vmid=5551, host="edge"):
+    return _OpRow("clone-vm", outputs={"vmid": vmid}, scope={"host": host}, op_id="clone-op")
+
+
+def _add_twin_with_router(st, *, twin=TWIN, vmid=5551, window=None):
+    """A `te` twin whose configure-router row carries an egress posture (so
+    `_router_op_and_vmid` resolves) and a clone-vm row with the router vmid."""
+    st.add_deploy(twin, "te", "completed", twin, [_router_op(window=window), _clone_op(vmid=vmid)])
+
+
+class _FakeWindowBackend:
+    """Records attach/detach; stands in for RestBackend's window methods."""
+
+    def __init__(self):
+        self.attached = []
+        self.detached = []
+
+    def attach_window_leg(self, **kw):
+        self.attached.append(kw)
+        from axrange.adapter_proxmox.window import window_iface
+        return {
+            "win_nic": "net3", "win_iface": window_iface(kw["twin_token"]),
+            "win_ip": kw["win_ip"], "win_bridge": "axprov0",
+        }
+
+    def detach_window_leg(self, **kw):
+        self.detached.append(kw)
+        return "removed"
 
 
 # ---- armed ground truth -----------------------------------------------------
@@ -266,3 +321,79 @@ def test_xor_lock_is_twin_scoped():
     with xor_lock(st, TWIN, "opener-1"):
         with xor_lock(st, "other-twin", "opener-2"):
             pass
+
+
+# ---- deterministic leg naming / addressing ----------------------------------
+def test_leg_token_is_stable_and_short():
+    t = twin_leg_token(TWIN)
+    assert t == twin_leg_token(TWIN) and len(t) == 8
+    from axrange.adapter_proxmox.window import window_iface
+    assert len(window_iface(t)) <= 15
+
+
+def test_default_window_ip_in_subnet_and_not_mirror():
+    import ipaddress
+    ip = ipaddress.ip_address(default_window_ip(TWIN))
+    assert ip in ipaddress.ip_network("10.255.244.0/24")
+    assert str(ip) not in ("10.255.244.0", "10.255.244.1", "10.255.244.10", "10.255.244.255")
+    assert default_window_ip(TWIN) == default_window_ip(TWIN)  # deterministic
+
+
+# ---- open_window / close_window orchestration -------------------------------
+def test_open_window_attaches_and_records_marker():
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    res = open_window(st, TWIN, backend=be, node="dev45", now="2026-12-10T12:00:00Z")
+    # attached to the resolved router vmid, on the pinned provisioning subnet
+    assert len(be.attached) == 1
+    assert be.attached[0]["vmid"] == 5551
+    assert be.attached[0]["win_ip"] == default_window_ip(TWIN)
+    assert res.leg_iface.startswith("wp")
+    # marker now reads open via the real ground-truth reader
+    w = window_open_ground_truth(st, TWIN)
+    assert w.open and w.leg_iface == res.leg_iface and w.since == "2026-12-10T12:00:00Z"
+
+
+def test_open_window_refused_on_ever_armed_twin_without_attaching():
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    # a destroyed adversary run: contaminated, window must be refused
+    st.add_deploy(f"exr-{TWIN}-bb22", "exr", "destroyed", f"exr-{TWIN}-bb22", [_adversary_op()])
+    be = _FakeWindowBackend()
+    with pytest.raises(WindowError, match="armed before"):
+        open_window(st, TWIN, backend=be, node="dev45")
+    assert be.attached == []  # the gate fired BEFORE any qm set
+    assert window_open_ground_truth(st, TWIN).open is False  # no marker written
+
+
+def test_open_window_refused_without_router():
+    st = _FakeStore()
+    st.add_deploy(TWIN, "te", "completed", TWIN, [])  # no configure-router row
+    be = _FakeWindowBackend()
+    with pytest.raises(WindowError):
+        open_window(st, TWIN, backend=be, node="dev45")
+    assert be.attached == []
+
+
+def test_close_window_detaches_and_marks_closed():
+    st = _FakeStore()
+    marker = window_marker(open=True, leg_iface="wpabc", now="2026-12-10T12:00:00Z")
+    _add_twin_with_router(st, vmid=5551, window=marker)
+    assert window_open_ground_truth(st, TWIN).open is True
+    be = _FakeWindowBackend()
+    status = close_window(st, TWIN, backend=be, node="dev45", now="2026-12-10T13:00:00Z")
+    assert status == "removed"
+    assert be.detached[0]["vmid"] == 5551
+    assert window_open_ground_truth(st, TWIN).open is False
+
+
+def test_open_then_arm_is_refused_end_to_end():
+    """The XOR, exercised through the real readers: once a window is open (via
+    open_window), arm_gate refuses on the recorded marker."""
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    open_window(st, TWIN, backend=be, node="dev45")
+    v = arm_gate(st, TWIN, egress_contained=True)
+    assert not v.allowed and "window is OPEN" in v.why

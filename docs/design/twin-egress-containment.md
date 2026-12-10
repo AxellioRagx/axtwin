@@ -21,8 +21,10 @@
   segment + `lab-mirror` VM (105) serving a signed 173-package repo, offline-
   verified. **Second brick, 2026-12-10 (§8.6 "Second brick"): the leg primitive
   and the XOR gate logic are written and unit-tested** (`adapter_proxmox/
-  window.py`, `o2control/window.py`); live `qm set` wiring, the exr arm-path
-  activation, the hypervisor-side expiry and the CLI still follow.
+  window.py`, `o2control/window.py`). **Third brick, 2026-12-10 (§8.6 "Third
+  brick"): the live `qm set` attach/detach and the open/close orchestration are
+  built and unit-tested.** The exr arm-path activation, the hypervisor-side
+  expiry and the CLI still follow.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -672,15 +674,39 @@ render-only posture the C2 legs and `egress_live` ship as), modelled on
   check-then-act (no TOCTOU). Tests: `test_window_leg.py`,
   `test_window_xor.py` (29 cases).
 
-- **Still to build (the rest of D13):** the live `qm set` leg attach/detach
-  (adapter op keyed on the state store, host-table allow in lockstep) driving
-  the render above; **activation** — wiring `arm_gate` into the exr adversary
-  branch (`o2control/exercise.py`) and both transitions through `xor_lock`, with
-  the exr test suite updated for the gated path; the hypervisor-side timed
-  expiry (a PVE-side detach, never an in-guest timer); and the operator CLI
-  (`te window open|close|status`, modelled on `te egress`). Until the live
-  attach exists, nothing puts a NIC on `axprov0`, so the mirror is reachable by
-  no twin yet.
+**Third brick built 2026-12-10 — the live `qm set` attach/detach.**
+
+- **`RestBackend.attach_window_leg` / `detach_window_leg`** (operator-driven
+  methods, NOT plan-dispatched ops — the window is out-of-band like `te
+  egress`), modelled on `op_attach_c2_leg` / `ProxmoxTeardown.detach_c2_leg`:
+  `GET` the router config, reuse or allocate a free NIC on `axprov0` with a
+  `PUT` (`firewall=0`, deterministic MAC), run the leg script over QGA, and
+  parse `AXR_WIN_OK` / `AXR_WIN_CONFLICT` / `AXR_WIN_FAIL` into loud
+  `AdapterError`s. `bridge` is pinned to `axprov0` and refused otherwise (a
+  window leg must never land on any other segment). Detach drops the in-guest
+  netplan (best effort) then the NIC (`PUT delete`), idempotent (absent → no-op).
+- **`o2control/window.open_window` / `close_window`** — the orchestration that
+  drives them: resolve the router vmid (reusing `containment._router_op_and_vmid`),
+  take the per-twin `xor_lock`, pass the `window_open_gate` (open only), call the
+  backend, and record the `window` marker on the `configure-router` row. On a
+  refused gate or a failed attach the marker is NOT written, so the record never
+  claims a window that did not open; the close marker is written only after the
+  detach (fail closed). `default_window_ip` allocates a deterministic
+  `10.255.244.0/24` address avoiding the mirror.
+- Tests: the live PUT/parse/guard paths and the open/close orchestration
+  (end-to-end through the real gate + marker readers) — `test_window_leg.py`,
+  `test_window_xor.py` (42 cases). Adjacent suites unregressed
+  (egress/exercise/proxmox-adapter: 350 pass).
+
+- **Still to build (the rest of D13):** **activation** — wiring `arm_gate` into
+  the exr adversary branch (`o2control/exercise.py`) and both transitions
+  through `xor_lock`, with the exr test suite updated for the gated path; the
+  hypervisor-side timed expiry (a PVE-side detach, never an in-guest timer); the
+  host-table allow for `axprov0` in lockstep (isolate the provisioning L2 from
+  the host, as `axlab0` already is); and the operator CLI (`te window
+  open|close|status`, modelled on `te egress`). The attach/detach is wired but
+  no CLI calls it yet, so nothing opens a window on a live twin until activation
+  lands.
 
 ## 9. Spikes
 

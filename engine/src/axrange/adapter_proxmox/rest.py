@@ -1190,6 +1190,149 @@ exit 0
             "c2_vnet": vnet_id,
         }
 
+    # ---- D13 provisioning window (twin-egress-containment §8.6) ----------
+    # NOT plan-dispatched ops (`_OP_TO_METHOD`): the window is an operator-
+    # driven, out-of-band transition on an ALREADY-deployed twin, like
+    # `te egress` -- `o2control/window.open_window`/`close_window` call these
+    # directly after the XOR gate passes. Modelled on `op_attach_c2_leg` /
+    # `ProxmoxTeardown.detach_c2_leg`.
+    def attach_window_leg(
+        self, *, node: str, vmid: int, twin_token: str, win_ip: str, prefix: int,
+        plan_id: str, bridge: str | None = None, mirror_ip: str | None = None,
+        timeout_s: int = 180,
+    ) -> dict[str, Any]:
+        """Attach one `axprov0` NIC to the twin's EDGE ROUTER and bring the leg
+        up in-guest so the router can reach the pinned mirror (D13).
+
+        This is the SANCTIONED exception to R2 (a data-plane VM NIC on a
+        non-engine bridge): the leg exists only while the hypervisor has
+        attached it, which is the XOR's ground truth. The caller
+        (`o2control/window`) has already taken the per-twin lock and passed the
+        window-open gate (never-armed). `bridge` is pinned to `AXPROV_BRIDGE`
+        and refused otherwise -- this method must never put a router on any
+        other segment.
+
+        Check-then-act (Model C): a NIC already on `axprov0` is reused and the
+        same netplan file rewritten, so a re-open is idempotent."""
+        import ipaddress
+
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+        from axrange.adapter_proxmox.window import (
+            AXPROV_BRIDGE,
+            MIRROR_IP,
+            free_nic_index,
+            nic_mac,
+            nic_on_bridge,
+            render_window_leg_script,
+            window_iface,
+        )
+
+        bridge = bridge or AXPROV_BRIDGE
+        mirror_ip = mirror_ip or MIRROR_IP
+        if bridge != AXPROV_BRIDGE:
+            raise AdapterError(
+                f"attach-window-leg: refusing a window leg on {bridge!r}; the "
+                f"provisioning leg attaches ONLY to {AXPROV_BRIDGE} "
+                "(twin-egress-containment §8.6)",
+                error_class="containment-violation",
+            )
+        try:
+            win_ip = str(ipaddress.ip_address(str(win_ip)))
+            prefix = int(prefix)
+        except (TypeError, ValueError) as exc:
+            raise AdapterError(
+                f"attach-window-leg: bad leg address input: {exc}",
+                error_class="adapter-input",
+            ) from exc
+
+        cfg_path = f"/nodes/{node}/qemu/{int(vmid)}/config"
+        vm_cfg = self.client.request("GET", cfg_path) or {}
+        nic = nic_on_bridge(vm_cfg, bridge)
+        if nic is None:
+            idx = free_nic_index(vm_cfg)
+            if idx is None:
+                raise AdapterError(
+                    f"attach-window-leg: router vmid {vmid} has no free NIC slot",
+                    error_class="adapter-capacity",
+                )
+            nic = f"net{idx}"
+            mac = mac_for_nic(plan_id, "__window__", idx)
+            self.client.request(
+                "PUT", cfg_path, body={nic: f"virtio={mac},bridge={bridge},firewall=0"}
+            )
+            vm_cfg = self.client.request("GET", cfg_path) or {}
+        mac = nic_mac(str(vm_cfg.get(nic) or ""))
+        if not mac:
+            raise AdapterError(
+                f"attach-window-leg: no MAC on the router's {nic}: {vm_cfg.get(nic)!r}",
+                error_class="window-config-failed",
+            )
+        script = render_window_leg_script(
+            twin_token=twin_token, mac=mac, win_ip=win_ip, prefix=prefix,
+            mirror_ip=mirror_ip,
+        )
+        ga = GuestAgent(self.client, node)
+        ga.wait_ready(int(vmid), timeout_s=60)
+        res = ga.exec(int(vmid), ["/bin/sh", "-c", script], timeout_s=timeout_s)
+        out = (res.stdout or "") + (res.stderr or "")
+        if "AXR_WIN_CONFLICT" in out:
+            held = out.split("AXR_WIN_CONFLICT", 1)[1].split()[0:1]
+            raise AdapterError(
+                f"attach-window-leg: {win_ip}/{prefix}'s subnet is already held on "
+                f"{held[0] if held else '?'} (another window leg); one leg per "
+                "provisioning subnet",
+                error_class="address-conflict",
+            )
+        if res.exit_code != 0 or "AXR_WIN_OK" not in out:
+            raise AdapterError(
+                f"attach-window-leg: leg setup on router vmid {vmid} failed "
+                f"(exit {res.exit_code}): {out[:300]}",
+                error_class="window-config-failed",
+            )
+        return {
+            "win_nic": nic,
+            "win_iface": window_iface(twin_token),
+            "win_ip": win_ip,
+            "win_bridge": bridge,
+        }
+
+    def detach_window_leg(
+        self, *, node: str, vmid: int, twin_token: str, bridge: str | None = None,
+        timeout_s: int = 60,
+    ) -> str:
+        """Remove the window leg from the router: drop the in-guest netplan +
+        address (best effort; the router may be down), then the NIC. Only a NIC
+        still on `axprov0` is touched. Idempotent: a leg already gone -> absent.
+        This is the XOR's 'window closed' ground truth -- once the NIC is off,
+        the router has no path to the mirror."""
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+        from axrange.adapter_proxmox.window import (
+            AXPROV_BRIDGE,
+            nic_on_bridge,
+            render_window_unleg_script,
+        )
+
+        bridge = bridge or AXPROV_BRIDGE
+        cfg_path = f"/nodes/{node}/qemu/{int(vmid)}/config"
+        try:
+            vm_cfg = self.client.request("GET", cfg_path) or {}
+        except AdapterError as exc:
+            if "does not exist" in str(exc) or "404" in str(exc):
+                return "absent"
+            raise
+        nic = nic_on_bridge(vm_cfg, bridge)
+        if nic is None:
+            return "absent"
+        try:
+            GuestAgent(self.client, node).exec(
+                int(vmid), ["/bin/sh", "-c", render_window_unleg_script(twin_token)],
+                timeout_s=timeout_s,
+            )
+        except (AdapterError, AdapterTimeout):
+            pass  # the NIC removal below still takes the leg off the router
+        self.client.request("PUT", cfg_path, body={"delete": nic})
+        return "removed"
+
     def op_attach_vm_to_switch_port(
         self, op: OpInstance, inp: dict[str, Any], ctx: ExecutionContext
     ) -> dict[str, Any]:

@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import base64
 
+import pytest
+
 from axrange.adapter_proxmox import window
 from axrange.adapter_proxmox.c2 import free_nic_index, nic_on_bridge
+from axrange.adapter_proxmox.config import AdapterConfig
+from axrange.adapter_proxmox.rest import RestBackend
+from axrange.planner.executor import AdapterError
 
 
 # ---- iface + path naming ----------------------------------------------------
@@ -97,3 +102,116 @@ def test_nic_on_bridge_finds_axprov_leg():
     cfg = {"net0": "virtio=A,bridge=axlab0", "net3": "virtio=B,bridge=axprov0"}
     assert nic_on_bridge(cfg, "axprov0") == "net3"
     assert nic_on_bridge(cfg, "vmbr0") is None
+
+
+# ---- live RestBackend.attach_window_leg / detach_window_leg -----------------
+class _ExecRes:
+    def __init__(self, exit_code=0, stdout="", stderr=""):
+        self.exit_code, self.stdout, self.stderr = exit_code, stdout, stderr
+
+
+class _FakeGA:
+    """Stands in for GuestAgent: returns a scripted exec result."""
+
+    _result = _ExecRes(0, "AXR_WIN_OK\n")
+
+    def __init__(self, _client, _node, **_k):
+        pass
+
+    def wait_ready(self, *_a, **_k):
+        return None
+
+    def exec(self, _vmid, _argv, timeout_s=0):
+        return type(self)._result
+
+
+class _FakeClient:
+    """Records PUTs; GET returns a VM config with only net0 (so the leg takes
+    a fresh index), then whatever was PUT."""
+
+    def __init__(self):
+        self.cfg = {"net0": "virtio=02:00:00:00:00:01,bridge=axlab0"}
+        self.calls = []
+
+    def request(self, method, path, *, params=None, body=None):
+        self.calls.append((method, path, body))
+        if method == "GET":
+            return dict(self.cfg)
+        if method == "PUT" and body:
+            if "delete" in body:
+                self.cfg.pop(body["delete"], None)
+            else:
+                self.cfg.update(body)
+        return {}
+
+    def wait_task(self, *a, **k):
+        return None
+
+
+def _backend_with_ga(monkeypatch, result):
+    import axrange.adapter_proxmox.guest_agent as ga_mod
+
+    _FakeGA._result = result
+    monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
+    client = _FakeClient()
+    return RestBackend(AdapterConfig(), client=client), client
+
+
+def test_attach_window_leg_puts_nic_on_axprov_and_parses_ok(monkeypatch):
+    backend, client = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    out = backend.attach_window_leg(
+        node="dev45", vmid=5551, twin_token="abc12345",
+        win_ip="10.255.244.20", prefix=24, plan_id="p1",
+    )
+    puts = [c for c in client.calls if c[0] == "PUT"]
+    assert puts, "the leg NIC was never PUT"
+    # the fresh NIC landed on axprov0 (net1, the first free index), firewall off
+    assert any("bridge=axprov0" in str(b) and "firewall=0" in str(b) for _, _, b in puts)
+    assert out["win_bridge"] == "axprov0"
+    assert out["win_iface"] == "wpabc12345"
+
+
+def test_attach_window_leg_refuses_non_axprov_bridge(monkeypatch):
+    backend, client = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    with pytest.raises(AdapterError) as ei:
+        backend.attach_window_leg(
+            node="dev45", vmid=5551, twin_token="abc12345", win_ip="10.255.244.20",
+            prefix=24, plan_id="p1", bridge="vmbr0",
+        )
+    assert ei.value.error_class == "containment-violation"
+    assert not [c for c in client.calls if c[0] == "PUT"]  # nothing attached
+
+
+def test_attach_window_leg_conflict_is_loud(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_CONFLICT wpother\n"))
+    with pytest.raises(AdapterError) as ei:
+        backend.attach_window_leg(
+            node="dev45", vmid=5551, twin_token="abc12345",
+            win_ip="10.255.244.20", prefix=24, plan_id="p1",
+        )
+    assert ei.value.error_class == "address-conflict"
+
+
+def test_attach_window_leg_failure_is_loud(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(1, "", "AXR_WIN_FAIL no addr\n"))
+    with pytest.raises(AdapterError) as ei:
+        backend.attach_window_leg(
+            node="dev45", vmid=5551, twin_token="abc12345",
+            win_ip="10.255.244.20", prefix=24, plan_id="p1",
+        )
+    assert ei.value.error_class == "window-config-failed"
+
+
+def test_detach_window_leg_removes_nic_when_present(monkeypatch):
+    backend, client = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_GONE\n"))
+    client.cfg["net1"] = "virtio=02:00:00:00:00:02,bridge=axprov0"
+    status = backend.detach_window_leg(node="dev45", vmid=5551, twin_token="abc12345")
+    assert status == "removed"
+    assert any(c[0] == "PUT" and c[2] == {"delete": "net1"} for c in client.calls)
+
+
+def test_detach_window_leg_absent_is_noop(monkeypatch):
+    backend, client = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_GONE\n"))
+    status = backend.detach_window_leg(node="dev45", vmid=5551, twin_token="abc12345")
+    assert status == "absent"
+    assert not [c for c in client.calls if c[0] == "PUT"]
