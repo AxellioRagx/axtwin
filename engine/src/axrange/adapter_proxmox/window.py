@@ -14,16 +14,21 @@ the orchestrator uses to pick a free index. The XOR interlock and the live
 
 TWO PIECES, as §8.6's "still to build" lists them:
 
-  * **The router leg.** Opening the window = attach one `axprov0` NIC to the
-    twin's EDGE ROUTER (the VM that already runs the egress engine,
-    `egress_render.EGRESS_ENGINE`) with `qm set`, then flip that engine to
-    `provision` + `mode: cidrs` pinned to the mirror prefix. The existing
-    egress machine then masquerades the twin LAN -> mirror out this leg, exactly
-    as it used to masquerade LAN -> corp WAN -- D13 reuses that machine rather
-    than building a second egress path. `render_window_leg_script` brings the
-    hotplugged NIC up on `axprov0`, refuses an address another leg already
-    holds (two twins must never share the provisioning L2), and proves it can
-    reach the mirror before returning `AXR_WIN_OK`.
+  * **The router leg + mirror SNAT.** Opening the window = attach one `axprov0`
+    NIC to the twin's EDGE ROUTER with `qm set`, bring it up, and source-NAT
+    mirror-bound traffic out it. NOTE (the D1 correction, 2026-12-10): an
+    earlier plan here was to "flip the egress engine to `provision`", but a D1
+    contained twin has NO egress engine installed (`configure-router` lays down
+    forwarding only when `uplink: sink`, no `egress` op input -- see
+    `o2control/containment` and the D1-topological memory). So D13 installs its
+    own scoped forwarding instead of reusing a machine that is not there:
+    `render_window_leg_script` brings the hotplugged NIC up on `axprov0`,
+    refuses an address another leg already holds (two twins must never share
+    the provisioning L2), and proves it can reach the mirror before returning
+    `AXR_WIN_OK`; then `render_window_forward_script` adds one SNAT rule --
+    scoped to `ip daddr <mirror_prefix>` out the leg -- so the twin LAN, not
+    just the router, can reach the mirror. The scope is why this cannot become
+    a general WAN path. Both are torn down on close.
   * **The twin-side apt pin.** Every data-plane VM that installs packages needs
     `apt` pointed at the mirror and the mirror's signing key trusted.
     `render_mirror_sources_script` drops the keyring and a single
@@ -61,6 +66,12 @@ AXPROV_BRIDGE = "axprov0"
 #: The pinned mirror's address on `axprov0` and the provisioning subnet.
 MIRROR_IP = "10.255.244.10"
 AXPROV_SUBNET = "10.255.244.0/24"
+
+#: The router-side NAT table that masquerades twin-LAN -> mirror out the leg
+#: (the forwarding brick, §8.6 part C). Its own table so the whole rule set is
+#: one `nft delete table` on close and never tangles with configure-router's
+#: `axrnat` or the egress engine's `axregress`.
+WIN_NAT_TABLE = "axrwin"
 
 #: Debian suite + component the lab mirror serves (the 173-package closure).
 MIRROR_SUITE = "bookworm"
@@ -150,6 +161,76 @@ def render_window_unleg_script(twin_token: str) -> str:
 ip -4 addr flush dev {shlex.quote(iface)} 2>/dev/null || true
 netplan apply 2>&1 | grep -v openvswitch || true
 echo AXR_WIN_GONE
+"""
+
+
+def render_window_forward_script(
+    *, twin_token: str, mirror_prefix: str = AXPROV_SUBNET,
+) -> str:
+    """Shell run on the twin's EDGE ROUTER (after the leg is up) so the twin
+    LAN -- not just the router -- can reach the mirror through the leg: a
+    source-NAT of mirror-bound traffic out the leg iface (the forwarding brick,
+    §8.6 part C).
+
+    WHY SNAT IS REQUIRED, AND WHY IT IS ALL THAT IS. Under D1 the router
+    already forwards (`ip_forward=1`, set by `configure-router`) and its default
+    route points at the twin sink; the leg's connected `axprov0` route is more
+    specific than that default, so mirror-bound packets that funnel up the
+    twin's default chain to the edge already leave via the leg. The one missing
+    piece is the return path: the mirror has no route back to the twin's LAN
+    subnets, so the router must masquerade LAN -> mirror to its own leg address.
+    This rule is SCOPED to `ip daddr <mirror_prefix>` out `oifname <leg>`, so it
+    touches only mirror-bound traffic on the leg and nothing else the router
+    forwards -- it cannot become a general WAN SNAT. No forward-filter rule is
+    added: a D1 router's forward policy is already permissive.
+
+    Its own `axrwin` nft table (iptables fallback for a base image without
+    `nft`, the same pair `configure-router`/the egress engine choose between),
+    rebuilt from scratch on every apply (delete-then-define), so a re-open is
+    idempotent. Prints `AXR_WIN_FWD_OK`, or fails loud."""
+    iface = window_iface(twin_token)
+    pfx = str(ipaddress.ip_network(mirror_prefix, strict=False))
+    i = shlex.quote(iface)
+    t = WIN_NAT_TABLE
+    return f"""set -e
+sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
+if command -v nft >/dev/null 2>&1; then
+  nft delete table ip {t} 2>/dev/null || true
+  nft add table ip {t}
+  nft add chain ip {t} postrouting '{{ type nat hook postrouting priority srcnat ; policy accept ; }}'
+  nft add rule ip {t} postrouting oifname {i} ip daddr {pfx} counter masquerade
+  nft list table ip {t} 2>/dev/null | grep -q masquerade && {{ echo AXR_WIN_FWD_OK; exit 0; }}
+  echo "AXR_WIN_FWD_FAIL nft masquerade absent"; exit 1
+fi
+command -v iptables >/dev/null 2>&1 || {{ echo "AXR_WIN_FWD_FAIL no nft or iptables"; exit 1; }}
+iptables -t nat -C POSTROUTING -o {i} -d {pfx} -j MASQUERADE 2>/dev/null \\
+  || iptables -t nat -A POSTROUTING -o {i} -d {pfx} -j MASQUERADE
+iptables -t nat -C POSTROUTING -o {i} -d {pfx} -j MASQUERADE 2>/dev/null \\
+  && {{ echo AXR_WIN_FWD_OK; exit 0; }}
+echo "AXR_WIN_FWD_FAIL iptables masquerade absent"; exit 1
+"""
+
+
+def render_window_forward_teardown_script(
+    *, twin_token: str, mirror_prefix: str = AXPROV_SUBNET,
+) -> str:
+    """Shell run on the router before (or as) the leg comes down: drop the
+    mirror SNAT, so a closed window leaves no path from the twin LAN to the
+    mirror even for the instant before the NIC itself is removed. Idempotent --
+    a rule already gone is fine. Prints `AXR_WIN_FWD_GONE`."""
+    iface = window_iface(twin_token)
+    pfx = str(ipaddress.ip_network(mirror_prefix, strict=False))
+    i = shlex.quote(iface)
+    t = WIN_NAT_TABLE
+    return f"""if command -v nft >/dev/null 2>&1; then
+  nft delete table ip {t} 2>/dev/null || true
+fi
+if command -v iptables >/dev/null 2>&1; then
+  while iptables -t nat -C POSTROUTING -o {i} -d {pfx} -j MASQUERADE 2>/dev/null; do
+    iptables -t nat -D POSTROUTING -o {i} -d {pfx} -j MASQUERADE 2>/dev/null || break
+  done
+fi
+echo AXR_WIN_FWD_GONE
 """
 
 

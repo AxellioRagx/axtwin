@@ -65,6 +65,39 @@ def test_leg_script_refuses_conflicting_holder():
     assert "grep -vx" in s
 
 
+# ---- the mirror-forwarding SNAT script (brick 1 of part C) ------------------
+def test_forward_script_snats_only_mirror_prefix_out_the_leg():
+    s = window.render_window_forward_script(twin_token="07f5f5")
+    # the rule is SCOPED: only mirror-bound (daddr) traffic, out the leg iface
+    assert "oifname wp07f5f5 ip daddr 10.255.244.0/24 counter masquerade" in s
+    # iptables fallback is equally scoped (-d <prefix> -o <leg>)
+    assert "-o wp07f5f5 -d 10.255.244.0/24 -j MASQUERADE" in s
+    # it is NOT a general WAN SNAT: no unscoped masquerade on any oif
+    assert "oifname wp07f5f5 counter masquerade" not in s
+    # forwarding is (re)asserted and the rule is proven before OK
+    assert "net.ipv4.ip_forward=1" in s
+    assert "AXR_WIN_FWD_OK" in s
+    assert "AXR_WIN_FWD_FAIL" in s
+
+
+def test_forward_script_uses_its_own_nft_table():
+    s = window.render_window_forward_script(twin_token="07f5f5")
+    # its own table, rebuilt from scratch (delete-then-define) -> idempotent,
+    # and one `delete table` tears the whole rule set down on close.
+    assert f"nft delete table ip {window.WIN_NAT_TABLE}" in s
+    assert f"nft add table ip {window.WIN_NAT_TABLE}" in s
+    # never tangles with configure-router's axrnat or the egress engine's axregress
+    assert window.WIN_NAT_TABLE not in ("axrnat", "axregress")
+
+
+def test_forward_teardown_removes_the_snat_idempotently():
+    s = window.render_window_forward_teardown_script(twin_token="07f5f5")
+    assert f"nft delete table ip {window.WIN_NAT_TABLE} 2>/dev/null || true" in s
+    # iptables fallback deletes every stacked copy, never errors if already gone
+    assert "while iptables -t nat -C POSTROUTING -o wp07f5f5" in s
+    assert "AXR_WIN_FWD_GONE" in s
+
+
 def test_unleg_script_is_idempotent_teardown():
     s = window.render_window_unleg_script("07f5f5")
     assert "rm -f /etc/netplan/62-axr-window-07f5f5.yaml" in s
@@ -111,9 +144,13 @@ class _ExecRes:
 
 
 class _FakeGA:
-    """Stands in for GuestAgent: returns a scripted exec result."""
+    """Stands in for GuestAgent: returns a scripted exec result, keyed on the
+    script so the leg exec and the follow-on forward-SNAT exec get the right
+    marker (attach runs both on the same VM)."""
 
-    _result = _ExecRes(0, "AXR_WIN_OK\n")
+    _result = _ExecRes(0, "AXR_WIN_OK\n")            # the leg / unleg exec
+    _fwd_result = _ExecRes(0, "AXR_WIN_FWD_OK\n")    # the forward-SNAT install exec
+    _scripts: list[str] = []                         # every script exec'd, in order
 
     def __init__(self, _client, _node, **_k):
         pass
@@ -121,8 +158,14 @@ class _FakeGA:
     def wait_ready(self, *_a, **_k):
         return None
 
-    def exec(self, _vmid, _argv, timeout_s=0):
-        return type(self)._result
+    def exec(self, _vmid, argv, timeout_s=0):
+        script = argv[2] if len(argv) > 2 else ""
+        type(self)._scripts.append(script)
+        if "AXR_WIN_FWD_GONE" in script:             # forward teardown (best effort)
+            return _ExecRes(0, "AXR_WIN_FWD_GONE\n")
+        if "masquerade" in script:                   # forward SNAT install
+            return type(self)._fwd_result
+        return type(self)._result                    # the leg / unleg / scripted result
 
 
 class _FakeClient:
@@ -148,10 +191,12 @@ class _FakeClient:
         return None
 
 
-def _backend_with_ga(monkeypatch, result):
+def _backend_with_ga(monkeypatch, result, fwd_result=None):
     import axrange.adapter_proxmox.guest_agent as ga_mod
 
     _FakeGA._result = result
+    _FakeGA._fwd_result = fwd_result or _ExecRes(0, "AXR_WIN_FWD_OK\n")
+    _FakeGA._scripts = []
     monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
     client = _FakeClient()
     return RestBackend(AdapterConfig(), client=client), client
@@ -169,6 +214,32 @@ def test_attach_window_leg_puts_nic_on_axprov_and_parses_ok(monkeypatch):
     assert any("bridge=axprov0" in str(b) and "firewall=0" in str(b) for _, _, b in puts)
     assert out["win_bridge"] == "axprov0"
     assert out["win_iface"] == "wpabc12345"
+
+
+def test_attach_window_leg_installs_mirror_snat(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    out = backend.attach_window_leg(
+        node="dev45", vmid=5551, twin_token="abc12345",
+        win_ip="10.255.244.20", prefix=24, plan_id="p1",
+    )
+    # the forward SNAT ran on the same router, after the leg, and is reported
+    assert out["win_forward"] is True
+    assert any("masquerade" in s for s in _FakeGA._scripts), "no SNAT script was run"
+
+
+def test_attach_window_leg_forward_failure_is_loud(monkeypatch):
+    # the leg comes up (AXR_WIN_OK) but the SNAT install fails -> attach fails loud
+    backend, _ = _backend_with_ga(
+        monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"),
+        fwd_result=_ExecRes(1, "", "AXR_WIN_FWD_FAIL nft masquerade absent\n"),
+    )
+    with pytest.raises(AdapterError) as ei:
+        backend.attach_window_leg(
+            node="dev45", vmid=5551, twin_token="abc12345",
+            win_ip="10.255.244.20", prefix=24, plan_id="p1",
+        )
+    assert ei.value.error_class == "window-config-failed"
+    assert "forwarding" in str(ei.value)
 
 
 def test_attach_window_leg_refuses_non_axprov_bridge(monkeypatch):
@@ -208,6 +279,8 @@ def test_detach_window_leg_removes_nic_when_present(monkeypatch):
     status = backend.detach_window_leg(node="dev45", vmid=5551, twin_token="abc12345")
     assert status == "removed"
     assert any(c[0] == "PUT" and c[2] == {"delete": "net1"} for c in client.calls)
+    # the mirror SNAT is torn down before the NIC comes off
+    assert any("AXR_WIN_FWD_GONE" in s for s in _FakeGA._scripts), "SNAT was never torn down"
 
 
 def test_detach_window_leg_absent_is_noop(monkeypatch):

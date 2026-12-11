@@ -1223,6 +1223,7 @@ exit 0
             free_nic_index,
             nic_mac,
             nic_on_bridge,
+            render_window_forward_script,
             render_window_leg_script,
             window_iface,
         )
@@ -1289,11 +1290,27 @@ exit 0
                 f"(exit {res.exit_code}): {out[:300]}",
                 error_class="window-config-failed",
             )
+        # Forwarding brick (§8.6 part C): the leg lets the ROUTER reach the
+        # mirror; this SNAT lets the twin LAN reach it through the router. Same
+        # VM, so it runs here under the same gate/lock the caller already holds,
+        # and shares the leg's exact lifecycle (SNAT exists iff the leg does).
+        fres = ga.exec(
+            int(vmid), ["/bin/sh", "-c", render_window_forward_script(twin_token=twin_token)],
+            timeout_s=timeout_s,
+        )
+        fout = (fres.stdout or "") + (fres.stderr or "")
+        if fres.exit_code != 0 or "AXR_WIN_FWD_OK" not in fout:
+            raise AdapterError(
+                f"attach-window-leg: mirror forwarding on router vmid {vmid} failed "
+                f"(exit {fres.exit_code}): {fout[:300]}",
+                error_class="window-config-failed",
+            )
         return {
             "win_nic": nic,
             "win_iface": window_iface(twin_token),
             "win_ip": win_ip,
             "win_bridge": bridge,
+            "win_forward": True,
         }
 
     def detach_window_leg(
@@ -1309,6 +1326,7 @@ exit 0
         from axrange.adapter_proxmox.window import (
             AXPROV_BRIDGE,
             nic_on_bridge,
+            render_window_forward_teardown_script,
             render_window_unleg_script,
         )
 
@@ -1324,7 +1342,16 @@ exit 0
         if nic is None:
             return "absent"
         try:
-            GuestAgent(self.client, node).exec(
+            ga = GuestAgent(self.client, node)
+            # Drop the mirror SNAT first, then the leg address/netplan. Both are
+            # best effort: the NIC removal below is the authoritative teardown,
+            # and once the NIC is gone the SNAT's `oifname` names a dead iface.
+            ga.exec(
+                int(vmid),
+                ["/bin/sh", "-c", render_window_forward_teardown_script(twin_token=twin_token)],
+                timeout_s=timeout_s,
+            )
+            ga.exec(
                 int(vmid), ["/bin/sh", "-c", render_window_unleg_script(twin_token)],
                 timeout_s=timeout_s,
             )

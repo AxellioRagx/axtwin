@@ -35,9 +35,12 @@
   refused arming; close → clean teardown. It surfaced and fixed two bugs: the
   shared containment reader keyed on the pre-D1 `egress` op input the planner no
   longer emits (edge router + "contained" now read from topology), and the
-  window marker read/write disagreed on which op row holds it. Next is **part
-  C** — make the window actually route the LAN to the mirror and install the
-  real personas (edge forwarding + per-host apt pin + install driver).
+  window marker read/write disagreed on which op row holds it. **Part-C brick 1
+  built 2026-12-11 (§8.6 "Part-C brick 1"): the edge-router mirror SNAT** — one
+  scoped `axrwin` rule folded into the leg attach/detach, so the twin LAN (not
+  just the router) reaches the mirror through the leg; nothing live yet. Left on
+  C: the per-host apt pin (brick 2) and the real-persona install driver (brick
+  3), then a live verify on a contained twin with a real `install:`.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -811,12 +814,34 @@ A side effect of fix (1): `corp-hq-trex` (internet-sinks, no corp NIC, but never
 a declared `egress:` block) is now correctly read as topologically contained and
 is a resolvable window target.
 
-Next (part C) is the one still-missing piece for the real-app + TRex mix: the
-window does not yet route the twin LAN → mirror or install anything — `open`
-makes the mirror reachable **from the router** only (the leg carries no default
-route; `render_mirror_sources_script` and a redeploy driver are not yet wired).
-C = edge-router forwarding/route to the mirror prefix while the window is open +
-the per-host apt pin + the real-persona install driver, then teardown on close.
+Part C is the remaining work for the real-app + TRex mix: the window must route
+the twin LAN → mirror and install the real personas' packages. Three bricks:
+(1) edge-router mirror forwarding, (2) the per-host apt pin wired to the mirror
+key, (3) the real-persona install driver, then teardown on close.
+
+**Part-C brick 1 built 2026-12-11 — the edge-router mirror SNAT.** Before this,
+`open` made the mirror reachable **from the router** only. The missing piece was
+*why*: a D1 router already forwards (`ip_forward=1`) and its default route
+funnels external traffic up the twin's default chain to the edge router, where
+the leg's connected `axprov0` route beats default — so mirror-bound packets
+already leave via the leg. The only gap is the **return path**: the mirror has
+no route back to the twin's LAN subnets. So brick 1 adds **one scoped SNAT** on
+the edge router — `ip daddr <mirror_prefix>` out `oifname <leg>` → masquerade,
+in its own `axrwin` nft table (iptables fallback) — rebuilt from scratch each
+open (idempotent) and dropped on close. It is deliberately *not* the "flip the
+egress engine to `provision`" of the original sketch: a D1 twin has **no egress
+engine installed** (that is only laid down for a declared `egress:` policy,
+which D1 twins lack), so D13 installs its own narrow forwarding rather than
+reusing a machine that is not there. The scope (`daddr` the mirror prefix, `oif`
+the leg) is what stops it becoming a general WAN SNAT. No forward-filter rule is
+needed — a D1 router's forward policy is already permissive — and **no per-host
+route is needed**: the twin's own default-route chain already carries
+mirror-bound traffic to the edge. `render_window_forward_script` /
+`_teardown_script` fold into `attach_window_leg` / `detach_window_leg` (same VM,
+same gate/lock, exact leg lifecycle); 6 new unit tests; nothing live yet. Left
+for C: brick 2 (apt pin + dearmor `lab-mirror-repo.asc` → keyring base64) and
+brick 3 (the install driver), then a live verify on a contained twin that
+declares at least one real `install:`.
 
 ## 9. Spikes
 
