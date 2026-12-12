@@ -38,8 +38,11 @@
   window marker read/write disagreed on which op row holds it. **Part-C brick 1
   built 2026-12-11 (§8.6 "Part-C brick 1"): the edge-router mirror SNAT** — one
   scoped `axrwin` rule folded into the leg attach/detach, so the twin LAN (not
-  just the router) reaches the mirror through the leg; nothing live yet. Left on
-  C: the per-host apt pin (brick 2) and the real-persona install driver (brick
+  just the router) reaches the mirror through the leg. **Part-C brick 2 built
+  2026-12-11 (§8.6 "Part-C brick 2"): the per-host apt pin wired to the mirror
+  key** — `load_mirror_keyring_b64` (read + `gpg --dearmor` + base64 off the
+  orchestrator) and `install_mirror_sources`/`remove_mirror_sources` backend
+  methods; nothing live yet. Left on C: the real-persona install driver (brick
   3), then a live verify on a contained twin with a real `install:`.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
@@ -838,10 +841,26 @@ needed — a D1 router's forward policy is already permissive — and **no per-h
 route is needed**: the twin's own default-route chain already carries
 mirror-bound traffic to the edge. `render_window_forward_script` /
 `_teardown_script` fold into `attach_window_leg` / `detach_window_leg` (same VM,
-same gate/lock, exact leg lifecycle); 6 new unit tests; nothing live yet. Left
-for C: brick 2 (apt pin + dearmor `lab-mirror-repo.asc` → keyring base64) and
-brick 3 (the install driver), then a live verify on a contained twin that
-declares at least one real `install:`.
+same gate/lock, exact leg lifecycle); 6 new unit tests; nothing live yet.
+
+**Part-C brick 2 built 2026-12-11 — the per-host apt pin, wired to the mirror
+key.** `render_mirror_sources_script` was already written (brick posture from
+2026-12-10); brick 2 is its live delivery. The key path: `load_mirror_keyring_b64`
+reads the armored `lab-mirror-repo.asc` **off the orchestrator** (lab-pki, never
+the repo), dearmors it to binary with `gpg --dearmor` (ragx-dev has gpg; the
+base image's `gpgv` cannot dearmor, so it happens here, not in the guest), and
+base64's it — the exact binary-keyring form the 2026-12-10 mirror verification
+used. Split so the encode (`keyring_b64_from_binary`) is pure/unit-tested and
+the subprocess dearmor is covered by a gpg round-trip (skipped without gpg). Two
+backend methods run the already-written scripts on a **data-plane VM** over QGA:
+`install_mirror_sources` (drops the `signed-by=` source + key and `apt-get
+update`s to PROVE the signature verifies — loud on failure, so a VM whose pin
+did not take never falls through) and `remove_mirror_sources` (best effort; a
+down VM returns `skipped` rather than failing the close, since the leg teardown
+is the authoritative cut). 9 new unit tests; nothing live yet. Left for C: brick
+3 (the install driver that enumerates a twin's data-plane VMs, opens the window,
+pins + installs per VM, then removes + closes), then a live verify on a
+contained twin that declares at least one real `install:`.
 
 ## 9. Spikes
 

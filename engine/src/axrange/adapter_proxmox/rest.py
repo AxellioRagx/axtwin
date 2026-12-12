@@ -1360,6 +1360,54 @@ exit 0
         self.client.request("PUT", cfg_path, body={"delete": nic})
         return "removed"
 
+    def install_mirror_sources(
+        self, *, node: str, vmid: int, keyring_b64: str, timeout_s: int = 120,
+    ) -> str:
+        """Pin one DATA-PLANE VM's apt at the mirror during an open window (§8.6
+        part C, brick 2): drop the mirror's signing key + a single `signed-by=`
+        source and `apt-get update` to PROVE the signature verifies. Loud on
+        failure -- a VM whose apt pin did not take must not silently fall through
+        to a non-existent default mirror. Idempotent (full overwrite). The caller
+        runs this per VM only while the window (and its SNAT) is up."""
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+        from axrange.adapter_proxmox.window import render_mirror_sources_script
+
+        ga = GuestAgent(self.client, node)
+        ga.wait_ready(int(vmid), timeout_s=60)
+        res = ga.exec(
+            int(vmid), ["/bin/sh", "-c", render_mirror_sources_script(keyring_b64)],
+            timeout_s=timeout_s,
+        )
+        out = (res.stdout or "") + (res.stderr or "")
+        if res.exit_code != 0 or "AXR_WIN_SRC_OK" not in out:
+            raise AdapterError(
+                f"install-mirror-sources: apt pin on vmid {vmid} failed "
+                f"(exit {res.exit_code}): {out[:300]}",
+                error_class="mirror-sources-failed",
+            )
+        return "installed"
+
+    def remove_mirror_sources(
+        self, *, node: str, vmid: int, timeout_s: int = 60,
+    ) -> str:
+        """Remove a data-plane VM's mirror apt source + trusted key when the
+        window closes (§8.6 part C): a destroyed window leaves no path to the
+        mirror even if the leg were somehow reattached. Best effort -- the VM may
+        be down, and the leg teardown is the authoritative cut. Returns the guest
+        marker or 'skipped'."""
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+        from axrange.adapter_proxmox.window import render_mirror_sources_teardown_script
+
+        try:
+            res = GuestAgent(self.client, node).exec(
+                int(vmid), ["/bin/sh", "-c", render_mirror_sources_teardown_script()],
+                timeout_s=timeout_s,
+            )
+        except (AdapterError, AdapterTimeout):
+            return "skipped"
+        out = (res.stdout or "") + (res.stderr or "")
+        return "removed" if "AXR_WIN_SRC_GONE" in out else "skipped"
+
     def schedule_window_expiry(
         self, *, node: str, vmid: int, nic: str, twin_token: str, seconds: int,
     ) -> str:

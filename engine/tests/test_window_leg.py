@@ -8,6 +8,8 @@ conflicting address, pins apt to the signed mirror, and tears both down.
 from __future__ import annotations
 
 import base64
+import shutil
+import subprocess
 
 import pytest
 
@@ -125,6 +127,47 @@ def test_sources_teardown_removes_key_and_list():
     assert "AXR_WIN_SRC_GONE" in s
 
 
+# ---- the mirror signing-key loader (brick 2 of part C) ----------------------
+def test_keyring_b64_roundtrips():
+    raw = b"\x00\x01\x02binary-keyring\xff"
+    b64 = window.keyring_b64_from_binary(raw)
+    assert base64.b64decode(b64) == raw
+
+
+def test_load_mirror_keyring_missing_file_is_loud():
+    with pytest.raises(window.MirrorKeyError) as ei:
+        window.load_mirror_keyring_b64("/no/such/lab-pki/key.asc")
+    assert "unreadable" in str(ei.value)
+
+
+def test_load_mirror_keyring_rejects_non_key(tmp_path):
+    p = tmp_path / "notakey.asc"
+    p.write_text("just some text, not a PGP block\n")
+    with pytest.raises(window.MirrorKeyError) as ei:
+        window.load_mirror_keyring_b64(str(p))
+    assert "armored PGP public key" in str(ei.value)
+
+
+def test_load_mirror_keyring_reads_dearmors_encodes(tmp_path, monkeypatch):
+    # the file-read + header-check + encode path, with dearmor stubbed so the
+    # test needs no gpg or real key.
+    monkeypatch.setattr(window, "dearmor_asc", lambda _text, **_k: b"BINKEYRING")
+    p = tmp_path / "k.asc"
+    p.write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nabc\n-----END PGP PUBLIC KEY BLOCK-----\n")
+    assert window.load_mirror_keyring_b64(str(p)) == base64.b64encode(b"BINKEYRING").decode()
+
+
+@pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not available")
+def test_dearmor_asc_roundtrip_with_gpg():
+    # enarmor known bytes with the real gpg, then dearmor them back: exercises
+    # the subprocess path end-to-end without needing a generated keypair.
+    raw = b"\x99\x01\x02\x03axr-dearmor-roundtrip\x00\x7f"
+    enarmored = subprocess.run(
+        ["gpg", "--enarmor"], input=raw, capture_output=True, check=True,
+    ).stdout.decode()
+    assert window.dearmor_asc(enarmored) == raw
+
+
 # ---- reused NIC helpers (LES-037: shared with c2.py) ------------------------
 def test_free_nic_index_skips_used():
     cfg = {"net0": "virtio=..,bridge=axlab0", "net1": "virtio=..,bridge=tev1234"}
@@ -150,6 +193,8 @@ class _FakeGA:
 
     _result = _ExecRes(0, "AXR_WIN_OK\n")            # the leg / unleg exec
     _fwd_result = _ExecRes(0, "AXR_WIN_FWD_OK\n")    # the forward-SNAT install exec
+    _src_result = _ExecRes(0, "AXR_WIN_SRC_OK\n")    # the apt-pin install exec
+    _raise = False                                   # make exec raise (teardown-skip path)
     _scripts: list[str] = []                         # every script exec'd, in order
 
     def __init__(self, _client, _node, **_k):
@@ -161,10 +206,16 @@ class _FakeGA:
     def exec(self, _vmid, argv, timeout_s=0):
         script = argv[2] if len(argv) > 2 else ""
         type(self)._scripts.append(script)
+        if type(self)._raise:
+            raise AdapterError("guest agent down", error_class="qga-unreachable")
         if "AXR_WIN_FWD_GONE" in script:             # forward teardown (best effort)
             return _ExecRes(0, "AXR_WIN_FWD_GONE\n")
+        if "AXR_WIN_SRC_GONE" in script:             # apt-pin teardown (best effort)
+            return _ExecRes(0, "AXR_WIN_SRC_GONE\n")
         if "masquerade" in script:                   # forward SNAT install
             return type(self)._fwd_result
+        if "AXR_WIN_SRC_OK" in script:               # apt-pin install
+            return type(self)._src_result
         return type(self)._result                    # the leg / unleg / scripted result
 
 
@@ -191,11 +242,13 @@ class _FakeClient:
         return None
 
 
-def _backend_with_ga(monkeypatch, result, fwd_result=None):
+def _backend_with_ga(monkeypatch, result, fwd_result=None, src_result=None, raise_exec=False):
     import axrange.adapter_proxmox.guest_agent as ga_mod
 
     _FakeGA._result = result
     _FakeGA._fwd_result = fwd_result or _ExecRes(0, "AXR_WIN_FWD_OK\n")
+    _FakeGA._src_result = src_result or _ExecRes(0, "AXR_WIN_SRC_OK\n")
+    _FakeGA._raise = raise_exec
     _FakeGA._scripts = []
     monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
     client = _FakeClient()
@@ -288,6 +341,40 @@ def test_detach_window_leg_absent_is_noop(monkeypatch):
     status = backend.detach_window_leg(node="dev45", vmid=5551, twin_token="abc12345")
     assert status == "absent"
     assert not [c for c in client.calls if c[0] == "PUT"]
+
+
+# ---- live RestBackend.install_mirror_sources / remove_mirror_sources --------
+def test_install_mirror_sources_ok(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    status = backend.install_mirror_sources(
+        node="dev45", vmid=7001, keyring_b64=base64.b64encode(b"KR").decode(),
+    )
+    assert status == "installed"
+    # the apt-pin script (not the leg/forward) ran on the data-plane VM
+    assert any("signed-by=" in s and "apt-get update" in s for s in _FakeGA._scripts)
+
+
+def test_install_mirror_sources_loud(monkeypatch):
+    backend, _ = _backend_with_ga(
+        monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"),
+        src_result=_ExecRes(100, "", "E: The repository is not signed.\n"),
+    )
+    with pytest.raises(AdapterError) as ei:
+        backend.install_mirror_sources(
+            node="dev45", vmid=7001, keyring_b64=base64.b64encode(b"KR").decode(),
+        )
+    assert ei.value.error_class == "mirror-sources-failed"
+
+
+def test_remove_mirror_sources_ok(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    assert backend.remove_mirror_sources(node="dev45", vmid=7001) == "removed"
+
+
+def test_remove_mirror_sources_skipped_when_guest_unreachable(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"), raise_exec=True)
+    # a down VM must not fail the close: the leg teardown is the real cut.
+    assert backend.remove_mirror_sources(node="dev45", vmid=7001) == "skipped"
 
 
 # ---- hypervisor-side expiry render + scheduling -----------------------------

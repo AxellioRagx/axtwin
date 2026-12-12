@@ -49,8 +49,11 @@ than copied.
 """
 from __future__ import annotations
 
+import base64
 import ipaddress
+import os
 import shlex
+import subprocess
 
 from axrange.adapter_proxmox.c2 import (  # noqa: F401  (reuse, LES-037)
     free_nic_index,
@@ -81,6 +84,65 @@ MIRROR_COMPONENT = "main"
 #: build and the 2026-12-10 verification used.
 MIRROR_KEYRING = "/etc/apt/keyrings/axr-lab-mirror.gpg"
 MIRROR_SOURCES_LIST = "/etc/apt/sources.list.d/axr-mirror.list"
+
+#: The mirror's ASCII-armored signing public key on the ORCHESTRATOR host (live
+#: lab-pki material, never in the repo). Dearmored to binary and base64'd for
+#: the in-guest `signed-by=` keyring -- the exact form the 2026-12-10 mirror
+#: verification used. Overridable for a relocated lab-pki or a test key.
+DEFAULT_MIRROR_KEY_ASC = os.path.expanduser("~/.axrange/lab-pki/lab-mirror-repo.asc")
+
+
+class MirrorKeyError(RuntimeError):
+    """The mirror signing key could not be read or dearmored -- fail loud rather
+    than ship a twin an apt source it cannot verify (LES-001)."""
+
+
+def keyring_b64_from_binary(data: bytes) -> str:
+    """Base64 of a binary gpg keyring, the form `render_mirror_sources_script`
+    wants (it `base64 -d`s straight to the `signed-by=` file). Pure -- the
+    testable half of the key path."""
+    return base64.b64encode(data).decode("ascii")
+
+
+def dearmor_asc(asc_text: str, *, gpg: str = "gpg") -> bytes:
+    """ASCII-armored PGP public key -> the binary keyring, via `gpg --dearmor`.
+    gpg runs on the orchestrator (ragx-dev has it); the base image's `gpgv`
+    cannot dearmor, which is why this happens here, not in the guest. Raises
+    `MirrorKeyError` loud on any failure."""
+    try:
+        proc = subprocess.run(
+            [gpg, "--dearmor"], input=asc_text.encode("utf-8"),
+            capture_output=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MirrorKeyError(f"could not run `{gpg} --dearmor`: {exc}") from exc
+    if proc.returncode != 0 or not proc.stdout:
+        raise MirrorKeyError(
+            f"`{gpg} --dearmor` failed (rc={proc.returncode}): "
+            f"{proc.stderr.decode('utf-8', 'replace')[:200]}"
+        )
+    return proc.stdout
+
+
+def load_mirror_keyring_b64(asc_path: str | os.PathLike = DEFAULT_MIRROR_KEY_ASC, *,
+                            gpg: str = "gpg") -> str:
+    """Read the armored mirror key off the orchestrator, dearmor it, and return
+    the base64 the in-guest apt-pin script consumes. The single place the live
+    key material is read; nothing persists it. Raises `MirrorKeyError` if the
+    file is missing/unreadable or not a dearmorable key."""
+    try:
+        with open(asc_path, "r", encoding="utf-8") as fh:
+            asc_text = fh.read()
+    except OSError as exc:
+        raise MirrorKeyError(
+            f"mirror signing key {os.fspath(asc_path)!r} is unreadable: {exc} "
+            "(it lives in lab-pki on the orchestrator, never in the repo)"
+        ) from exc
+    if "PGP PUBLIC KEY BLOCK" not in asc_text:
+        raise MirrorKeyError(
+            f"{os.fspath(asc_path)!r} is not an ASCII-armored PGP public key"
+        )
+    return keyring_b64_from_binary(dearmor_asc(asc_text, gpg=gpg))
 
 
 def window_iface(twin_token: str) -> str:
