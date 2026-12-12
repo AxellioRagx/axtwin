@@ -333,24 +333,39 @@ def _add_te_egress(group):
 
 
 def _add_te_window(group):
-    """`te window open|close|status [TARGET]` -- the D13 provisioning egress
-    window (docs/design/twin-egress-containment.md §8.6). `open` attaches the
-    `axprov0` leg to the twin's router so it can reach the pinned mirror, under
-    the per-twin XOR lock and only on a never-armed twin; `close` detaches it;
-    `status` reads the window + armed posture. Deploy-scoped, like `egress`."""
+    """`te window open|close|status|provision [TARGET]` -- the D13 provisioning
+    egress window (docs/design/twin-egress-containment.md §8.6). `open` attaches
+    the `axprov0` leg to the twin's router so it can reach the pinned mirror,
+    under the per-twin XOR lock and only on a never-armed twin; `close` detaches
+    it; `status` reads the window + armed posture; `provision` runs the whole
+    safe cycle (open -> pin apt + install per data-plane host -> close, the
+    window ALWAYS closes). Deploy-scoped, like `egress`."""
     p = group.add_parser(
         "window",
         help="Open/close/inspect a D13 provisioning egress window to the pinned mirror",
     )
-    p.add_argument("window_action", choices=["open", "close", "status"],
-                   help="open the window (never-armed only), close it, or show status")
+    p.add_argument("window_action", choices=["open", "close", "status", "provision"],
+                   help="open the window (never-armed only), close it, show status, or "
+                        "provision (open -> pin+install per host -> close, one safe cycle)")
     p.add_argument("target", nargs="?", metavar="[ID|TWIN]",
                    help="Deploy id or twin/scenario name (default: most recent te deploy)")
     p.add_argument("--seconds", type=int, default=3600,
-                   help="Hypervisor-side auto-expiry for `open`, in seconds; 0 disables "
-                        "(default: 3600)")
+                   help="Hypervisor-side auto-expiry for `open`/`provision`, in seconds; "
+                        "0 disables (default: 3600)")
     p.add_argument("--win-ip", default=None,
                    help="Router-side address on the provisioning subnet (default: deterministic)")
+    # provision-only: which data-plane hosts get which packages.
+    p.add_argument("--packages", default=None, metavar="P1,P2,...",
+                   help="provision: comma-separated packages to install on EVERY data-plane "
+                        "VM (used when no --host is given)")
+    p.add_argument("--host", action="append", default=[], metavar="HOST=P1,P2,...",
+                   help="provision: a host_id or vmid and its packages; repeatable. If any "
+                        "--host is given it is the exact host set (--packages is ignored)")
+    p.add_argument("--key-asc", default=None, metavar="PATH",
+                   help="provision: the mirror signing key (armored); default lab-pki")
+    p.add_argument("--dry-run", action="store_true",
+                   help="provision: resolve and print the host->packages plan without "
+                        "opening a window")
     p.add_argument("--db", default=_DEFAULT_DB_PATH,
                    help=f"State-store DB path (default: {_DEFAULT_DB_PATH})")
     p.add_argument("--adapter-config", default=None, help="Path to adapter.conf")
@@ -3310,6 +3325,64 @@ def cmd_te_egress(args: argparse.Namespace, *, ga: Any = None) -> int:
     return 0 if res.healthy else 1
 
 
+def _resolve_provision_hosts(store: Any, deploy_id: str, args: argparse.Namespace) -> dict:
+    """Turn `te window provision`'s `--host`/`--packages` into the
+    `{vmid: [packages]}` map `run_provisioning_window` wants.
+
+      * `--host H=p1,p2` (repeatable): H is a vmid or a twin host_id; if any is
+        given it is the EXACT host set (`--packages` is ignored).
+      * else `--packages p1,p2`: those packages on EVERY data-plane VM
+        (`data_plane_vmids`).
+
+    Raises `WindowError` (status 2 at the CLI) on an empty/unresolvable set, so
+    a typo'd host never silently provisions nothing."""
+    from axrange.o2control.window import WindowError, data_plane_vmids
+
+    def _pkgs(spec: str) -> list:
+        return [p.strip() for p in (spec or "").split(",") if p.strip()]
+
+    if args.host:
+        # host_id -> vmid, resolved from the inventory once.
+        id_to_vmid: dict = {}
+        try:
+            from axrange.planner.inventory import build_twin_inventory
+
+            for h in build_twin_inventory(store, deploy_id).hosts:
+                if h.vmid is not None:
+                    id_to_vmid[str(h.host_id)] = int(h.vmid)
+        except Exception:  # noqa: BLE001 -- inventory unreadable: vmid-only --host still works
+            id_to_vmid = {}
+        out: dict = {}
+        for entry in args.host:
+            if "=" not in entry:
+                raise WindowError(f"--host must be HOST=pkg,pkg (got {entry!r})", status=2)
+            who, _, spec = entry.partition("=")
+            who = who.strip()
+            if who.isdigit():
+                vmid = int(who)
+            elif who in id_to_vmid:
+                vmid = id_to_vmid[who]
+            else:
+                raise WindowError(
+                    f"--host {who!r} is neither a vmid nor a known host of {deploy_id} "
+                    f"(hosts: {sorted(id_to_vmid)})", status=2,
+                )
+            out[vmid] = _pkgs(spec)
+        return out
+
+    if args.packages is not None:
+        pkgs = _pkgs(args.packages)
+        vmids = data_plane_vmids(store, deploy_id)
+        if not vmids:
+            raise WindowError(f"{deploy_id} has no data-plane VMs to provision", status=2)
+        return {v: list(pkgs) for v in vmids}
+
+    raise WindowError(
+        "provision needs --packages P1,P2 (all data-plane VMs) or --host H=P1,P2 "
+        "(per host; repeatable)", status=2,
+    )
+
+
 def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
     """`te window` (see `_add_te_window`). `backend` is a test seam: a fake
     with `attach_window_leg`/`detach_window_leg`/`schedule_window_expiry`/
@@ -3318,8 +3391,8 @@ def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
     from axrange.platform import ConfigError, load_config
     from axrange.o2control.taps import TapPlanError, resolve_target_deploy
     from axrange.o2control.window import (
-        WindowError, armed_ground_truth, close_window, open_window,
-        window_open_ground_truth,
+        WindowError, armed_ground_truth, close_window, data_plane_vmids, open_window,
+        run_provisioning_window, window_open_ground_truth,
     )
     from axrange.planner import StateStore
     from axrange.planner.executor import AdapterError  # AdapterTimeout subclasses it
@@ -3402,6 +3475,39 @@ def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
                        "; NO auto-expiry (close it manually)")
                     + "\n"
                 )
+                return 0
+            if args.window_action == "provision":
+                try:
+                    host_packages = _resolve_provision_hosts(store, deploy_id, args)
+                except WindowError as e:
+                    sys.stderr.write(f"axrange te window: {e}\n")
+                    return 2
+                if args.dry_run:
+                    plan = {str(v): p for v, p in host_packages.items()}
+                    if getattr(args, "json", False):
+                        _print_json({"dry_run": True, "twin": deploy_id, "host_packages": plan})
+                    else:
+                        sys.stdout.write(f"te window provision {deploy_id} (dry-run):\n")
+                        for vmid, pkgs in host_packages.items():
+                            sys.stdout.write(f"  vmid {vmid}: {', '.join(pkgs) or '(pin only)'}\n")
+                    return 0
+                expire = args.seconds if (args.seconds and args.seconds > 0) else None
+                res = run_provisioning_window(
+                    store, deploy_id, backend=backend, node=node,
+                    host_packages=host_packages, expire_seconds=expire,
+                    key_asc_path=args.key_asc,
+                )
+                if getattr(args, "json", False):
+                    _print_json({"provisioned": True, **res.to_dict()})
+                    return 0
+                sys.stdout.write(
+                    f"te window provision {res.twin}: window opened (leg {res.leg_iface}), "
+                    f"{len(res.hosts)} host(s) provisioned, window closed ({res.closed})\n"
+                )
+                for h in res.hosts:
+                    sys.stdout.write(
+                        f"  vmid {h.vmid}: sources={h.sources} install={h.installed or '(pin only)'}\n"
+                    )
                 return 0
             # close
             status = close_window(store, deploy_id, backend=backend, node=node)

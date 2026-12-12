@@ -909,6 +909,15 @@ to the mirror source list, and the base image's stock Debian sources are
 unreachable under containment. This closes part C — the real-app + TRex mix is
 now deployable on a contained twin via a D13 provisioning window.
 
+**Operator CLI added 2026-12-12 — `te window provision`.** The driver is now
+reachable from the CLI alongside `open|close|status`:
+`axrange te window provision <twin> --packages p1,p2` installs those on every
+data-plane VM, or `--host H=p1,p2` (repeatable; H is a host_id or vmid) per
+host; `--dry-run` prints the resolved host→packages plan without opening a
+window, `--seconds` sets the expiry, `--key-asc` overrides the mirror key path.
+It runs the same `run_provisioning_window` cycle (open → pin+install → close,
+window always closes). 5 CLI tests.
+
 ## 9. Spikes
 
 - **S1 (D6): done 2026-12-09.** VyOS (template 9353) on a host-only SDN vnet

@@ -63,6 +63,7 @@ def _seed(db, *, window=None, ever_armed=False):
 class _FakeBackend:
     def __init__(self):
         self.attached, self.detached, self.scheduled, self.cancelled = [], [], [], []
+        self.sources_installed, self.packages_installed, self.sources_removed = [], [], []
 
     def attach_window_leg(self, **kw):
         self.attached.append(kw)
@@ -81,6 +82,18 @@ class _FakeBackend:
     def cancel_window_expiry(self, **kw):
         self.cancelled.append(kw)
         return "cancelled"
+
+    def install_mirror_sources(self, **kw):
+        self.sources_installed.append(kw)
+        return "installed"
+
+    def install_packages(self, **kw):
+        self.packages_installed.append(kw)
+        return "installed"
+
+    def remove_mirror_sources(self, **kw):
+        self.sources_removed.append(kw)
+        return "removed"
 
 
 def _args(*argv):
@@ -186,6 +199,75 @@ def test_close_detaches_and_cancels(tmp_path, capsys):
     assert be.cancelled[0]["twin_token"] == twin_leg_token(TWIN)
     assert "leg detached" in capsys.readouterr().out
     assert _window(db).open is False
+
+
+# ---- provision --------------------------------------------------------------
+def _patch_key(monkeypatch):
+    import axrange.adapter_proxmox.window as aw
+
+    monkeypatch.setattr(aw, "load_mirror_keyring_b64", lambda *_a, **_k: "KEYRING-B64")
+
+
+def test_provision_runs_full_cycle(tmp_path, capsys, monkeypatch):
+    db = tmp_path / "state.db"
+    _seed(db)
+    _patch_key(monkeypatch)
+    be = _FakeBackend()
+    rc = climain.cmd_te_window(
+        _args("provision", TWIN, "--host", "4242=dnsutils,curl",
+              "--db", str(db), "--node", "dev45"),
+        backend=be,
+    )
+    assert rc == 0
+    # the full cycle ran: leg attached + detached, source pinned + removed, pkgs installed
+    assert len(be.attached) == 1 and len(be.detached) == 1
+    assert [k["vmid"] for k in be.sources_installed] == [4242]
+    assert be.packages_installed[0]["packages"] == ["dnsutils", "curl"]
+    assert [k["vmid"] for k in be.sources_removed] == [4242]
+    assert "window closed" in capsys.readouterr().out
+    assert _window(db).open is False
+
+
+def test_provision_dry_run_opens_nothing(tmp_path, capsys, monkeypatch):
+    db = tmp_path / "state.db"
+    _seed(db)
+    _patch_key(monkeypatch)
+    be = _FakeBackend()
+    rc = climain.cmd_te_window(
+        _args("provision", TWIN, "--host", "4242=dnsutils", "--dry-run",
+              "--db", str(db), "--node", "dev45"),
+        backend=be,
+    )
+    assert rc == 0
+    assert be.attached == [] and be.packages_installed == []  # nothing opened/installed
+    assert "dry-run" in capsys.readouterr().out
+
+
+def test_provision_requires_packages_or_host(tmp_path, capsys, monkeypatch):
+    db = tmp_path / "state.db"
+    _seed(db)
+    _patch_key(monkeypatch)
+    be = _FakeBackend()
+    rc = climain.cmd_te_window(
+        _args("provision", TWIN, "--db", str(db), "--node", "dev45"), backend=be,
+    )
+    assert rc == 2
+    assert be.attached == []
+    assert "needs --packages" in capsys.readouterr().err
+
+
+def test_provision_unknown_host_is_loud(tmp_path, capsys, monkeypatch):
+    db = tmp_path / "state.db"
+    _seed(db)
+    _patch_key(monkeypatch)
+    be = _FakeBackend()
+    rc = climain.cmd_te_window(
+        _args("provision", TWIN, "--host", "nope=dnsutils",
+              "--db", str(db), "--node", "dev45"),
+        backend=be,
+    )
+    assert rc == 2
+    assert be.attached == []  # refused before any window opened
 
 
 # ---- resolution / errors ----------------------------------------------------
