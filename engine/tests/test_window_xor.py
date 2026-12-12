@@ -18,8 +18,10 @@ from axrange.o2control.window import (
     arm_gate,
     armed_ground_truth,
     close_window,
+    data_plane_vmids,
     default_window_ip,
     open_window,
+    run_provisioning_window,
     twin_leg_token,
     window_marker,
     window_open_ground_truth,
@@ -150,6 +152,26 @@ class _FakeWindowBackend:
         self.detached = []
         self.scheduled = []
         self.cancelled = []
+        self.sources_installed = []
+        self.packages_installed = []
+        self.sources_removed = []
+        self.fail_install_on = None  # vmid whose install_packages raises
+
+    def install_mirror_sources(self, **kw):
+        self.sources_installed.append(kw)
+        return "installed"
+
+    def install_packages(self, **kw):
+        self.packages_installed.append(kw)
+        if self.fail_install_on is not None and kw.get("vmid") == self.fail_install_on:
+            from axrange.planner.executor import AdapterError
+
+            raise AdapterError("apt boom", error_class="apt-install-failed")
+        return "installed"
+
+    def remove_mirror_sources(self, **kw):
+        self.sources_removed.append(kw)
+        return "removed"
 
     def attach_window_leg(self, **kw):
         self.attached.append(kw)
@@ -441,3 +463,102 @@ def test_close_window_cancels_pending_expiry():
     close_window(st, TWIN, backend=be, node="dev45")
     assert len(be.cancelled) == 1 and be.cancelled[0]["twin_token"] == twin_leg_token(TWIN)
     assert be.detached[0]["vmid"] == 5551
+
+
+# ---- data-plane host enumeration --------------------------------------------
+def test_data_plane_vmids_excludes_routers_and_sinks(monkeypatch):
+    import axrange.planner.inventory as inv_mod
+
+    class _H:
+        def __init__(self, vmid, kind=None, role=None, role_baseline=None):
+            self.vmid, self.kind, self.role, self.role_baseline = vmid, kind, role, role_baseline
+
+    class _Inv:
+        hosts = [
+            _H(10, kind="router", role="edge"),
+            _H(11, role="internet-sink-1"),
+            _H(12, role_baseline="sink"),
+            _H(13, role="file-server"),
+            _H(14, role="ws"),
+            _H(None, role="ws"),              # no recorded vmid -> skipped
+        ]
+
+    monkeypatch.setattr(inv_mod, "build_twin_inventory", lambda _s, _t: _Inv())
+    assert data_plane_vmids(_FakeStore(), TWIN) == [13, 14]
+
+
+# ---- run_provisioning_window: the full XOR-safe cycle -----------------------
+def _patch_key(monkeypatch, *, raises=False):
+    import axrange.adapter_proxmox.window as aw
+
+    def _load(_path=None, **_k):
+        if raises:
+            raise aw.MirrorKeyError("no key here")
+        return "KEYRING-B64"
+
+    monkeypatch.setattr(aw, "load_mirror_keyring_b64", _load)
+
+
+def test_run_provisioning_window_pins_installs_then_removes_and_closes(monkeypatch):
+    _patch_key(monkeypatch)
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    res = run_provisioning_window(
+        st, TWIN, backend=be, node="dev45",
+        host_packages={7001: ["bind9", "nginx"], 7002: []}, expire_seconds=900,
+    )
+    # window opened (leg attached) and then CLOSED
+    assert len(be.attached) == 1
+    assert len(be.detached) == 1 and res.closed == "removed"
+    # every data-plane VM got the apt pin; only the one with packages installed
+    assert {k["vmid"] for k in be.sources_installed} == {7001, 7002}
+    assert [k["vmid"] for k in be.packages_installed] == [7001]
+    assert be.packages_installed[0]["packages"] == ["bind9", "nginx"]
+    # the pin was removed from every touched VM
+    assert {k["vmid"] for k in be.sources_removed} == {7001, 7002}
+    # the recorded marker is closed again
+    assert window_open_ground_truth(st, TWIN).open is False
+
+
+def test_run_provisioning_window_closes_even_when_an_install_fails(monkeypatch):
+    _patch_key(monkeypatch)
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    be.fail_install_on = 7001
+    from axrange.planner.executor import AdapterError
+
+    with pytest.raises(AdapterError):
+        run_provisioning_window(
+            st, TWIN, backend=be, node="dev45",
+            host_packages={7001: ["bind9"]},
+        )
+    # the SAFETY INVARIANT: the window still closed and the pin was removed
+    assert len(be.detached) == 1
+    assert {k["vmid"] for k in be.sources_removed} == {7001}
+    assert window_open_ground_truth(st, TWIN).open is False
+
+
+def test_run_provisioning_window_reads_key_before_opening(monkeypatch):
+    _patch_key(monkeypatch, raises=True)
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    import axrange.adapter_proxmox.window as aw
+
+    with pytest.raises(aw.MirrorKeyError):
+        run_provisioning_window(
+            st, TWIN, backend=be, node="dev45", host_packages={7001: ["bind9"]},
+        )
+    assert be.attached == []  # the twin stayed fully contained -- nothing opened
+
+
+def test_run_provisioning_window_refuses_with_no_hosts(monkeypatch):
+    _patch_key(monkeypatch)
+    st = _FakeStore()
+    _add_twin_with_router(st, vmid=5551)
+    be = _FakeWindowBackend()
+    with pytest.raises(WindowError):
+        run_provisioning_window(st, TWIN, backend=be, node="dev45", host_packages={})
+    assert be.attached == []

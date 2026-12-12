@@ -42,8 +42,13 @@
   2026-12-11 (§8.6 "Part-C brick 2"): the per-host apt pin wired to the mirror
   key** — `load_mirror_keyring_b64` (read + `gpg --dearmor` + base64 off the
   orchestrator) and `install_mirror_sources`/`remove_mirror_sources` backend
-  methods; nothing live yet. Left on C: the real-persona install driver (brick
-  3), then a live verify on a contained twin with a real `install:`.
+  methods; nothing live yet. **Part-C brick 3 built 2026-12-11 (§8.6 "Part-C brick
+  3"): the install driver — `run_provisioning_window` (open → pin+install per
+  data-plane VM → remove+close, window ALWAYS closes), `data_plane_vmids`, and
+  `install_packages` scoped to the mirror. D13 part C is code-complete; nothing
+  live yet.** Left on C: a live verify on a contained twin with a real
+  `install:` (needs a new minimal fixture) — the first part-C step that touches
+  dev45.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -857,10 +862,33 @@ backend methods run the already-written scripts on a **data-plane VM** over QGA:
 update`s to PROVE the signature verifies — loud on failure, so a VM whose pin
 did not take never falls through) and `remove_mirror_sources` (best effort; a
 down VM returns `skipped` rather than failing the close, since the leg teardown
-is the authoritative cut). 9 new unit tests; nothing live yet. Left for C: brick
-3 (the install driver that enumerates a twin's data-plane VMs, opens the window,
-pins + installs per VM, then removes + closes), then a live verify on a
-contained twin that declares at least one real `install:`.
+is the authoritative cut). 9 new unit tests; nothing live yet.
+
+**Part-C brick 3 built 2026-12-11 — the install driver; D13 part C is
+code-complete.** `o2control/window.run_provisioning_window` is the full XOR-safe
+cycle: open the window → for each data-plane VM, pin apt at the mirror and
+install its packages → remove every pin → **close the window**. Its one
+load-bearing property is a `try/finally`: the window ALWAYS closes — a failed
+install, or any exception, still runs the finally that removes the mirror pin
+from every VM touched and calls `close_window`, so a provisioning failure can
+never leave a twin sitting with an open egress leg. An install failure is
+fail-fast (abort, clean up, propagate — a half-provisioned twin is the
+operator's to re-run). The signing key is read + dearmored BEFORE the window
+opens, so a missing key fails with the twin still fully contained. Supporting
+pieces: `data_plane_vmids` (the twin's non-router, non-sink VMs, from the
+inventory) picks the host set, and `RestBackend.install_packages` runs
+`apt-get install` scoped to the mirror source list (`-o
+Dir::Etc::sourcelist=<mirror.list>`) so a package or dependency can only ever
+come from the pinned, signed mirror — never the base image's unreachable stock
+sources — with every package atom validated against `_PKG_ATOM` before it is
+quoted into a command. 14 new unit tests (render + backend + the full-cycle
+driver, including the close-on-failure invariant); nothing live yet.
+
+Left for C: a **live verify** — a contained twin that declares at least one real
+`install:`, run through `run_provisioning_window`, confirming packages land from
+the mirror and the twin reads back verified `measure` with the leg gone. That
+needs a new minimal fixture (d13-winverify had no installs) and is the first
+part-C step that touches dev45.
 
 ## 9. Spikes
 

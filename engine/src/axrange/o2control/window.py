@@ -420,6 +420,111 @@ def open_window(
     )
 
 
+def data_plane_vmids(store: Any, twin: str) -> list[int]:
+    """The twin's DATA-PLANE VM ids -- every host that is neither a router nor a
+    sink (the hosts a provisioning run installs real packages on). Read from the
+    twin inventory (`build_twin_inventory`, LES-037), the same op rows the
+    topology resolver uses. A host with no recorded vmid is skipped."""
+    from axrange.o2control.containment import _is_sink_role
+    from axrange.planner.inventory import build_twin_inventory
+
+    inv = build_twin_inventory(store, twin)
+    out: list[int] = []
+    for h in inv.hosts:
+        if str(h.kind or "").lower() == "router":
+            continue
+        if _is_sink_role(h.role) or _is_sink_role(h.role_baseline):
+            continue
+        if h.vmid is not None:
+            out.append(int(h.vmid))
+    return out
+
+
+@dataclass
+class HostProvisionResult:
+    vmid: int
+    sources: str = ""
+    installed: Optional[str] = None
+
+
+@dataclass
+class ProvisionWindowResult:
+    twin: str
+    leg_iface: str
+    hosts: list[HostProvisionResult]
+    closed: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "twin": self.twin, "leg_iface": self.leg_iface, "closed": self.closed,
+            "hosts": [
+                {"vmid": h.vmid, "sources": h.sources, "installed": h.installed}
+                for h in self.hosts
+            ],
+        }
+
+
+def run_provisioning_window(
+    store: Any, twin: str, *, backend: Any, node: str,
+    host_packages: dict[int, Any], expire_seconds: Optional[int] = 1800,
+    key_asc_path: Optional[str] = None, now: Optional[str] = None,
+    timeout_s: int = 600,
+) -> ProvisionWindowResult:
+    """The full XOR-safe provisioning cycle (§8.6 part C, brick 3): open a
+    window, then for each data-plane VM pin apt at the mirror and install its
+    packages, then remove every pin and CLOSE the window.
+
+    `host_packages` maps a data-plane vmid to its package atoms (an empty list
+    pins apt but installs nothing). `data_plane_vmids` builds the key set; the
+    caller supplies the packages (from the twin's `install:` specs, or
+    explicitly), so this driver stays independent of where the list comes from.
+
+    THE SAFETY INVARIANT: the window ALWAYS closes. The install loop runs inside
+    a `try` whose `finally` removes the mirror pin from every VM it touched and
+    calls `close_window` -- so a failed install (or any exception) can never
+    leave a twin sitting with an open egress leg. An install failure is
+    fail-fast (it aborts the run and propagates after the window is closed): a
+    half-provisioned twin is the operator's to re-run, not something to paper
+    over. The signing key is read and dearmored BEFORE the window opens, so a
+    missing key fails with the twin still fully contained."""
+    from axrange.adapter_proxmox.window import DEFAULT_MIRROR_KEY_ASC, load_mirror_keyring_b64
+
+    if not host_packages:
+        raise WindowError(f"no data-plane hosts to provision on {twin}", status=400)
+    keyring_b64 = load_mirror_keyring_b64(key_asc_path or DEFAULT_MIRROR_KEY_ASC)
+
+    win = open_window(
+        store, twin, backend=backend, node=node,
+        expire_seconds=expire_seconds, now=now, timeout_s=timeout_s,
+    )
+    hosts: list[HostProvisionResult] = []
+    touched: list[int] = []
+    try:
+        for vmid, pkgs in host_packages.items():
+            vmid = int(vmid)
+            hr = HostProvisionResult(vmid=vmid)
+            hosts.append(hr)
+            hr.sources = backend.install_mirror_sources(
+                node=node, vmid=vmid, keyring_b64=keyring_b64, timeout_s=timeout_s,
+            )
+            touched.append(vmid)
+            atoms = [str(p) for p in (pkgs or [])]
+            if atoms:
+                hr.installed = backend.install_packages(
+                    node=node, vmid=vmid, packages=atoms, timeout_s=timeout_s,
+                )
+    finally:
+        for vmid in touched:
+            try:
+                backend.remove_mirror_sources(node=node, vmid=int(vmid), timeout_s=60)
+            except Exception:  # noqa: BLE001 -- pin removal is best effort; close is the real cut
+                pass
+        closed = close_window(store, twin, backend=backend, node=node, now=now)
+    return ProvisionWindowResult(
+        twin=twin, leg_iface=win.leg_iface, hosts=hosts, closed=closed,
+    )
+
+
 def close_window(
     store: Any, twin: str, *, backend: Any, node: str, now: Optional[str] = None,
     timeout_s: int = 60,

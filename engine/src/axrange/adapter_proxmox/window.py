@@ -52,8 +52,10 @@ from __future__ import annotations
 import base64
 import ipaddress
 import os
+import re
 import shlex
 import subprocess
+from typing import Sequence
 
 from axrange.adapter_proxmox.c2 import (  # noqa: F401  (reuse, LES-037)
     free_nic_index,
@@ -326,6 +328,45 @@ def render_mirror_sources_teardown_script() -> str:
     mirror even if the leg were somehow reattached. Prints `AXR_WIN_SRC_GONE`."""
     return f"""rm -f {shlex.quote(MIRROR_SOURCES_LIST)} {shlex.quote(MIRROR_KEYRING)}
 echo AXR_WIN_SRC_GONE
+"""
+
+
+#: A Debian package atom: a name, optionally pinned `=version`. Validated at
+#: render time so a crafted name can never reach a shell (LES-001) -- the list
+#: comes from a twin config, which is data, not trusted input.
+_PKG_ATOM = re.compile(r"^[a-z0-9][a-z0-9+.\-]*(=[A-Za-z0-9+.:~\-]+)?$")
+
+
+class PackageNameError(ValueError):
+    """An apt package atom that failed validation -- raised at render time."""
+
+
+def render_apt_install_script(packages: Sequence[str]) -> str:
+    """Shell run on a data-plane VM during an open window: `apt-get install` the
+    given packages FROM THE MIRROR ONLY (§8.6 part C, brick 3). apt is scoped to
+    the mirror source list (`-o Dir::Etc::sourcelist=<mirror.list>
+    -o sourceparts=-`), the same scoping `render_mirror_sources_script`'s update
+    used, so the base image's stock Debian sources (unreachable under
+    containment) are never consulted and the pinned, signed mirror is the only
+    place a package or a dependency can come from. Prints `AXR_WIN_APT_OK`, or
+    fails loud.
+
+    Every atom is validated against `_PKG_ATOM` before it is quoted into the
+    command -- the list originates in a twin config (data), so a name with shell
+    metacharacters is a render-time `PackageNameError`, never a guest command."""
+    atoms = [str(p).strip() for p in packages if str(p).strip()]
+    if not atoms:
+        raise PackageNameError("render_apt_install_script: no packages to install")
+    bad = [a for a in atoms if not _PKG_ATOM.match(a)]
+    if bad:
+        raise PackageNameError(f"refusing unsafe apt package atom(s): {bad}")
+    quoted = " ".join(shlex.quote(a) for a in atoms)
+    return f"""set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get install -y --no-install-recommends \\
+  -o Dir::Etc::sourcelist={MIRROR_SOURCES_LIST} -o Dir::Etc::sourceparts=- \\
+  {quoted} </dev/null
+echo AXR_WIN_APT_OK
 """
 
 

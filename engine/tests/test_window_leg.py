@@ -194,6 +194,7 @@ class _FakeGA:
     _result = _ExecRes(0, "AXR_WIN_OK\n")            # the leg / unleg exec
     _fwd_result = _ExecRes(0, "AXR_WIN_FWD_OK\n")    # the forward-SNAT install exec
     _src_result = _ExecRes(0, "AXR_WIN_SRC_OK\n")    # the apt-pin install exec
+    _apt_result = _ExecRes(0, "AXR_WIN_APT_OK\n")    # the apt-get install exec
     _raise = False                                   # make exec raise (teardown-skip path)
     _scripts: list[str] = []                         # every script exec'd, in order
 
@@ -214,6 +215,8 @@ class _FakeGA:
             return _ExecRes(0, "AXR_WIN_SRC_GONE\n")
         if "masquerade" in script:                   # forward SNAT install
             return type(self)._fwd_result
+        if "AXR_WIN_APT_OK" in script:               # apt-get install
+            return type(self)._apt_result
         if "AXR_WIN_SRC_OK" in script:               # apt-pin install
             return type(self)._src_result
         return type(self)._result                    # the leg / unleg / scripted result
@@ -242,12 +245,14 @@ class _FakeClient:
         return None
 
 
-def _backend_with_ga(monkeypatch, result, fwd_result=None, src_result=None, raise_exec=False):
+def _backend_with_ga(monkeypatch, result, fwd_result=None, src_result=None,
+                     apt_result=None, raise_exec=False):
     import axrange.adapter_proxmox.guest_agent as ga_mod
 
     _FakeGA._result = result
     _FakeGA._fwd_result = fwd_result or _ExecRes(0, "AXR_WIN_FWD_OK\n")
     _FakeGA._src_result = src_result or _ExecRes(0, "AXR_WIN_SRC_OK\n")
+    _FakeGA._apt_result = apt_result or _ExecRes(0, "AXR_WIN_APT_OK\n")
     _FakeGA._raise = raise_exec
     _FakeGA._scripts = []
     monkeypatch.setattr(ga_mod, "GuestAgent", _FakeGA)
@@ -375,6 +380,47 @@ def test_remove_mirror_sources_skipped_when_guest_unreachable(monkeypatch):
     backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"), raise_exec=True)
     # a down VM must not fail the close: the leg teardown is the real cut.
     assert backend.remove_mirror_sources(node="dev45", vmid=7001) == "skipped"
+
+
+# ---- the apt-install render + RestBackend.install_packages (brick 3) --------
+def test_apt_install_scopes_to_mirror_only_and_validates():
+    s = window.render_apt_install_script(["bind9", "nginx=1.22.1-9"])
+    # scoped to the mirror source list: stock debian sources are never consulted
+    assert f"-o Dir::Etc::sourcelist={window.MIRROR_SOURCES_LIST} -o Dir::Etc::sourceparts=-" in s
+    assert "apt-get install -y --no-install-recommends" in s
+    assert "bind9" in s and "nginx=1.22.1-9" in s
+    assert "AXR_WIN_APT_OK" in s
+
+
+def test_apt_install_rejects_unsafe_package_atom():
+    with pytest.raises(window.PackageNameError):
+        window.render_apt_install_script(["nginx; rm -rf /"])
+    with pytest.raises(window.PackageNameError):
+        window.render_apt_install_script([])  # nothing to install
+
+
+def test_install_packages_ok(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    assert backend.install_packages(node="dev45", vmid=7001, packages=["bind9"]) == "installed"
+    assert any("apt-get install" in s for s in _FakeGA._scripts)
+
+
+def test_install_packages_loud_on_apt_failure(monkeypatch):
+    backend, _ = _backend_with_ga(
+        monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"),
+        apt_result=_ExecRes(100, "", "E: Unable to locate package foo\n"),
+    )
+    with pytest.raises(AdapterError) as ei:
+        backend.install_packages(node="dev45", vmid=7001, packages=["bind9"])
+    assert ei.value.error_class == "apt-install-failed"
+
+
+def test_install_packages_rejects_unsafe_atom_before_guest(monkeypatch):
+    backend, _ = _backend_with_ga(monkeypatch, _ExecRes(0, "AXR_WIN_OK\n"))
+    with pytest.raises(AdapterError) as ei:
+        backend.install_packages(node="dev45", vmid=7001, packages=["evil; reboot"])
+    assert ei.value.error_class == "adapter-input"
+    assert not _FakeGA._scripts  # nothing ran on the guest
 
 
 # ---- hypervisor-side expiry render + scheduling -----------------------------

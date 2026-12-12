@@ -1387,6 +1387,36 @@ exit 0
             )
         return "installed"
 
+    def install_packages(
+        self, *, node: str, vmid: int, packages: list[str], timeout_s: int = 600,
+    ) -> str:
+        """Install packages on a DATA-PLANE VM from the pinned mirror during an
+        open window (§8.6 part C, brick 3). The caller must have pinned apt first
+        (`install_mirror_sources`) and must run this only while the window + its
+        SNAT are up. apt is scoped to the mirror source list, so nothing is ever
+        fetched from the base image's unreachable stock sources. Loud on
+        failure. Returns 'installed'."""
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+        from axrange.adapter_proxmox.window import PackageNameError, render_apt_install_script
+
+        try:
+            script = render_apt_install_script(packages)
+        except PackageNameError as exc:
+            raise AdapterError(
+                f"install-packages: {exc}", error_class="adapter-input",
+            ) from exc
+        ga = GuestAgent(self.client, node)
+        ga.wait_ready(int(vmid), timeout_s=60)
+        res = ga.exec(int(vmid), ["/bin/sh", "-c", script], timeout_s=timeout_s)
+        out = (res.stdout or "") + (res.stderr or "")
+        if res.exit_code != 0 or "AXR_WIN_APT_OK" not in out:
+            raise AdapterError(
+                f"install-packages: apt install on vmid {vmid} failed "
+                f"(exit {res.exit_code}): {out[:300]}",
+                error_class="apt-install-failed",
+            )
+        return "installed"
+
     def remove_mirror_sources(
         self, *, node: str, vmid: int, timeout_s: int = 60,
     ) -> str:
