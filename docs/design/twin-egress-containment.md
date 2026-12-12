@@ -45,10 +45,12 @@
   methods; nothing live yet. **Part-C brick 3 built 2026-12-11 (§8.6 "Part-C brick
   3"): the install driver — `run_provisioning_window` (open → pin+install per
   data-plane VM → remove+close, window ALWAYS closes), `data_plane_vmids`, and
-  `install_packages` scoped to the mirror. D13 part C is code-complete; nothing
-  live yet.** Left on C: a live verify on a contained twin with a real
-  `install:` (needs a new minimal fixture) — the first part-C step that touches
-  dev45.
+  `install_packages` scoped to the mirror.** **Part-C live verify PASSED
+  2026-12-12 (§8.6 "Part-C live verify") on a throwaway contained twin: window
+  opened → `dnsutils` installed from the mirror (apt history confirms) → pin +
+  leg + SNAT torn down → twin contained again, arming re-allowed. D13 part C is
+  proven end-to-end; the real-app + TRex mix is now deployable on a contained
+  twin via a provisioning window.**
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -884,11 +886,28 @@ sources — with every package atom validated against `_PKG_ATOM` before it is
 quoted into a command. 14 new unit tests (render + backend + the full-cycle
 driver, including the close-on-failure invariant); nothing live yet.
 
-Left for C: a **live verify** — a contained twin that declares at least one real
-`install:`, run through `run_provisioning_window`, confirming packages land from
-the mirror and the twin reads back verified `measure` with the leg gone. That
-needs a new minimal fixture (d13-winverify had no installs) and is the first
-part-C step that touches dev45.
+**Part-C live verify — passed 2026-12-12. D13 part C is proven end-to-end.** On
+dev45, a fresh throwaway topological-contained twin (`d13-winverify-ab8d1c1b` —
+gw router `uplink: sink`, no egress block, so resolved via `_topology`, not an
+egress op input; edge `gw`, data-plane `host1`) was driven through
+`run_provisioning_window` installing `dnsutils`:
+- **Before:** `dnsutils`/`dig` absent on host1; the mirror (`10.255.244.10`)
+  **unreachable** from host1 (host1 routes it via gw, which default-routes to the
+  sink) — containment holds.
+- **The cycle:** the driver opened the window (leg `wpbe51cf65` on gw + the
+  `axrwin` SNAT), pinned host1's apt at the signed mirror, `apt-get install`ed
+  (apt history shows the exact scoped command and `dnsutils` + `bind9-dnsutils`
+  installed from the mirror closure), removed the pin, and closed the window.
+- **After:** `dnsutils 1:9.18.49-1~deb12u3` installed and `dig` works; the apt
+  source + keyring are **gone**; the mirror is **unreachable again**; gw's leg
+  NIC is detached and the `axrwin` SNAT table is gone; the engine reads the twin
+  back as **contained by topology, window closed, arming re-allowed** (XOR back
+  in the safe corner). Twin destroyed afterward (ROE: throwaway, torn down).
+
+The package could only have come from the mirror: `install_packages` scopes apt
+to the mirror source list, and the base image's stock Debian sources are
+unreachable under containment. This closes part C — the real-app + TRex mix is
+now deployable on a contained twin via a D13 provisioning window.
 
 ## 9. Spikes
 
