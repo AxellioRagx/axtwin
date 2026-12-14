@@ -49,7 +49,7 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   python3 http.server; offline signature-checked install verified. Still to build: the
   window-leg (`qm set`), the window↔arm XOR gates (+ arm-gate in the D10 path), the per-twin
   lock, and the hypervisor-side expiry. **Sign-off:** D4 & D8 signed off 2026-12-14; **D11 out of
-  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). Still open: D2, D7, D10, D12.
+  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). **D2 signed off 2026-12-14** (option a, ragx-dev on-corp orchestrator). Still open: D7, D10, D12.
 - **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
   - te `corp-hq-trex-f513b88d` completed in 33 min.
   - tfc `tfc-corp-hq-trex-f513b88d-55e425d2` (trex-only: 4 generators, 6 lines).
@@ -96,7 +96,10 @@ None. No half-edited code.
 4. **D5 leftovers** (design §8.5, "Not done"): `firewall=1` on the C2 NIC (D7/S4); `exr`
    should read `attach-c2-leg`'s output instead of an explicit `server:`; `install-agent`
    has no teardown.
-5. **Sign-off round:** D2, D7, D10, D12 still open (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
+5. **Sign-off round:** D7, D10, D12 still open (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
+   **D2 signed off 2026-12-14** — option (a): ragx-dev stays the on-corp orchestrator, hardened as a crown jewel.
+   Residual accepted (corp-side compromise of ragx-dev reaches the hypervisor). Follow-on: `config/adapter.conf` was
+   0644 on ragx-dev — tighten to 0600.
    **D4 signed off 2026-12-14** (plane = tier, fail-closed; enforcement green in `test_egress_containment.py`).
    **D8 signed off 2026-12-14** (no physical port on engine/lab bridges; holds by construction — verified on dev45 —
    but the apply-time `/sys/class/net/<port>/device` refusal guard is **still to build**).

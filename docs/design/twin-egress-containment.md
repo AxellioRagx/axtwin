@@ -68,9 +68,11 @@
     physical port on engine/lab bridges) — both **signed off 2026-12-14**. D8's
     invariant holds by construction today; its apply-time refusal guard is a
     build follow-on.
-  - **Management location:** **D2** (orchestrator). **D11** (hypervisor API/SSH)
-    is **out of scope as of 2026-12-14** — dev45's management plane stays openly
-    corp-reachable by operator choice; residual consciously accepted (see §8.2 D11).
+  - **Management location:** **D2** (orchestrator) **signed off 2026-12-14** —
+    option (a), ragx-dev stays the on-corp orchestrator, hardened as a crown jewel;
+    residual accepted. **D11** (hypervisor API/SSH) is **out of scope as of
+    2026-12-14** — dev45's management plane stays openly corp-reachable by operator
+    choice; residual consciously accepted (see §8.2 D2 and D11).
   - **Boundary alerting:** **D12**.
   - **Detection track (§13):** run **EX-01** (spike **S7**); prevention item #2
     (proxy CSP) is held until Vector A is detected-or-proven-invisible.
@@ -289,7 +291,7 @@ another NIC does not shrink it; that is D11.
 | # | Decision | Recommendation |
 |---|---|---|
 | **D1** | **[built 2026-12-09, §8.4]** **Router uplink to the sink:** drop `__wan__`; routers on the uplink segment default-route to the `role: sink` node; a twin with routers and no sink fails to plan; `NET-170` becomes an error; VyOS nameservers point at the twin's DNS node. | Yes, with D6 and D9. |
-| **D2** | **Where the orchestrator lives.** ragx-dev holds the PVE token and root SSH, and is on corp (V7). (a) Keep it there and harden it as a crown jewel. (b) Move orchestration to a lab-mgmt VM behind the jump, with ragx-dev driving it through the jump. | (a) for now: the hypervisor's own API is on corp regardless (D11, now out of scope — §8.2). Revisit if the orchestrator's corp exposure is reconsidered. |
+| **D2** | **[signed off 2026-12-14 — option (a)]** **Where the orchestrator lives.** ragx-dev holds the PVE token and root SSH, and is on corp (V7). **(a) Keep it there, hardened as a crown jewel — chosen.** (b) Move orchestration to a lab-mgmt VM behind the jump was rejected: with D11 out of scope the hypervisor API is intentionally corp-open anyway, so moving the orchestrator off corp buys little. **Accepted residual:** a corp-side compromise of ragx-dev reaches the hypervisor (same class as the D11 residual). **Hardening follow-ons (not blockers):** `config/adapter.conf` (PVE token + root-SSH key path) is gitignored and untracked but was mode 0644 on ragx-dev 2026-12-14 — tighten to 0600; and keep what the orchestrator trusts back from twin guests minimal. | Option (a), signed off. Residual consciously accepted. |
 | **D3** | **[built 2026-12-03, §8.3]** **Stand up lab-mgmt + the proxy/jump host. This is the re-architecture.** lab-mgmt is a host-internal bridge (no physical port, no host IP, so the host does not route it). The proxy is a hardened VM: north leg corp, south leg lab-mgmt; reverse proxy for UIs and jump for SSH; per-backend allowlist, MFA, full logging; `ip_forward=0`. Then move o2-host, Prometheus, the CALDERA UI and XPress-SW-A/B management onto lab-mgmt. | Yes. It changes the out-of-band O2 stack and the XPress appliances' management addressing, so it needs the user's go and a maintenance window. |
 | **D4** | **[signed off 2026-12-14]** **Plane = tier, fail-closed** (§6.3); management components come from the lab manifest. An explicit `plane:` tag is allowed but may only say `data` in a twin. As built: the twin IR carries no management-plane concept (plane follows purely from tier), the adapter refuses any data-plane NIC on corp or a non-engine bridge, and the `o2` tier is the only management plane and is exempt — green in `test_egress_containment.py` (`test_data_plane_nic_on_corp_bridge_is_refused`, `test_tfc_nic_on_corp_bridge_is_refused`, `test_o2_tier_is_management_plane_and_exempt`). | Yes: no per-node field to forget, so it is fail-closed by construction. |
 | **D5** | **[built 2026-12-09, §8.5]** **Dedicated CALDERA box (R6/R9):** a new VM, not o2-host. Leg 1 lab-mgmt (UI, reached only via the proxy); leg 2 the twin's C2 segment, wired by `tap deploy`. Contacts are published on the C2 IP only (no `0.0.0.0`/`[::]`). No PVE credentials, no route to the API (the host table already drops anything new from engine bridges; lab-mgmt carries no host IP). `firewall=1` on the C2 NIC (allow 7010–7012/8888 in, nothing out). | Yes. Its C2 NIC is not a mirror source; capture mirrors the router side of the C2 segment (V9). |
