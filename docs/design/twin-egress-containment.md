@@ -945,8 +945,23 @@ window always closes). 5 CLI tests.
   `ACCEPT` explicitly, so node management is not changed.)
 - **S5 (R9/V7): done 2026-12-03:** no credentials (V11). Originally: does o2-host hold PVE credentials or reach `:8006`? Is it
   safe to leave it, or must it be rebuilt clean on lab-mgmt?
-- **S6 (D10):** a Debian guest with the agent removed and devices stripped:
-  does it boot and run the Sandcat unit unattended?
+- **S6 (D10): done 2026-12-14. PASS.** A Debian guest with the agent removed
+  and devices stripped boots and runs the Sandcat unit unattended. Hand-wired
+  scratch VM (clone of `img-debian-12-cloud` 620 → vmid 9620) on a host-internal
+  bridge `s6c2` (no host IP, IPv6 off; `bridge-nf-call-iptables=0`, so L2 to the
+  C2 leg is untouched by `axr_contain`). A C2 leg was added to caldera-c2 (122)
+  by hand, replicating `attach-c2-leg` (NIC renamed `c2s6`, `10.250.0.5/24`,
+  matched by the box firewall's `c2*` rule for `:8889`). The agent was planted
+  with the engine's own `render_sandcat_agent` output (`enable --now` →
+  `http://10.250.0.5:8889`); baseline registration confirmed with QGA present.
+  Arm: `qm set --delete agent` + `--delete serial0` + `--vga none` +
+  `--balloon 0`, then stop/start. After the restart `qm agent ping` fails (no
+  backdoor) and the agent **re-registers unattended** — a fresh beacon climbs at
+  Caldera while the pre-arm paw stays frozen. Findings: (a) `vga: serial0` must
+  change with `serial0` (used `--vga none`); (b) Sandcat mints a **new paw per
+  boot**, so agent identity is not stable across the arm restart (carry to S7
+  detection correlation). The scratch VM, the C2 leg and `s6c2` were torn down
+  (contaminated twin → one-way lifecycle).
 - **S7 (detection, §13):** on a throwaway twin, run the three vectors
   (browser-path exfil, C2-leg exfil, intra-twin lateral movement) against a
   captured baseline and test whether each is recoverable from the O2 sensor

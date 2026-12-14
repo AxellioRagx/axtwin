@@ -89,11 +89,13 @@ None. No half-edited code.
    redeploy with `tfc/default.yaml` (real personas + TRex) instead of `trex-only`, verify,
    close the window. Blocked until step 1.
 3. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
-   throwaway twin, never `te-186106` or corp. Needs arming (D10 ← spike S6). Baseline first.
+   throwaway twin, never `te-186106` or corp. Needs arming (D10 ← spike S6, **done 2026-12-14, PASS** —
+   see design §9; arm = `qm set --delete agent/--delete serial0/--vga none/--balloon 0` + stop/start,
+   agent re-registers unattended with no QGA). Baseline first. Note for S7: Sandcat mints a new paw per boot.
 4. **D5 leftovers** (design §8.5, "Not done"): `firewall=1` on the C2 NIC (D7/S4); `exr`
    should read `attach-c2-leg`'s output instead of an explicit `server:`; `install-agent`
    has no teardown.
-5. **Sign-off round:** D4, D7–D12 (design §8.2); D7←spike S4, D10←spike S6.
+5. **Sign-off round:** D4, D7–D12 (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
 6. **Parked corp round trip:**
    - v3f results (`~/.axrange/newcorp-rt/v3f-h1|v3f-h4/compare.txt`, 11-30) are unread and unrecorded;
    - the P1 traffic fixes are still open: Windows `command` personas, a PowerShell serve
