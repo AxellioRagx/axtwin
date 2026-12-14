@@ -97,6 +97,8 @@ None. No half-edited code.
    has no teardown.
 5. **Sign-off round:** D7–D12 (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
    **D4 signed off 2026-12-14** (plane = tier, fail-closed; enforcement green in `test_egress_containment.py`).
+   **D8 signed off 2026-12-14** (no physical port on engine/lab bridges; holds by construction — verified on dev45 —
+   but the apply-time `/sys/class/net/<port>/device` refusal guard is **still to build**).
 6. **Parked corp round trip:**
    - v3f results (`~/.axrange/newcorp-rt/v3f-h1|v3f-h4/compare.txt`, 11-30) are unread and unrecorded;
    - the P1 traffic fixes are still open: Windows `command` personas, a PowerShell serve

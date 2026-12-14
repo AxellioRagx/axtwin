@@ -64,8 +64,10 @@
     arm-gate as a precondition; gated on spike **S6**.
   - **Firewall:** **D7** (host table + `firewall=1` only on chokepoint NICs),
     plus the D5 C2-NIC leftover (§8.5); gated on spike **S4**.
-  - **Plane & substrate:** **D4** (plane = tier, fail-closed) — **signed off
-    2026-12-14**; **D8** (no physical port on engine/lab bridges) still open.
+  - **Plane & substrate:** **D4** (plane = tier, fail-closed) and **D8** (no
+    physical port on engine/lab bridges) — both **signed off 2026-12-14**. D8's
+    invariant holds by construction today; its apply-time refusal guard is a
+    build follow-on.
   - **Management location:** **D2** (orchestrator), **D11** (hypervisor API/SSH).
   - **Boundary alerting:** **D12**.
   - **Detection track (§13):** run **EX-01** (spike **S7**); prevention item #2
@@ -199,7 +201,7 @@ bridges and D11 asks where its management lives.
 | R5 | Only the proxy and the CALDERA box are dual-homed; forwarding off, default-deny per leg. | **[sign-off] D3/D5** | built with those boxes |
 | R6 | Dedicated CALDERA VM on lab-mgmt plus a tapped C2 segment; contacts bound to the C2 IP only; UI and Prometheus only via the proxy. | **[sign-off] D5** | `tap deploy` wires the C2 leg; Sandcat server URL = C2 IP |
 | R7 | Egress off for adversary twins; any real outbound is opt-in, non-corp, allowlisted, and never while an attacker role is armed. | **[sign-off] D9** (with D1); **D13** for the controlled-window case | default: no egress leg exists at all; a window, if used, is hypervisor-gated and XOR with arm (D13) |
-| R8 | Dedicated physical substrate for adversary twins. | **[sign-off] D8**, restated (§7) | apply-time check: no engine or lab bridge has a physical port |
+| R8 | Dedicated physical substrate for adversary twins. | **[signed off 2026-12-14, guard still to build] D8**, restated (§7) | holds by construction (host-internal bridges, verified); apply-time refusal guard not yet built |
 | R9 | The adversary-facing box holds no privileges: no PVE/orchestration credentials, no API route, not the orchestrator. | **[sign-off] D5** | validator over the lab manifest, plus a live probe at deploy (spike S5) |
 | R10 | Attacker VMs without the guest agent, hardened device set; the PVE API/SSH never twin- or lab-reachable. | **[ship]** for the API/SSH reach (host table); **[sign-off] D10** for the agent and devices | |
 | R11 | Provision → cut egress → verify → arm. | **[sign-off] D10**; **D13** hardens the ordering into an interlock | the engine's arm step (§6.3); D13 makes window↔arm a hypervisor-enforced XOR, fresh-twin-only |
@@ -291,7 +293,7 @@ another NIC does not shrink it; that is D11.
 | **D5** | **[built 2026-12-09, §8.5]** **Dedicated CALDERA box (R6/R9):** a new VM, not o2-host. Leg 1 lab-mgmt (UI, reached only via the proxy); leg 2 the twin's C2 segment, wired by `tap deploy`. Contacts are published on the C2 IP only (no `0.0.0.0`/`[::]`). No PVE credentials, no route to the API (the host table already drops anything new from engine bridges; lab-mgmt carries no host IP). `firewall=1` on the C2 NIC (allow 7010–7012/8888 in, nothing out). | Yes. Its C2 NIC is not a mirror source; capture mirrors the router side of the C2 segment (V9). |
 | **D6** | **[built 2026-12-09, §8.4]** **Host-only mgmt vnet for VyOS** (§6.2). | Yes, with D1. |
 | **D7** | **Firewall model.** The brief: enable `pve-firewall` plus `firewall=1` on twin legs. That breaks every tap (V9), and enabling the datacenter firewall changes the hypervisor's input policy cluster-wide. Proposal: the **host table** (built) as the hypervisor and forwarding guard; `firewall=1` **only on the chokepoint VMs' legs** (proxy, CALDERA C2 NIC), which are not mirror sources; **no** `firewall=1` on twin-internal legs. Under the threat model those legs carry no corp or lab path once R1/R2 hold. | Proposal as stated. If the user wants per-NIC filtering on twin legs as well, that is a tap-fabric rework (mirror `fwln` ports) plus a capture re-verify. |
-| **D8** | **R8 restated** (§7): no physical port on any engine or lab-mgmt bridge, enforced at apply time; `nic1/2/3` only for R7. | Yes. |
+| **D8** | **[signed off 2026-12-14, guard still to build]** **R8 restated** (§7): no physical port on any engine or lab-mgmt bridge, enforced at apply time; `nic1/2/3` only for R7. As built: the invariant **holds by construction today** — every engine/lab bridge is host-internal with only virtual ports (verified 2026-12-14 on dev45: `axlab0`/`axprov0`/`o2v*`/`tev*` carry only VM taps/veths; `vmbr0`, the one physically-ported bridge via `nic0`, is not an engine bridge — `test_host_bridges_are_not_engine_bridges`). **Not yet built:** the apply-time `/sys/class/net/<port>/device` refusal that would reject a bridge if a physical port were ever added (the `/device` check exists only as the mirror-MTU skip guard in `adapter_proxmox/ssh.py`). | Yes. |
 | **D9** | **Packages under sink mode:** bake each twin's package set into image profiles (`catalog/image-profiles.yaml`), so deploy installs nothing. | Yes (the user chose this 2026-12-02). Needs an image-build round per profile. **Either/or with D13** (bake *or* window) — adopt one for the package problem, not both. |
 | **D10** | **Attacker VMs (R10/R11).** The engine provisions over QGA, which installs the Sandcat unit **disabled**. Arm step: `qm set --agent 0` and strip unused devices (serial, spice/clipboard, virtiofs, balloon); verify no egress leg exists and the host table is live; then **restart**. The unit is enabled for that boot, so arming *is* the restart that removes the agent. After that, no QGA and no backdoor, by design. **D13's arm-gate is a precondition inside this step:** it extends the "verify no egress leg exists" check into the full window↔arm XOR (§8.6). | Yes. Arming becomes a `tap`/`exr` step, not a `te` deploy step. |
 | **D11** | **Hypervisor management.** dev45's API/SSH stays on corp (nic0), behind host ACLs (allow corp only from ragx-dev and the proxy north leg). Moving it to lab-mgmt behind the jump needs a second host IP and a PVE cluster-network decision. | ACL now; relocation later. |
