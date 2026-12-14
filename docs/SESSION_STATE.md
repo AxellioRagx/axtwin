@@ -48,7 +48,8 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   axprov0 serve .244.10, no corp NIC) serving a signed 173-pkg partial Debian repo via
   python3 http.server; offline signature-checked install verified. Still to build: the
   window-leg (`qm set`), the window↔arm XOR gates (+ arm-gate in the D10 path), the per-twin
-  lock, and the hypervisor-side expiry. **Still for sign-off:** D4, D7–D12.
+  lock, and the hypervisor-side expiry. **Sign-off:** D4 & D8 signed off 2026-12-14; **D11 out of
+  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). Still open: D2, D7, D10, D12.
 - **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
   - te `corp-hq-trex-f513b88d` completed in 33 min.
   - tfc `tfc-corp-hq-trex-f513b88d-55e425d2` (trex-only: 4 generators, 6 lines).
@@ -95,10 +96,13 @@ None. No half-edited code.
 4. **D5 leftovers** (design §8.5, "Not done"): `firewall=1` on the C2 NIC (D7/S4); `exr`
    should read `attach-c2-leg`'s output instead of an explicit `server:`; `install-agent`
    has no teardown.
-5. **Sign-off round:** D7–D12 (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
+5. **Sign-off round:** D2, D7, D10, D12 still open (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
    **D4 signed off 2026-12-14** (plane = tier, fail-closed; enforcement green in `test_egress_containment.py`).
    **D8 signed off 2026-12-14** (no physical port on engine/lab bridges; holds by construction — verified on dev45 —
    but the apply-time `/sys/class/net/<port>/device` refusal guard is **still to build**).
+   **D11 out of scope 2026-12-14** (user decision): dev45's API/SSH stays broadly corp-reachable for operator access;
+   no corp-side ACL, no relocation. Accepted residual — the hypervisor mgmt plane (trust root) is reachable from the
+   whole corp LAN. Revisit only if the corp-side threat model tightens.
 6. **Parked corp round trip:**
    - v3f results (`~/.axrange/newcorp-rt/v3f-h1|v3f-h4/compare.txt`, 11-30) are unread and unrecorded;
    - the P1 traffic fixes are still open: Windows `command` personas, a PowerShell serve
