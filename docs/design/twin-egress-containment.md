@@ -204,7 +204,7 @@ bridges and D11 asks where its management lives.
 | R8 | Dedicated physical substrate for adversary twins. | **[signed off 2026-12-14, guard still to build] D8**, restated (§7) | holds by construction (host-internal bridges, verified); apply-time refusal guard not yet built |
 | R9 | The adversary-facing box holds no privileges: no PVE/orchestration credentials, no API route, not the orchestrator. | **[sign-off] D5** | validator over the lab manifest, plus a live probe at deploy (spike S5) |
 | R10 | Attacker VMs without the guest agent, hardened device set; the PVE API/SSH never twin- or lab-reachable. | **[ship]** for the API/SSH reach (host table); **[sign-off] D10** for the agent and devices | |
-| R11 | Provision → cut egress → verify → arm. | **[sign-off] D10**; **D13** hardens the ordering into an interlock | the engine's arm step (§6.3); D13 makes window↔arm a hypervisor-enforced XOR, fresh-twin-only |
+| R11 | Provision → cut egress → verify → arm. | **[sign-off] D10**; **D13** hardens the ordering into an interlock | the engine's arm step (§8.2 D10); D13 makes window↔arm a hypervisor-enforced XOR, fresh-twin-only |
 | R12 | Dual-stack default-drop; log and alert on boundary events. | **[ship]** dual-stack host table with counted, logged drops, and IPv6 off on engine bridges; **[sign-off] D12** for alerting | |
 
 ## 6. Modes and placement
