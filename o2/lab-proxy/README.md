@@ -81,6 +81,29 @@ Two different codes, two different seeds:
 
 Nothing else is published. XPress Cockpit (SW-A `:9090`) is dropped by design.
 
+### 3.1 From ragx-dev (the orchestrator): the sign-in is bypassed
+
+ragx-dev's corp IP (`10.80.72.52`, `ORCHESTRATOR_IP` in `lab.env`) is exempt from
+both the TOTP sign-in and the client certificate (the nginx `$axr_lab_allow`
+map). So from ragx-dev you hit each port directly and only the **backend's own**
+login applies — no authenticator code. SSH still needs the jump code, but
+ragx-dev's key is enrolled in the jump account, so it is key-only from here.
+
+| Component (VM) | lab-mgmt | From ragx-dev | Backend | Login from ragx-dev |
+|---|---|---|---|---|
+| XPress-SW-B reader — UI + `/axquery` | `.40` (103) | `https://10.80.72.15:8443/` | `https://.40:443` | XPress UI login; axquery API key |
+| XPress-SW-A capture — UI | `.43` (104) | `https://10.80.72.15:8444/` | `https://.43:443` | XPress UI login |
+| caldera-c2 — CALDERA UI/API | `.11` (122) | `https://10.80.72.15:8888/` | `http://.11:8888` | Caldera user (`~/.axrange/lab-pki/caldera.env`) |
+| o2-host — Prometheus | `.10` (121) | `https://10.80.72.15:9090/` | `http://.10:9090` | none (exempt here) |
+| SSH to any of the four | `.10/.11/.40/.43` | `ssh -J jump@10.80.72.15 <user>@<addr>` | `:22` | jump TOTP + key; key-only from ragx-dev |
+
+Not reachable through the proxy, by design: XPress Cockpit (SW-A `:9090`);
+**lab-mirror** (VM 105, on `axprov0` 10.255.244.0/24 + mgmt `.12`) — reach its
+mgmt leg over the SSH jump only; and **dev45's own host API/SSH**
+(`10.80.76.108:8006` / `:22`) — reached **directly over corp**, never through
+the proxy (the D11 corp-reachable management plane). Verified live 2026-12-15:
+all four web ports answer and the four VMs run.
+
 ---
 
 ## 4. Set up the authenticator on your phone
