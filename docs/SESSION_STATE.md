@@ -98,8 +98,8 @@ None. No half-edited code.
    has no teardown.
 5. **Sign-off round:** D7, D10, D12 still open (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
    **D2 signed off 2026-12-14** — option (a): ragx-dev stays the on-corp orchestrator, hardened as a crown jewel.
-   Residual accepted (corp-side compromise of ragx-dev reaches the hypervisor). Follow-on: `config/adapter.conf` was
-   0644 on ragx-dev — tighten to 0600.
+   Residual accepted (corp-side compromise of ragx-dev reaches the hypervisor). `config/adapter.conf` tightened
+   0644→0600 on ragx-dev 2026-12-15 (its SSH key was already 0600).
    **D4 signed off 2026-12-14** (plane = tier, fail-closed; enforcement green in `test_egress_containment.py`).
    **D8 signed off 2026-12-14** (no physical port on engine/lab bridges; holds by construction — verified on dev45 —
    but the apply-time `/sys/class/net/<port>/device` refusal guard is **still to build**).
