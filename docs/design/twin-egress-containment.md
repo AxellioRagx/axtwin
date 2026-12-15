@@ -58,8 +58,8 @@
     window to a mirror; §8.6), chosen over D9. The two were either/or — a twin
     that installs at deploy time has no mirror route, so exactly one had to hold.
     D9 (bake into image profiles) stays available as a fallback but is not the
-    path. **Build status:** signed off, not yet built; the pinned mirror is the
-    first brick.
+    path. **Build status:** code-complete and Part-C live-verified 2026-12-12 (see
+    the D13 status block above and §8.6); the `te window` CLI drives it.
   - **Arming:** **D10** (agent-removal, device-strip, restart) — carries D13's
     arm-gate as a precondition; gated on spike **S6**.
   - **Firewall:** **D7** (host table + `firewall=1` only on chokepoint NICs),

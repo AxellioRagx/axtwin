@@ -46,9 +46,13 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   smart AI-aided adversary). **First brick built 12-10:** the pinned mirror — `axprov0`
   host-internal segment (10.255.244.0/24) + `lab-mirror` VM 105 (dual-homed axlab0 mgmt .12 /
   axprov0 serve .244.10, no corp NIC) serving a signed 173-pkg partial Debian repo via
-  python3 http.server; offline signature-checked install verified. Still to build: the
-  window-leg (`qm set`), the window↔arm XOR gates (+ arm-gate in the D10 path), the per-twin
-  lock, and the hypervisor-side expiry. **Sign-off:** D4 & D8 signed off 2026-12-14; **D11 out of
+  python3 http.server; offline signature-checked install verified. **D13 window is now
+  code-complete and Part-C live-verified 2026-12-12** — all six bricks + Part-C bricks 1–3
+  (window-leg `qm set`, window↔arm XOR gates + arm-gate in the D10 path, per-twin lock,
+  hypervisor-side expiry, edge-router mirror SNAT, per-host apt pin, and `run_provisioning_window`)
+  are built, committed in-branch, and pass 220 tests; the live verify installed `dnsutils` from
+  the mirror then recontained the twin. `te window open|close|status|provision` is the CLI.
+  **Sign-off:** D4 & D8 signed off 2026-12-14; **D11 out of
   scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). **D2 signed off 2026-12-14** (option a, ragx-dev on-corp orchestrator). **D12 Phase 1 built + live-validated 2026-12-15** (`axrange contain status`; Phase 2 Prometheus wiring deferred by user decision 2026-12-15 — tackle later). Still open for sign-off: D7, D10.
 - **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
   - te `corp-hq-trex-f513b88d` completed in 33 min.
@@ -83,15 +87,15 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
 
 ## Next steps (ordered)
 
-1. **Finish D13 (the provisioning window), mirror is already built.** Remaining bricks
-   (design §8.6 "Still to build"): the window-leg attach/detach as a `qm set` hypervisor op
-   onto `axprov0`; the window↔arm XOR gates (window-open gate + the arm-gate in the D10 path
-   and `o2control/containment.py`); the per-twin lock wiring; the hypervisor-side timed
-   expiry; and the twin-side `sources.list` + trusted-key drop the window installs (key
-   `~/.axrange/lab-pki/lab-mirror-repo.asc`). Nothing attaches a twin to `axprov0` yet.
-2. **Then the real-app + TRex mix on `corp-hq-trex`** — the original goal: open a window,
-   redeploy with `tfc/default.yaml` (real personas + TRex) instead of `trex-only`, verify,
-   close the window. Blocked until step 1.
+1. **D13 provisioning window: DONE (code-complete + Part-C live-verified 2026-12-12).** Nothing
+   left to build on the window itself — all bricks are in-branch and green (220 tests). Earlier
+   "still to build" lists (prior SESSION_STATE, design bullet §8.2 lines ~61–62) were stale and
+   have been corrected. The window CLI is `te window open|close|status|provision`.
+2. **The real-app + TRex mix on `corp-hq-trex` — the original goal, now UNBLOCKED (this is the
+   live front).** Open a provisioning window, redeploy with `tfc/default.yaml` (real personas +
+   TRex) instead of `trex-only`, verify, close the window. `corp-hq-trex` is live as trex-only
+   today. Live mutating op on dev45 — dry-run (`te window provision --dry-run`) and confirm each
+   live step first.
 3. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
    throwaway twin, never `te-186106` or corp. Needs arming (D10 ← spike S6, **done 2026-12-14, PASS** —
    see design §9; arm = `qm set --delete agent/--delete serial0/--vga none/--balloon 0` + stop/start,
