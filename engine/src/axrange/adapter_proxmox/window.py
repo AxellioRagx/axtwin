@@ -316,8 +316,28 @@ cat > {shlex.quote(MIRROR_SOURCES_LIST)} <<'AXR_WIN_SRC_EOF'
 # D13 provisioning window -- pinned lab mirror (twin-egress-containment §8.6).
 deb [signed-by={MIRROR_KEYRING}] http://{mirror_ip}/ {MIRROR_SUITE} {MIRROR_COMPONENT}
 AXR_WIN_SRC_EOF
-apt-get update -o Dir::Etc::sourcelist={shlex.quote(MIRROR_SOURCES_LIST)} \\
-  -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
+# PROVE this host reaches the mirror: `apt-get update` exits 0 even when the
+# fetch times out ("W: Failed to fetch ...; ignored"), so it cannot be the proof.
+ok=0
+for i in 1 2 3 4 5; do
+  if curl -fsS --max-time 5 http://{mirror_ip}/dists/{MIRROR_SUITE}/InRelease >/dev/null 2>&1; then
+    ok=1; break
+  fi
+  sleep 2
+done
+if [ "$ok" != 1 ]; then
+  echo "AXR_WIN_SRC_FAIL mirror unreachable ({mirror_ip})" >&2
+  exit 1
+fi
+upd=$(apt-get update -o Dir::Etc::sourcelist={shlex.quote(MIRROR_SOURCES_LIST)} \\
+  -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 2>&1) || {{
+  echo "AXR_WIN_SRC_FAIL apt-get update failed: $upd" >&2
+  exit 1
+}}
+if printf '%s\\n' "$upd" | grep -Eq 'Failed to fetch|Some index files failed|Could not resolve|Temporary failure|Connection (timed out|failed)|NO_PUBKEY|not signed'; then
+  echo "AXR_WIN_SRC_FAIL apt-get update did not cleanly fetch the mirror: $upd" >&2
+  exit 1
+fi
 echo AXR_WIN_SRC_OK
 """
 

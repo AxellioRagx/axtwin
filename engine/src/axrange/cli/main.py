@@ -3634,7 +3634,9 @@ def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
             state = "OPEN" if w.open else "closed"
             sys.stdout.write(
                 f"te window {deploy_id}: window={state}"
-                + (f" (leg {w.leg_iface or '?'}, since {w.since or '?'}"
+                + (f" (leg {w.leg_iface or '?'}"
+                   + (f" +{len(w.legs) - 1} more" if len(w.legs) > 1 else "")
+                   + f", since {w.since or '?'}"
                    + (f", expires {w.expires_at}" if w.expires_at else "") + ")" if w.open else "")
                 + f"; armed_now={a.armed_now} ever_armed={a.ever_armed}\n"
             )
@@ -3675,11 +3677,16 @@ def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
                         "opened": True, "twin": res.twin, "leg_iface": res.leg_iface,
                         "win_ip": res.win_ip, "win_nic": res.win_nic,
                         "expires_at": res.expires_at,
+                        "legs": [{"router_vmid": l.router_vmid, "leg_iface": l.leg_iface,
+                                  "win_ip": l.win_ip, "win_nic": l.win_nic} for l in res.legs],
                     })
                     return 0
+                extra = (f" [{len(res.legs)} router legs: "
+                         + ", ".join(f"{l.leg_iface}@{l.router_vmid}" for l in res.legs) + "]"
+                         if len(res.legs) > 1 else "")
                 sys.stdout.write(
                     f"te window open {res.twin}: leg {res.leg_iface} up on axprov0 "
-                    f"({res.win_ip}) -> mirror reachable"
+                    f"({res.win_ip}) -> mirror reachable{extra}"
                     + (f"; expires {res.expires_at}" if res.expires_at else
                        "; NO auto-expiry (close it manually)")
                     + "\n"
