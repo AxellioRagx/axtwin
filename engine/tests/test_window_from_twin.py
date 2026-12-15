@@ -280,3 +280,30 @@ def test_from_twin_missing_file_is_status_2(tmp_path, capsys, monkeypatch):
         _from_twin_args(db, tmp_path / "nope.yaml"), backend=_FakeBackend(),
     )
     assert rc == 2
+
+
+def test_from_twin_twin_config_root_cleans_up_temp_file(tmp_path, planner, monkeypatch):
+    """A te.yaml with a `twin_config:` root goes through the expand/temp-IR
+    branch; that temp file must be removed (no `from-twin-*.yaml` leak)."""
+    import glob
+    import tempfile
+
+    from ruamel.yaml import YAML
+    import axrange.twinconfig.expand as expand_mod
+
+    d = _fixture_dir(tmp_path)
+    tc = d / "tc.yaml"  # parent is `d`, so ./serve-web.sh resolves
+    tc.write_text("twin_config:\n  id: ft-demo\n")
+    # `_plan_twin_te_yaml` imports expand_twin_config_raw from this module at call
+    # time, so patching it here routes the call through the expand/temp-IR branch.
+    # Return the plain IR the `planner` fixture already builds+validates, so only
+    # the branch taken (temp file written then cleaned) differs.
+    scen_ir = YAML(typ="safe").load(_SCEN)
+    monkeypatch.setattr(expand_mod, "expand_twin_config_raw",
+                        lambda raw, warnings: (scen_ir, {}))
+
+    pat = str(Path(tempfile.gettempdir()) / "from-twin-*.yaml")
+    before = set(glob.glob(pat))
+    plan = climain._plan_twin_te_yaml(None, TWIN, _from_twin_args(tmp_path / "x.db", tc))
+    assert set(glob.glob(pat)) == before  # no leaked temp file
+    assert set(climain._twin_install_specs(plan)) == {"h-a"}

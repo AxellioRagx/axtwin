@@ -3513,6 +3513,7 @@ def _plan_twin_te_yaml(store: Any, deploy_id: str, args: argparse.Namespace) -> 
 
     ref = args.from_twin
     catalog = getattr(args, "twin_configs_dir", None)
+    tmp_ir: Path | None = None
     try:
         if ref == _FROM_TWIN_CATALOG:
             from axrange.twinconfig.registry import resolve_twin_config_path
@@ -3536,7 +3537,8 @@ def _plan_twin_te_yaml(store: Any, deploy_id: str, args: argparse.Namespace) -> 
                 mode="w", suffix=".yaml", prefix="from-twin-", delete=False,
             ) as fh:
                 YAML(typ="safe").dump(ir_dict, fh)
-            scenario_path = Path(fh.name)
+            tmp_ir = Path(fh.name)
+            scenario_path = tmp_ir
         images_root = Path(args.images) if getattr(args, "images", None) else Path.cwd()
         manifests = load_registry(root=images_root)
         result = validate_full(str(scenario_path), manifests=manifests)
@@ -3551,6 +3553,15 @@ def _plan_twin_te_yaml(store: Any, deploy_id: str, args: argparse.Namespace) -> 
         )
     except (TwinConfigError, ManifestError, ApiError) as e:
         raise WindowError(f"--from-twin: {getattr(e, 'message', e)}", status=2) from e
+    finally:
+        # The expanded-IR temp file is needed only through validate + plan; drop
+        # it on every exit path (success, WindowError, caught error) so a repeated
+        # `--from-twin` on a twin_config file never leaks `from-twin-*.yaml`.
+        if tmp_ir is not None:
+            try:
+                tmp_ir.unlink()
+            except OSError:
+                pass
     return r.plan
 
 
