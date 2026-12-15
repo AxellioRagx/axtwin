@@ -57,7 +57,12 @@
   runs each Linux `serve-*.sh` offline over QGA (`RestBackend.run_guest_script`),
   window-always-closes preserved. **Not yet live-verified** — the gated run on a
   contained twin (services up, then the real-app + TRex mix) is next. Local
-  commits `a7aa679` + `95e7050`.
+  commits `a7aa679` + `95e7050`. **The first live run (2026-12-15) FAILED and found a
+  design gap: the window legged only one edge router, but a multi-edge D1 twin
+  has parallel routers (§8.6 "Part D — multi-edge window"). Fixed 2026-12-15
+  (`ff24730` + `3a8fa3f`, local, reviewed twice, gate green): a leg per contained
+  gateway router, a spanned XOR marker, a host-side mirror-reachability proof.
+  The live re-run on `corp-hq-trex` is the remaining step and has NOT been done.**
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -859,7 +864,11 @@ reusing a machine that is not there. The scope (`daddr` the mirror prefix, `oif`
 the leg) is what stops it becoming a general WAN SNAT. No forward-filter rule is
 needed — a D1 router's forward policy is already permissive — and **no per-host
 route is needed**: the twin's own default-route chain already carries
-mirror-bound traffic to the edge. `render_window_forward_script` /
+mirror-bound traffic to the edge. **[Corrected 2026-12-15: this holds only for a
+single-edge twin. Under D1 each router has `uplink: sink`, so routers are
+parallel and only hosts behind the legged router reach the mirror; generalized
+to a leg per gateway router in "Part D — multi-edge window" below.]**
+`render_window_forward_script` /
 `_teardown_script` fold into `attach_window_leg` / `detach_window_leg` (same VM,
 same gate/lock, exact leg lifecycle); 6 new unit tests; nothing live yet.
 
@@ -956,6 +965,66 @@ twin still had no services. Part D closes that:
   step, run gated and by hand. Committed locally (`a7aa679`, leak fix
   `95e7050`); full suite otherwise green (the 7 reds are pre-existing: the
   untracked local experimental twins + the known platform-layering lint).
+
+**Part D — multi-edge window (found on the first live run, fixed 2026-12-15).**
+The first live `te window provision --from-twin` on `corp-hq-trex` failed:
+`apt install chrony` reported "no installation candidate" on one host (vmid
+752849) after 14 others installed fine.
+- **Root cause (verified live).** Brick 1 attached one `axprov0` leg + SNAT to
+  ONE edge router and assumed a single funnel edge. Under D1 every `kind: router`
+  has `uplink: sink`, so routers are *parallel*: each is the default gateway for
+  its own segments. Hosts behind any router other than the legged one could not
+  reach the mirror (10.255.244.10): a good host got HTTP 200, 752849 (gw
+  10.78.64.10; legged router was the 10.78.48.10 one) timed out. Not a mirror
+  problem: lab-mirror VM 105 was healthy (valid stanza, full dependency closure).
+- **Masking bug.** `apt-get update` exits 0 even when the mirror fetch times out
+  ("ignored, or old ones used instead"), so the per-host pin printed
+  `AXR_WIN_SRC_OK` falsely and the failure surfaced downstream as the chrony
+  "no candidate". Safety held: the window closed, the twin stayed
+  `ever_armed=False`, recontained after every run.
+- **Option A (built).** The window attaches a leg + scoped SNAT + hypervisor
+  expiry to EVERY contained router that fronts provisioned hosts; the XOR
+  `window` marker spans all of them. The resolver maps each data-plane host to
+  its gateway router (a contained `kind: router` sharing a non-external segment)
+  and fails loud, naming any host with no contained gateway (no silent skip).
+  Open is all-or-nothing (attached legs rolled back on any failure, under the
+  xor_lock, including `BaseException`); close is best-effort-complete (tries
+  every router, raises afterwards, surfacing the real detach error over a
+  cosmetic expiry-cancel error).
+- **Close is self-contained from recorded state.** Each OPEN `window` marker now
+  persists the leg's identity (`router_vmid`, `twin_token`, `win_ip`).
+  `close_window` acts on the union of inventory-derived routers and every router
+  carrying an open marker, rebuilding the detach identity from the marker when
+  inventory has drifted or is unreadable; where they disagree the marker (what
+  was actually attached) wins. An open marker that cannot yield an identity
+  fails loud and is never written closed.
+- **Refuse, don't guess.** On an unreadable inventory with more than one
+  `configure-router` row, open raises `WindowError` (status 503) rather than
+  quietly downgrading a multi-edge twin to one leg; a twin with exactly one row
+  still falls back to single-router.
+- **Host-side proof (Defect 2).** `render_mirror_sources_script` now proves the
+  host reaches the mirror (retried curl of `dists/<suite>/InRelease`) before
+  printing `AXR_WIN_SRC_OK`, and treats an `apt-get update` fetch failure as
+  fatal (`LANG=C LC_ALL=C` so the backstop grep is deterministic).
+- **Status.** Code-complete, reviewed twice (no must-fix), gate green (5216
+  passed; the 7 failures are pre-existing). Commits `ff24730` + `3a8fa3f`, local.
+  Code: `o2control/window.py`, `adapter_proxmox/window.py`, `cli/main.py`; tests
+  `engine/tests/test_window_multi_router.py` (19). **The live re-run on
+  `corp-hq-trex` is the remaining step and has NOT been done.**
+- **Operational note.** Close any open window BEFORE upgrading the engine across
+  `ff24730` -> `3a8fa3f`. A window left open over that upgrade carries no identity
+  fields; closing it under the new code with a simultaneously drifted inventory
+  could transiently false-close one leg (self-heals on re-close; fail-safe for
+  XOR, but avoid).
+- **Lessons (no live lessons file; recorded here).** (1) A teardown that detaches
+  by a recorded handle must reconstruct the identity from the OPEN record (what
+  was actually attached), never re-derive it from live inventory that can drift;
+  where both exist the record wins, and an open record that cannot yield an
+  identity must fail loud, never be written closed. (2) `apt-get update` exits 0
+  on fetch warnings, so its exit status cannot prove mirror reachability; probe
+  the mirror directly (curl `InRelease`). (3) A "default-route chain carries it
+  to the edge" assumption must be re-checked per topology: D1 routers are
+  parallel, not a funnel.
 
 The package could only have come from the mirror: `install_packages` scopes apt
 to the mirror source list, and the base image's stock Debian sources are
