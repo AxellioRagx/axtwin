@@ -62,7 +62,9 @@
   has parallel routers (§8.6 "Part D — multi-edge window"). Fixed 2026-12-15
   (`ff24730` + `3a8fa3f`, local, reviewed twice, gate green): a leg per contained
   gateway router, a spanned XOR marker, a host-side mirror-reachability proof.
-  The live re-run on `corp-hq-trex` is the remaining step and has NOT been done.**
+  The live re-run on `corp-hq-trex` SUCCEEDED 2026-12-15: all 29 Linux hosts
+  provisioned (packages + serve scripts), every gateway-router leg closed, twin
+  recontained; the tfc swap to the real-app + TRex mix is the remaining step.**
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -959,12 +961,16 @@ twin still had no services. Part D closes that:
   here — but a twin that ships a foreground serve script will hang the window and
   leave nothing running. **Verify the twin's `serve-*.sh` self-detach before a
   window run.**
-- **Status: code-complete + unit-tested 2026-12-15; NOT yet live-verified.** The
-  live run on a contained twin (open window → packages + serve scripts →
-  services up → close → recontained, then the real-app + TRex mix) is the next
-  step, run gated and by hand. Committed locally (`a7aa679`, leak fix
-  `95e7050`); full suite otherwise green (the 7 reds are pre-existing: the
-  untracked local experimental twins + the known platform-layering lint).
+- **Status: code-complete + unit-tested 2026-12-15; live-verified 2026-12-15**
+  (on `corp-hq-trex`, via the multi-edge generalization in "Part D — multi-edge
+  window" below — the single-edge `--from-twin` path of `a7aa679` was the first
+  cut; the first live run exposed the multi-edge gap, fixed in `ff24730` +
+  `3a8fa3f`). The live cycle (open window → packages + serve scripts → services
+  up → close → recontained) succeeded for all 29 Linux hosts; the real-app +
+  TRex tfc swap is the remaining step, run gated and by hand. Committed locally
+  (`a7aa679`, leak fix `95e7050`); full suite otherwise green (the 7 reds are
+  pre-existing: the untracked local experimental twins + the known
+  platform-layering lint).
 
 **Part D — multi-edge window (found on the first live run, fixed 2026-12-15).**
 The first live `te window provision --from-twin` on `corp-hq-trex` failed:
@@ -1009,8 +1015,12 @@ The first live `te window provision --from-twin` on `corp-hq-trex` failed:
 - **Status.** Code-complete, reviewed twice (no must-fix), gate green (5216
   passed; the 7 failures are pre-existing). Commits `ff24730` + `3a8fa3f`, local.
   Code: `o2control/window.py`, `adapter_proxmox/window.py`, `cli/main.py`; tests
-  `engine/tests/test_window_multi_router.py` (19). **The live re-run on
-  `corp-hq-trex` is the remaining step and has NOT been done.**
+  `engine/tests/test_window_multi_router.py` (19). **Live-verified on
+  `corp-hq-trex` 2026-12-15: the window legged every gateway router, provisioned
+  all 29 Linux hosts (packages + serve scripts, incl. the previously-failing
+  chrony host 752849 and the full web tier), closed every leg, and recontained
+  the twin (`window=closed`, `ever_armed=False`); nginx/chrony/bind9 confirmed
+  active, mirror pins removed. The tfc swap to the real-app + TRex mix remains.**
 - **Operational note.** Close any open window BEFORE upgrading the engine across
   `ff24730` -> `3a8fa3f`. A window left open over that upgrade carries no identity
   fields; closing it under the new code with a simultaneously drifted inventory

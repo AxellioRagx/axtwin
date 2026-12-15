@@ -33,16 +33,17 @@ gotchas, addresses): `docs/handoffs/2026-12.md` — still true unless noted belo
   (503); the per-host pin now curl-proves `dists/<suite>/InRelease` and fails on apt fetch errors.
   Files: `engine/src/axrange/o2control/window.py`, `.../adapter_proxmox/window.py`,
   `.../cli/main.py`; tests `engine/tests/test_window_multi_router.py` (19).
-- **Nothing has been run live with the fix.**
+- **Live-verified on `corp-hq-trex` 2026-12-15.** `te window provision --from-twin
+  te.with-installs.yaml.bak` legged every gateway router and provisioned all 29 Linux hosts
+  (packages + serve scripts, incl. the previously-failing chrony host 752849 and the full web
+  tier); every leg closed, twin recontained (`window=closed`, `ever_armed=False`); nginx/chrony/
+  bind9 confirmed active, mirror pins removed.
 
 ## Next steps (ordered)
 
-1. **Live re-run on `corp-hq-trex`** (the remaining step, gated, by hand): first confirm no window
-   is open (`te window status`); `te window provision --from-twin --dry-run`, review the plan,
-   then run for real; verify every host installed and services up; then switch tfc to
-   `tfc/default.yaml` (real personas + TRex) and verify capture. Before it, confirm the twin's
-   `serve-*.sh` self-persist (LES-024 family) and decide stripped te.yaml vs
-   `te.with-installs.yaml.bak`.
+1. **tfc swap on `corp-hq-trex`** (the remaining step, gated, by hand): switch tfc to
+   `tfc/default.yaml` (real personas + TRex) and verify capture/traffic. Services are already up
+   from the provision run above.
 2. **Runbook caveat:** close any open window BEFORE upgrading the engine across `ff24730`->`3a8fa3f`
    (design §8.6 "Operational note").
 3. EX-01 (`cyber-exercises/ex-01-browser-exfil-detection.md`) on a throwaway twin; D5 leftovers;
