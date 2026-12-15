@@ -45,8 +45,10 @@ gotchas, addresses): `docs/handoffs/2026-12.md` — still true unless noted belo
    tfc/default.yaml` completed (deploy `tfc-corp-hq-trex-f513b88d-55e425d2`): 20 personas assigned,
    4 TRex astf generators running and emitting (~30 pps app-flow on their data ports), containment
    intact (`window=closed`, `ever_armed=False`). The original goal (real-app servers + TRex traffic
-   on a contained twin) is met. Optional deeper check if wanted: confirm the O2 sensor/GRE tap sees
-   the flows (dev45 tap rate / axquery) — not yet done this session.
+   on a contained twin) is met. **Capture path verified 2026-12-15:** ~1k pps of GRE-mirrored twin
+   flows leave dev45 for the sensor on tunnel `tapg_b7f947` (key 0xb7f9473c) carrying the real app
+   mix (MySQL :3306 app-db, SNMP :161 infra-logs), delivered INTO XPress-SW-A (VM 104, tap104i1 tx
+   +2550/4s, rx 0 = receive-only sink). The O2 sensor sees the flows end to end.
 2. **Runbook caveat:** close any open window BEFORE upgrading the engine across `ff24730`->`3a8fa3f`
    (design §8.6 "Operational note").
 3. EX-01 (`cyber-exercises/ex-01-browser-exfil-detection.md`) on a throwaway twin; D5 leftovers;
