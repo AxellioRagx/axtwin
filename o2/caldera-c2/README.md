@@ -5,6 +5,10 @@ it gains nothing: no orchestrator or PVE credentials, no route to the
 hypervisor, corp, or the rest of lab-mgmt. Design:
 `docs/design/twin-egress-containment.md` (R6, R9, D5, §8.5).
 
+MCP access to this CALDERA (for Claude Code on ragx-dev) is **not** installed on
+this box — it runs sandboxed on the orchestrator and reaches CALDERA through the
+proxy. See `mcp/README.md`.
+
 | | |
 |---|---|
 | VM | dev45 vmid **122** `caldera-c2` (2 vCPU, 4 GiB), a clone of o2-host (121) |
