@@ -41,9 +41,12 @@ gotchas, addresses): `docs/handoffs/2026-12.md` — still true unless noted belo
 
 ## Next steps (ordered)
 
-1. **tfc swap on `corp-hq-trex`** (the remaining step, gated, by hand): switch tfc to
-   `tfc/default.yaml` (real personas + TRex) and verify capture/traffic. Services are already up
-   from the provision run above.
+1. **DONE 2026-12-15 — real-app + TRex mix is live on `corp-hq-trex`.** `tfc deploy
+   tfc/default.yaml` completed (deploy `tfc-corp-hq-trex-f513b88d-55e425d2`): 20 personas assigned,
+   4 TRex astf generators running and emitting (~30 pps app-flow on their data ports), containment
+   intact (`window=closed`, `ever_armed=False`). The original goal (real-app servers + TRex traffic
+   on a contained twin) is met. Optional deeper check if wanted: confirm the O2 sensor/GRE tap sees
+   the flows (dev45 tap rate / axquery) — not yet done this session.
 2. **Runbook caveat:** close any open window BEFORE upgrading the engine across `ff24730`->`3a8fa3f`
    (design §8.6 "Operational note").
 3. EX-01 (`cyber-exercises/ex-01-browser-exfil-detection.md`) on a throwaway twin; D5 leftovers;
