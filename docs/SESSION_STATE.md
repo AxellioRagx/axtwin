@@ -72,18 +72,22 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   from `~/work/axtwin`, pid 403636. It had been down since the 2026-12-03 reboot. Auth mode is
   `none` (as before, still undecided). The log is `~/.axrange/serve-8080.log`; the recipe is in
   memory. Nothing restarts it after a reboot.
-- **Tests:** not run this session. The counts in the archive predate 74 commits, so they are
-  **unverified**.
+- **Tests:** full engine suite run 2026-12-15 — 5196 passed, 21 skipped, 7 pre-existing failures
+  (see "Work in progress"). The D13 window/from-twin suites are green (100 passed).
 - **Untracked (the user's, leave):** `catalog/twins/*` (22 folders + 2 canvas-test files),
   `l3-switch-canvas-prompt.md`, and `ui/dist.bak-*`/`dist.old`/`dist.prev` (`ui/.gitignore` covers
   only `dist/`).
 
 ## Work in progress / uncommitted
 
-- **D12 Phase 1 (uncommitted, gate-clean, awaiting commit approval):** new
-  `engine/src/axrange/o2control/contain_status.py` + `engine/tests/test_contain_status.py`
-  (18 tests pass), edits to `engine/src/axrange/cli/main.py` (new `contain status` verb +
-  `te info` one-liner), and the design-doc/SESSION_STATE doc updates. No half-edited code.
+- **Nothing half-edited.** This session's work is committed locally (not pushed): D12 Phase 2
+  deferral docs (`b250592`), D13 stale-status correction (`0b8c207`), D13 Part D code+tests
+  (`a7aa679`) + its review-fix (`95e7050`). D12 Phase 1 (`contain_status.py` etc.) was committed
+  in a prior session (`41df69b`).
+- **Full suite 2026-12-15:** 5196 passed, 21 skipped, **7 pre-existing failures** (NOT from this
+  session's change — it touches only window/rest/cli): catalog-scan tests on the untracked local
+  experimental twins (`new-corp-v2`, bundle-layout, shipped-config-parse, templates, tfc-persona-os)
+  + the known `test_platform_layering` adapter-import lint (already red from D12/D13 imports).
 
 ## Next steps (ordered)
 
@@ -91,11 +95,21 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
    left to build on the window itself — all bricks are in-branch and green (220 tests). Earlier
    "still to build" lists (prior SESSION_STATE, design bullet §8.2 lines ~61–62) were stale and
    have been corrected. The window CLI is `te window open|close|status|provision`.
-2. **The real-app + TRex mix on `corp-hq-trex` — the original goal, now UNBLOCKED (this is the
-   live front).** Open a provisioning window, redeploy with `tfc/default.yaml` (real personas +
-   TRex) instead of `trex-only`, verify, close the window. `corp-hq-trex` is live as trex-only
-   today. Live mutating op on dev45 — dry-run (`te window provision --dry-run`) and confirm each
-   live step first.
+2. **The real-app + TRex mix on `corp-hq-trex` — the original goal (this is the live front).**
+   D13 Part D built + unit-tested 2026-12-15 (design §8.6 "Part D", local commits `a7aa679` +
+   `95e7050`; not pushed): `te window provision --from-twin [te.yaml]` now installs each Linux
+   data-plane host's packages (mirror-scoped) AND runs its `serve-*.sh` offline over QGA under
+   the window (`RestBackend.run_guest_script`), window-always-closes preserved. **Code-complete
+   but NOT yet live-verified.** Remaining, gated/by-hand on dev45:
+   - **BEFORE the live run, confirm `corp-hq-trex`'s `serve-*.sh` self-persist** (systemd
+     `enable --now` / `setsid` / `nohup & disown`). A foreground serve script would block the
+     window to `timeout_s` then be killed at close — the LES-024 QGA execute-and-disconnect
+     family. Scripts that survive a normal deploy are fine; verify in `catalog/twins/corp-hq-trex/scripts/`.
+   - The live set on `corp-hq-trex` is stripped (te.yaml; full is `te.with-installs.yaml.bak`).
+     Decide whether to restore the full te.yaml first or run `--from-twin te.with-installs.yaml.bak`.
+   - Then: `te window provision --from-twin --dry-run` → review per-host plan → run for real →
+     verify services up → switch tfc to `tfc/default.yaml` (real personas + TRex) → verify
+     capture/traffic. Dry-run and confirm each live step.
 3. **Run EX-01** (`cyber-exercises/ex-01-browser-exfil-detection.md`, design §13/S7) against a
    throwaway twin, never `te-186106` or corp. Needs arming (D10 ← spike S6, **done 2026-12-14, PASS** —
    see design §9; arm = `qm set --delete agent/--delete serial0/--vga none/--balloon 0` + stop/start,

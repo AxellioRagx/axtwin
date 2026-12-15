@@ -49,8 +49,15 @@
   2026-12-12 (§8.6 "Part-C live verify") on a throwaway contained twin: window
   opened → `dnsutils` installed from the mirror (apt history confirms) → pin +
   leg + SNAT torn down → twin contained again, arming re-allowed. D13 part C is
-  proven end-to-end; the real-app + TRex mix is now deployable on a contained
-  twin via a provisioning window.**
+  proven end-to-end (package *install*).** **Part D built + unit-tested
+  2026-12-15 (§8.6 "Part D"): real-app *service bring-up*.** Part C installed
+  packages but never ran the twin's `serve-*.sh`, so services stayed down.
+  `te window provision --from-twin` now derives the full per-host plan from the
+  twin's te.yaml and, under the window, installs packages (mirror-scoped) then
+  runs each Linux `serve-*.sh` offline over QGA (`RestBackend.run_guest_script`),
+  window-always-closes preserved. **Not yet live-verified** — the gated run on a
+  contained twin (services up, then the real-app + TRex mix) is next. Local
+  commits `a7aa679` + `95e7050`.
 - **Still for sign-off (§8.2), consolidated by theme (2026-12-10).** The numbered
   ledger in §8.2 stays the record of each decision (with its `[built]` dates);
   this is the open-items view over it:
@@ -909,6 +916,46 @@ egress op input; edge `gw`, data-plane `host1`) was driven through
   NIC is detached and the `axrwin` SNAT table is gone; the engine reads the twin
   back as **contained by topology, window closed, arming re-allowed** (XOR back
   in the safe corner). Twin destroyed afterward (ROE: throwaway, torn down).
+
+**Part D built 2026-12-15 — the real-app *service bring-up* (packages were not
+enough).** Part C proved a package *installs* from the mirror, but
+`run_provisioning_window` installed only operator-named packages and never ran
+the twin's `serve-*.sh` — so the real Linux services (`bind9`, `nginx`, `samba`,
+`isc-dhcp-server`, `ldap-utils`, …) stayed down. On `corp-hq-trex` both the
+Linux `pkg:` (a `provision-app` op) and the Linux `serve-*.sh` (a `run-script`
+op) were stripped at deploy to fit sink mode, so after a package-only window the
+twin still had no services. Part D closes that:
+- **`te window provision --from-twin [te.yaml]`** derives the full per-host plan
+  by *planning the twin's own te.yaml* (the real emitter, not a parser): per
+  Linux data-plane host, its `pkg:` atoms (from the `provision-app` op) and its
+  serve `script_content` (from the `run-script` op). Windows `.ps1` are skipped —
+  those already run at deploy. `--packages`/`--host` remain pkg-only modes;
+  `--dry-run` prints the per-host plan and opens no window.
+- **Packages and scripts are split, deliberately.** Packages keep going through
+  the mirror-scoped `install_packages` (`-o Dir::Etc::sourcelist=<mirror.list>`).
+  The serve scripts run **separately, offline, over QGA, AFTER** the packages —
+  *not* through `provision-app`'s Ansible, whose `apt` would hit the base image's
+  unreachable stock sources. `RestBackend.run_guest_script` mirrors the
+  deploy-time `run-script` path (write 0755 → exec, shebang honoured, nonzero
+  raises). Both halves run inside `run_provisioning_window`'s existing
+  `try`/`finally`, so the **window still always closes** and a failing script is
+  fail-fast-then-propagate after the close.
+- **Serve-script contract (load-bearing).** A script is delivered over a single
+  blocking QGA exec, so it only leaves a service running if it **self-persists**
+  (`systemctl enable --now`, or `setsid`/`nohup … & disown`). A *foreground*
+  daemon would block the exec to `timeout_s` and then be killed at window close;
+  a bare `… &` child is reaped on exec disconnect (the LES-024 QGA
+  execute-and-disconnect family). This is the **same** mechanism as deploy-time
+  `run-script`, so any `serve-*.sh` that already survives a normal deploy is fine
+  here — but a twin that ships a foreground serve script will hang the window and
+  leave nothing running. **Verify the twin's `serve-*.sh` self-detach before a
+  window run.**
+- **Status: code-complete + unit-tested 2026-12-15; NOT yet live-verified.** The
+  live run on a contained twin (open window → packages + serve scripts →
+  services up → close → recontained, then the real-app + TRex mix) is the next
+  step, run gated and by hand. Committed locally (`a7aa679`, leak fix
+  `95e7050`); full suite otherwise green (the 7 reds are pre-existing: the
+  untracked local experimental twins + the known platform-layering lint).
 
 The package could only have come from the mirror: `install_packages` scopes apt
 to the mirror source list, and the base image's stock Debian sources are
