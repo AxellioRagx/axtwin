@@ -441,10 +441,30 @@ def data_plane_vmids(store: Any, twin: str) -> list[int]:
 
 
 @dataclass
+class HostProvisionSpec:
+    """What the provisioning window does on ONE data-plane host: install
+    `packages` from the pinned mirror, THEN run each of `scripts` (a
+    `{"name": str, "content": str}` dict -- a twin's `serve-*.sh`) offline over
+    QGA. An empty `packages` pins apt but installs nothing."""
+
+    packages: list[str] = field(default_factory=list)
+    scripts: list[dict[str, str]] = field(default_factory=list)
+
+
+def _as_spec(value: Any) -> HostProvisionSpec:
+    """Normalize a `host_packages` value: a `HostProvisionSpec` as-is, anything
+    else (the legacy bare package list, or None) = packages-only, no scripts."""
+    if isinstance(value, HostProvisionSpec):
+        return value
+    return HostProvisionSpec(packages=[str(p) for p in (value or [])])
+
+
+@dataclass
 class HostProvisionResult:
     vmid: int
     sources: str = ""
     installed: Optional[str] = None
+    scripts_run: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -458,7 +478,8 @@ class ProvisionWindowResult:
         return {
             "twin": self.twin, "leg_iface": self.leg_iface, "closed": self.closed,
             "hosts": [
-                {"vmid": h.vmid, "sources": h.sources, "installed": h.installed}
+                {"vmid": h.vmid, "sources": h.sources, "installed": h.installed,
+                 "scripts_run": list(h.scripts_run)}
                 for h in self.hosts
             ],
         }
@@ -471,18 +492,25 @@ def run_provisioning_window(
     timeout_s: int = 600,
 ) -> ProvisionWindowResult:
     """The full XOR-safe provisioning cycle (§8.6 part C, brick 3): open a
-    window, then for each data-plane VM pin apt at the mirror and install its
-    packages, then remove every pin and CLOSE the window.
+    window, then for each data-plane VM pin apt at the mirror, install its
+    packages and run its serve scripts, then remove every pin and CLOSE the
+    window.
 
-    `host_packages` maps a data-plane vmid to its package atoms (an empty list
-    pins apt but installs nothing). `data_plane_vmids` builds the key set; the
-    caller supplies the packages (from the twin's `install:` specs, or
-    explicitly), so this driver stays independent of where the list comes from.
+    `host_packages` maps a data-plane vmid to either a bare list of package
+    atoms (packages-only; an empty list pins apt but installs nothing) or a
+    `HostProvisionSpec` (packages THEN scripts). Scripts run offline over QGA
+    after the packages, never through apt/ansible. `data_plane_vmids` builds
+    the key set; the caller supplies the content, so this driver stays
+    independent of where it comes from.
+
+    Hosts run sequentially in mapping order, each its packages then its
+    scripts. There is NO cross-host ordering or barrier: a script that needs
+    another host's service up is the operator's to re-run.
 
     THE SAFETY INVARIANT: the window ALWAYS closes. The install loop runs inside
     a `try` whose `finally` removes the mirror pin from every VM it touched and
-    calls `close_window` -- so a failed install (or any exception) can never
-    leave a twin sitting with an open egress leg. An install failure is
+    calls `close_window` -- so a failed install or script (or any exception)
+    can never leave a twin sitting with an open egress leg. A failure is
     fail-fast (it aborts the run and propagates after the window is closed): a
     half-provisioned twin is the operator's to re-run, not something to paper
     over. The signing key is read and dearmored BEFORE the window opens, so a
@@ -500,19 +528,26 @@ def run_provisioning_window(
     hosts: list[HostProvisionResult] = []
     touched: list[int] = []
     try:
-        for vmid, pkgs in host_packages.items():
+        for vmid, raw_spec in host_packages.items():
             vmid = int(vmid)
+            spec = _as_spec(raw_spec)
             hr = HostProvisionResult(vmid=vmid)
             hosts.append(hr)
             hr.sources = backend.install_mirror_sources(
                 node=node, vmid=vmid, keyring_b64=keyring_b64, timeout_s=timeout_s,
             )
             touched.append(vmid)
-            atoms = [str(p) for p in (pkgs or [])]
+            atoms = [str(p) for p in spec.packages]
             if atoms:
                 hr.installed = backend.install_packages(
                     node=node, vmid=vmid, packages=atoms, timeout_s=timeout_s,
                 )
+            for sc in spec.scripts:
+                backend.run_guest_script(
+                    node=node, vmid=vmid, name=str(sc["name"]),
+                    content=str(sc["content"]), timeout_s=timeout_s,
+                )
+                hr.scripts_run.append(str(sc["name"]))
     finally:
         for vmid in touched:
             try:

@@ -332,6 +332,9 @@ def _add_te_egress(group):
     return p
 
 
+_FROM_TWIN_CATALOG = ""  # `--from-twin` given bare: use the twin's catalog te.yaml
+
+
 def _add_te_window(group):
     """`te window open|close|status|provision [TARGET]` -- the D13 provisioning
     egress window (docs/design/twin-egress-containment.md §8.6). `open` attaches
@@ -364,8 +367,20 @@ def _add_te_window(group):
     p.add_argument("--key-asc", default=None, metavar="PATH",
                    help="provision: the mirror signing key (armored); default lab-pki")
     p.add_argument("--dry-run", action="store_true",
-                   help="provision: resolve and print the host->packages plan without "
-                        "opening a window")
+                   help="provision: resolve and print the host->packages(+scripts) plan "
+                        "without opening a window")
+    p.add_argument("--from-twin", nargs="?", const=_FROM_TWIN_CATALOG, default=None,
+                   metavar="TE_YAML",
+                   help="provision: run the twin's FULL declared install set -- packages "
+                        "from the pinned mirror, then each Linux host's serve-*.sh offline "
+                        "over QGA -- on every Linux data-plane host. Optional TE_YAML path; "
+                        "bare = the twin's catalog te.yaml. Windows hosts are skipped "
+                        "(they ran at deploy)")
+    p.add_argument("--twins-dir", "--twin-configs-dir", dest="twin_configs_dir", default=None,
+                   help="provision --from-twin: twin catalog dir (default: the standard one)")
+    p.add_argument("--images", default=None,
+                   help="provision --from-twin: root containing images/manifests/ "
+                        "(default: cwd)")
     p.add_argument("--db", default=_DEFAULT_DB_PATH,
                    help=f"State-store DB path (default: {_DEFAULT_DB_PATH})")
     p.add_argument("--adapter-config", default=None, help="Path to adapter.conf")
@@ -3452,6 +3467,120 @@ def _resolve_provision_hosts(store: Any, deploy_id: str, args: argparse.Namespac
     )
 
 
+def _twin_install_specs(plan: Any) -> dict:
+    """`{host_id: HostProvisionSpec}` for every LINUX host in `plan`: the `pkg`
+    atoms of its `provision-app` ops (`pkg=version` for a pinned one; `role:`
+    and other actions ignored) and the `script_name`/`script_content` of its
+    `run-script` ops. Windows hosts are skipped -- they ran at deploy. Pure over
+    the plan; ordered by first appearance."""
+    from axrange.o2control.window import HostProvisionSpec
+
+    out: dict = {}
+    for op in plan.ops.values():
+        if op.op_name not in ("provision-app", "run-script"):
+            continue
+        inp = op.inputs_resolved or {}
+        if str(inp.get("os_family") or "linux").lower() != "linux":
+            continue
+        spec = out.setdefault(str(inp.get("host_id")), HostProvisionSpec())
+        if op.op_name == "provision-app":
+            for a in inp.get("install_actions") or []:
+                if isinstance(a, dict) and a.get("pkg"):
+                    spec.packages.append(
+                        f"{a['pkg']}={a['version']}" if a.get("version") else str(a["pkg"])
+                    )
+        elif inp.get("script_content"):
+            spec.scripts.append({
+                "name": str(inp.get("script_name") or "script"),
+                "content": str(inp["script_content"]),
+            })
+    return out
+
+
+def _plan_twin_te_yaml(store: Any, deploy_id: str, args: argparse.Namespace) -> Any:
+    """Plan a twin's te.yaml EXACTLY as `te plan`/`te deploy` do (expand ->
+    validate -> `build_plan_and_ctx`, scenario_dir = the te.yaml's own dir so
+    `script:` content is read). `--from-twin PATH` names the file; bare, it is
+    the catalog twin config named by the deploy's scenario id. A file with no
+    `twin_config:` root is taken as a plain scenario IR. Returns the Plan."""
+    import tempfile
+
+    from ruamel.yaml import YAML
+
+    from axrange.api.service import ApiError, build_plan_and_ctx
+    from axrange.o2control.window import WindowError
+    from axrange.twinconfig import TwinConfigError
+
+    ref = args.from_twin
+    catalog = getattr(args, "twin_configs_dir", None)
+    try:
+        if ref == _FROM_TWIN_CATALOG:
+            from axrange.twinconfig.registry import resolve_twin_config_path
+
+            row = store.get_deploy(deploy_id)
+            if row is None:
+                raise WindowError(f"unknown deploy {deploy_id!r}", status=2)
+            path = resolve_twin_config_path(row.scenario_id, catalog_dir=catalog, warnings=[])
+        else:
+            path = Path(ref)
+        path = path.resolve()
+        if not path.is_file():
+            raise WindowError(f"--from-twin: te.yaml not found: {path}", status=2)
+        raw = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        scenario_path = path
+        if isinstance(raw, dict) and "twin_config" in raw:
+            from axrange.twinconfig.expand import expand_twin_config_raw
+
+            ir_dict, _params = expand_twin_config_raw(raw, warnings=[])
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".yaml", prefix="from-twin-", delete=False,
+            ) as fh:
+                YAML(typ="safe").dump(ir_dict, fh)
+            scenario_path = Path(fh.name)
+        images_root = Path(args.images) if getattr(args, "images", None) else Path.cwd()
+        manifests = load_registry(root=images_root)
+        result = validate_full(str(scenario_path), manifests=manifests)
+        if result.exit_code != 0:
+            raise WindowError(
+                f"--from-twin: {path} failed validation: "
+                + "; ".join(f.message for f in result.errors[:3]), status=2,
+            )
+        r = build_plan_and_ctx(
+            scenario_path, manifests, adapter_config=args.adapter_config,
+            target_node=args.node, scenario_dir=str(path.parent),
+        )
+    except (TwinConfigError, ManifestError, ApiError) as e:
+        raise WindowError(f"--from-twin: {getattr(e, 'message', e)}", status=2) from e
+    return r.plan
+
+
+def _resolve_from_twin(store: Any, deploy_id: str, args: argparse.Namespace) -> dict:
+    """`--from-twin` -> `{vmid: HostProvisionSpec}` over the twin's Linux
+    data-plane hosts (inventory order; host_id -> vmid via the inventory, as
+    `_resolve_provision_hosts` does). A host with neither packages nor a script
+    is dropped; an empty result is a `WindowError` (status 2)."""
+    from axrange.o2control.containment import _is_sink_role
+    from axrange.o2control.window import WindowError
+    from axrange.planner.inventory import build_twin_inventory
+
+    specs = _twin_install_specs(_plan_twin_te_yaml(store, deploy_id, args))
+    out: dict = {}
+    for h in build_twin_inventory(store, deploy_id).hosts:
+        if str(h.kind or "").lower() == "router" or h.vmid is None:
+            continue
+        if _is_sink_role(h.role) or _is_sink_role(h.role_baseline):
+            continue
+        spec = specs.get(str(h.host_id))
+        if spec and (spec.packages or spec.scripts):
+            out[int(h.vmid)] = spec
+    if not out:
+        raise WindowError(
+            f"--from-twin: no Linux data-plane host of {deploy_id} declares packages "
+            "or a serve script", status=2,
+        )
+    return out
+
+
 def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
     """`te window` (see `_add_te_window`). `backend` is a test seam: a fake
     with `attach_window_leg`/`detach_window_leg`/`schedule_window_expiry`/
@@ -3547,18 +3676,31 @@ def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
                 return 0
             if args.window_action == "provision":
                 try:
-                    host_packages = _resolve_provision_hosts(store, deploy_id, args)
+                    if getattr(args, "from_twin", None) is not None:
+                        host_packages = _resolve_from_twin(store, deploy_id, args)
+                    else:
+                        host_packages = _resolve_provision_hosts(store, deploy_id, args)
                 except WindowError as e:
                     sys.stderr.write(f"axrange te window: {e}\n")
                     return 2
                 if args.dry_run:
-                    plan = {str(v): p for v, p in host_packages.items()}
+                    def _desc(v: Any) -> dict:
+                        pk = list(getattr(v, "packages", v) or [])
+                        return {"packages": pk,
+                                "scripts": [x["name"] for x in getattr(v, "scripts", [])]}
+
+                    plan = {str(k): _desc(v) for k, v in host_packages.items()}
                     if getattr(args, "json", False):
-                        _print_json({"dry_run": True, "twin": deploy_id, "host_packages": plan})
+                        _print_json({"dry_run": True, "twin": deploy_id, "host_packages":
+                                     {k: d["packages"] for k, d in plan.items()},
+                                     "hosts": plan})
                     else:
                         sys.stdout.write(f"te window provision {deploy_id} (dry-run):\n")
-                        for vmid, pkgs in host_packages.items():
-                            sys.stdout.write(f"  vmid {vmid}: {', '.join(pkgs) or '(pin only)'}\n")
+                        for vmid, d in plan.items():
+                            line = f"  vmid {vmid}: {', '.join(d['packages']) or '(pin only)'}"
+                            if d["scripts"]:
+                                line += f"; scripts: {', '.join(d['scripts'])}"
+                            sys.stdout.write(line + "\n")
                     return 0
                 expire = args.seconds if (args.seconds and args.seconds > 0) else None
                 res = run_provisioning_window(
@@ -3575,7 +3717,8 @@ def cmd_te_window(args: argparse.Namespace, *, backend: Any = None) -> int:
                 )
                 for h in res.hosts:
                     sys.stdout.write(
-                        f"  vmid {h.vmid}: sources={h.sources} install={h.installed or '(pin only)'}\n"
+                        f"  vmid {h.vmid}: sources={h.sources} install={h.installed or '(pin only)'}"
+                        + (f" scripts={','.join(h.scripts_run)}" if h.scripts_run else "") + "\n"
                     )
                 return 0
             # close

@@ -1417,6 +1417,36 @@ exit 0
             )
         return "installed"
 
+    def run_guest_script(
+        self, *, node: str, vmid: int, name: str, content: str, timeout_s: int = 600,
+    ) -> str:
+        """Run one Linux `serve-*.sh` on a DATA-PLANE VM during an open window
+        (the D13 full-install-set path): write it 0755 under the provision dir
+        and exec it directly over QGA (honoring its shebang), exactly as the
+        deploy-time `run-script` op does (`config_exec.backend._run_script`).
+        Runs OFFLINE after the packages are in -- never via apt/ansible. Loud on
+        a nonzero exit. Returns 'ran'."""
+        import re
+
+        from axrange.adapter_proxmox.guest_agent import GuestAgent
+
+        scripts_dir = "/var/lib/axrange/provision/scripts"
+        guest_path = f"{scripts_dir}/{re.sub(r'[^a-zA-Z0-9_.-]', '-', name)}"
+        ga = GuestAgent(self.client, node)
+        ga.wait_ready(int(vmid), timeout_s=60)
+        ga.exec(int(vmid), ["mkdir", "-p", scripts_dir], timeout_s=30)
+        ga.write_file(int(vmid), guest_path, content, mode="0755")
+        res = ga.exec(int(vmid), [guest_path], timeout_s=timeout_s)
+        if res.exit_code != 0:
+            out = ((res.stdout or "") + (res.stderr or "")).strip()
+            raise AdapterError(
+                f"run-guest-script[{name}]: exited {res.exit_code} in vmid={vmid}: "
+                f"{out[-300:]}"
+                + (" (scripts must have a shebang)" if res.exit_code in (126, 127) else ""),
+                error_class="script-failed",
+            )
+        return "ran"
+
     def remove_mirror_sources(
         self, *, node: str, vmid: int, timeout_s: int = 60,
     ) -> str:
