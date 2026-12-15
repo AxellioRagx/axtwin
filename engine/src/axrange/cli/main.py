@@ -982,6 +982,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_te_scorecard(te_sub)
     _add_te_egress(te_sub)
     _add_te_window(te_sub)
+    _add_contain(sub)
 
     # --- o2 (the standing O2 surface — sensors + transport vnet) ---
     p_o2 = sub.add_parser(
@@ -2156,7 +2157,75 @@ def cmd_te_info(args: argparse.Namespace) -> int:
                 f"    - {s.net_id}: {s.cidr or '?'} gw={s.gateway or '?'} snat={s.snat}\n"
             )
     _write_egress_line(info.egress, indent="  ")
+    _write_contain_summary(cfg)
     return 0
+
+
+def _contain_status_for(cfg: Any):
+    """Gather the read-only containment status from the PVE node over SSH."""
+    from axrange.adapter_proxmox.ssh import run_ssh
+    from axrange.o2control.contain_status import gather_status
+
+    return gather_status(lambda cmd: run_ssh(cfg, cmd, timeout_s=30))
+
+
+def _write_contain_summary(cfg: Any) -> None:
+    """One `containment:` line on `te info`; never fails the verb."""
+    from axrange.o2control.contain_status import summary_line
+
+    try:
+        sys.stdout.write("  " + summary_line(_contain_status_for(cfg)) + "\n")
+    except Exception as e:  # noqa: BLE001
+        sys.stdout.write(f"  containment: unavailable ({type(e).__name__})\n")
+
+
+def _add_contain(sub):
+    p_c = sub.add_parser(
+        "contain", help="Twin-egress containment checks (read-only)")
+    c_sub = p_c.add_subparsers(dest="contain_verb", required=True)
+    p = c_sub.add_parser(
+        "status", help="Report the egress boundary state on the PVE node "
+                       "(drop counters + violations); exit 1 on any violation "
+                       "(prometheus format always exits 0). NOTE: the D13 window "
+                       "leg (axprov0) is exempted by bridge name only, not by "
+                       "whether a window is open; a twin left on axprov0 after "
+                       "its window closed is passed silently (bounded: reaches "
+                       "only its L2 mirror peer)")
+    p.description = (
+        "Read-only. The D13 window leg (axprov0) is exempted by bridge name "
+        "only, NOT by whether a window is actually open (the node read alone "
+        "cannot tell); a twin left on axprov0 after its window closed is "
+        "passed silently (bounded: reaches only its L2 mirror peer). "
+        "SNAT/MASQUERADE is flagged only if match-all or sourced from an "
+        "engine subnet. --format prometheus always exits 0.")
+    p.add_argument("--adapter-config", default=None, help="Path to adapter.conf")
+    p.add_argument("--node", default=None, help="Override DEFAULT_NODE from adapter.conf")
+    p.add_argument("--format", choices=("human", "prometheus"), default="human",
+                   help="human summary (default) or node_exporter textfile metrics")
+    p.set_defaults(tier="contain", verb="status")
+    return p
+
+
+def cmd_contain_status(args: argparse.Namespace, *, run: Any = None) -> int:
+    """`contain status`. `run` is a test seam (remote-command callable)."""
+    from axrange.o2control.contain_status import (
+        gather_status, render_human, render_prometheus,
+    )
+
+    if run is None:
+        from axrange.platform import load_config
+        from axrange.adapter_proxmox.ssh import run_ssh
+
+        cfg = load_config(args.adapter_config)
+        if args.node:
+            cfg.default_node = args.node
+        run = lambda cmd: run_ssh(cfg, cmd, timeout_s=30)  # noqa: E731
+    st = gather_status(run)
+    out = render_prometheus(st) if args.format == "prometheus" else render_human(st)
+    sys.stdout.write(out)
+    if args.format == "prometheus":
+        return 0  # violations are in the metrics; a conditional-write wrapper must get the file
+    return 0 if st.ok else 1
 
 
 def _write_egress_line(posture: Optional[dict[str, Any]], *, indent: str) -> None:
@@ -4942,6 +5011,7 @@ _HANDLERS: dict[tuple[str, str], Any] = {
     ("te", "deploy"): cmd_deploy,
     ("te", "status"): cmd_status,
     ("te", "info"): cmd_te_info,
+    ("contain", "status"): cmd_contain_status,
     ("te", "destroy"): cmd_destroy,
     ("te", "inventory"): cmd_te_inventory,
     ("te", "scorecard"): cmd_te_scorecard,

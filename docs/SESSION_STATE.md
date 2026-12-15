@@ -49,7 +49,7 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   python3 http.server; offline signature-checked install verified. Still to build: the
   window-leg (`qm set`), the window↔arm XOR gates (+ arm-gate in the D10 path), the per-twin
   lock, and the hypervisor-side expiry. **Sign-off:** D4 & D8 signed off 2026-12-14; **D11 out of
-  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). **D2 signed off 2026-12-14** (option a, ragx-dev on-corp orchestrator). Still open: D7, D10, D12.
+  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). **D2 signed off 2026-12-14** (option a, ragx-dev on-corp orchestrator). **D12 Phase 1 built + live-validated 2026-12-15** (`axrange contain status`; Phase 2 Prometheus wiring pending a scrape-path decision). Still open for sign-off: D7, D10.
 - **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
   - te `corp-hq-trex-f513b88d` completed in 33 min.
   - tfc `tfc-corp-hq-trex-f513b88d-55e425d2` (trex-only: 4 generators, 6 lines).
@@ -76,7 +76,10 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
 
 ## Work in progress / uncommitted
 
-None. No half-edited code.
+- **D12 Phase 1 (uncommitted, gate-clean, awaiting commit approval):** new
+  `engine/src/axrange/o2control/contain_status.py` + `engine/tests/test_contain_status.py`
+  (18 tests pass), edits to `engine/src/axrange/cli/main.py` (new `contain status` verb +
+  `te info` one-liner), and the design-doc/SESSION_STATE doc updates. No half-edited code.
 
 ## Next steps (ordered)
 
@@ -96,7 +99,16 @@ None. No half-edited code.
 4. **D5 leftovers** (design §8.5, "Not done"): `firewall=1` on the C2 NIC (D7/S4); `exr`
    should read `attach-c2-leg`'s output instead of an explicit `server:`; `install-agent`
    has no teardown.
-5. **Sign-off round:** D7, D10, D12 still open (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
+5. **Sign-off round:** D7, D10 still open (design §8.2); D7←spike S4, D10←spike S6 (**S6 done, PASS**).
+   **D12 Phase 1 built + live-validated 2026-12-15:** `axrange contain status` (read-only, one SSH
+   round-trip; also summarized in `te info`) reads the `axr_contain` drop counters and flags violations
+   (non-engine-bridge twin NIC except the `axprov0` window leg; engine-bridge IPv6; **twin-source-scoped**
+   SNAT; and a missing/incomplete `axr_contain` FORWARD guard — the per-bridge `forwarding=1` sysctl is
+   NOT flagged, it's PVE's steady state). `--format prometheus` + nonzero exit on violation. Validated on
+   dev45: clean on the healthy lab; a deliberate veth/netns probe to a host IP on an engine-glob interface
+   raised the input-drop counter 0→5 and the check reported it. **Phase 2 (not built):** node_exporter
+   textfile exporter + systemd timer + `prometheus.yml` scrape job + alert rule — blocked on a scrape-path
+   decision (Prometheus is on lab-mgmt; containment data is on dev45/ragx-dev on corp — no clean path yet).
    **D2 signed off 2026-12-14** — option (a): ragx-dev stays the on-corp orchestrator, hardened as a crown jewel.
    Residual accepted (corp-side compromise of ragx-dev reaches the hypervisor). `config/adapter.conf` tightened
    0644→0600 on ragx-dev 2026-12-15 (its SSH key was already 0600).
