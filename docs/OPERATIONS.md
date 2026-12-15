@@ -174,7 +174,42 @@ curl -s -X POST :8080/api/discovery/sources/<id>/runs  -H "Authorization: Bearer
 `npm run dev` serves on `127.0.0.1:5173` and proxies `/api` to `:8080`. The
 write token is typed into the header control for the tab; it is never stored.
 
-## 6. What bites
+## 6. MCP servers (Claude Code)
+
+Two MCP servers back the adversary-emulation / detection loop from a Claude Code
+session **on ragx-dev**: `caldera` (build and drive Caldera operations) and
+`axquery-reader` (read an appliance's already-inferred entities and flows over
+axquery, to identify the activity a run produced in the capture). Both are
+User-scope (`claude mcp list`), registered in `~/.claude.json`, not in the repo —
+this section is the shared how-to; the registration itself is per-host, local.
+
+**Hard requirement: run the session on ragx-dev.** `axquery-reader` is an stdio
+server whose launch command SSH-jumps to the reader:
+
+```sh
+claude mcp add axquery-reader -s user -- \
+  ssh -J jump@10.80.72.15 fxadmin@10.255.240.40 /home/fxadmin/axquery-mcp/run-axquery-mcp.sh
+```
+
+That jump is key-only *from ragx-dev*; from a laptop it demands a TOTP per
+connection, which a stdio launch can't answer — so it only works from here. The
+wrapper on the reader owns everything else (socket routing, the axquery token via
+fxadmin NOPASSWD sudo, the offline Python venv); the reader must have
+`axquery.service` up and ragx-dev's host key trusted for the `rocky` user. The
+`caldera` server is `sudo -u axrcaldmcp /opt/axr-caldera-mcp/run.sh`.
+
+A running session loads MCP servers only at startup, so after adding one:
+restart the session (or `/mcp` → reconnect), approve it when prompted, and use
+`/mcp` to confirm it connected and to list `axquery-reader`'s 24 tools.
+
+Live realities of the reader:
+
+- It is a **release build** — dev-only tools (beacons, detectors) answer
+  "held back".
+- **Aggregating queries need an `after`/`before` window** or they 413 on the
+  ~50-day dataset.
+
+## 7. What bites
 
 Durable gotchas from real runs. Delete one when the cause is fixed.
 
