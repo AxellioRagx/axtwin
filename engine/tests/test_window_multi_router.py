@@ -201,3 +201,94 @@ def test_mirror_sources_script_proves_reachability():
     assert "Failed to fetch" in s and "Some index files failed" in s
     assert s.count("AXR_WIN_SRC_OK") == 1 and s.index("AXR_WIN_SRC_FAIL") < s.index("AXR_WIN_SRC_OK")
     assert s.startswith("set -e") and "signed-by=" in s and "base64 -d" in s
+
+
+def test_mirror_sources_script_apt_update_is_locale_pinned():
+    from axrange.adapter_proxmox.window import render_mirror_sources_script
+
+    line = next(l for l in render_mirror_sources_script("KEY").splitlines() if l.startswith("upd=$(") and "apt-get update" in l)
+    assert "LANG=C" in line and "LC_ALL=C" in line
+
+
+# ---- recorded-state close / fail-loud open / error precedence ---------------
+def _marker_of(st, op_id):
+    import json
+    return json.loads([o for o in st._ops[TWIN] if o.op_id == op_id][0].outputs_json)["window"]
+
+
+def test_open_marker_carries_leg_identity_and_closed_marker_is_clean(monkeypatch):
+    st = _twin(monkeypatch, hosts=_two_router_hosts())
+    be = _FakeWindowBackend()
+    open_window(st, TWIN, backend=be, node="n", now="2026-12-15T10:00:00Z")
+    for host, vmid in (("r1", 101), ("r2", 102)):
+        m = _marker_of(st, f"cr-{host}")
+        assert m["open"] is True and m["router_vmid"] == vmid
+        assert m["twin_token"] == twin_leg_token(TWIN, vmid)
+        assert m["win_ip"] == default_window_ip(TWIN, vmid) or m["win_ip"]
+    close_window(st, TWIN, backend=be, node="n", now="2026-12-15T11:00:00Z")
+    m = _marker_of(st, "cr-r1")
+    assert m["open"] is False and m["closed_at"] == "2026-12-15T11:00:00Z" and m["since"] is None
+
+
+@pytest.mark.parametrize("drift", ["raise", "one_router"])
+def test_close_uses_recorded_markers_when_inventory_drifts(monkeypatch, drift):
+    st = _twin(monkeypatch, hosts=_two_router_hosts())
+    be = _FakeWindowBackend()
+    open_window(st, TWIN, backend=be, node="n")
+    if drift == "raise":
+        def boom(_s, _t):
+            raise RuntimeError("inventory unreadable")
+        monkeypatch.setattr(inv_mod, "build_twin_inventory", boom)
+    else:
+        class _Inv:
+            hosts = [h for h in _two_router_hosts() if h.host_id != "r2"]
+        monkeypatch.setattr(inv_mod, "build_twin_inventory", lambda _s, _t: _Inv())
+    be.detached.clear()
+    close_window(st, TWIN, backend=be, node="n")
+    assert sorted(k["vmid"] for k in be.detached) == [101, 102]
+    assert {k["twin_token"] for k in be.detached} == {twin_leg_token(TWIN, 101), twin_leg_token(TWIN, 102)}
+    assert _marker_of(st, "cr-r1")["open"] is False and _marker_of(st, "cr-r2")["open"] is False
+    assert window_open_ground_truth(st, TWIN).open is False
+
+
+def test_open_fails_loud_on_unreadable_inventory_with_multiple_router_rows(monkeypatch):
+    st = _twin(monkeypatch, hosts=_two_router_hosts())
+
+    def boom(_s, _t):
+        raise RuntimeError("inventory unreadable")
+    monkeypatch.setattr(inv_mod, "build_twin_inventory", boom)
+    be = _FakeWindowBackend()
+    with pytest.raises(WindowError, match=TWIN):
+        open_window(st, TWIN, backend=be, node="n")
+    assert be.attached == []
+
+
+def test_unreadable_inventory_single_router_row_still_falls_back(monkeypatch):
+    import axrange.o2control.containment as cont
+
+    st = _twin(monkeypatch, hosts=_two_router_hosts(), routers=("r1",))
+
+    def boom(_s, _t):
+        raise RuntimeError("inventory unreadable")
+    monkeypatch.setattr(inv_mod, "build_twin_inventory", boom)
+    monkeypatch.setattr(cont, "_router_op_and_vmid",
+                        lambda s, t: (s.ops_for_deploy(t)[0], "h", 101))
+    rs = _resolve_window_routers(st, TWIN)
+    assert [r.vmid for r in rs] == [101] and rs[0].token == twin_leg_token(TWIN)
+
+
+def test_close_surfaces_detach_error_over_cancel_error(monkeypatch):
+    mk = window_marker(open=True, leg_iface="wpx")
+    st = _twin(monkeypatch, hosts=_two_router_hosts(), markers={"r1": mk, "r2": mk})
+    be = _FakeWindowBackend()
+
+    def bad_cancel(**kw):
+        raise RuntimeError("cancel boom")
+
+    def bad_detach(**kw):
+        raise RuntimeError("detach boom")
+
+    be.cancel_window_expiry, be.detach_window_leg = bad_cancel, bad_detach
+    with pytest.raises(RuntimeError, match="detach boom"):
+        close_window(st, TWIN, backend=be, node="n")
+    assert window_open_ground_truth(st, TWIN).open is True

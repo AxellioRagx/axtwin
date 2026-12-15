@@ -148,6 +148,18 @@ class WindowState:
         }
 
 
+def _configure_router_rows(store: Any, twin: str) -> list[tuple[str, Any]]:
+    """Every `configure-router` op row of the twin as `(router host id, row)`."""
+    from axrange.planner.opview import op_fields
+
+    out: list[tuple[str, Any]] = []
+    for op in store.ops_for_deploy(twin):
+        name, scope, _inp, _out = op_fields(op)
+        if name == "configure-router" and scope.get("host"):
+            out.append((str(scope["host"]), op))
+    return out
+
+
 def _window_markers(store: Any, twin: str) -> list[tuple[str, dict[str, Any]]]:
     """Every `window` marker recorded on the twin's `configure-router` rows, as
     `(router host id, marker)`. Under D1 a twin has PARALLEL edge routers and a
@@ -160,13 +172,10 @@ def _window_markers(store: Any, twin: str) -> list[tuple[str, dict[str, Any]]]:
     from axrange.planner.opview import op_fields
 
     out: list[tuple[str, dict[str, Any]]] = []
-    for op in store.ops_for_deploy(twin):
-        name, scope, _inp, outputs = op_fields(op)
-        if name != "configure-router" or not scope.get("host"):
-            continue
-        win = (outputs or {}).get("window")
+    for host, op in _configure_router_rows(store, twin):
+        win = (op_fields(op)[3] or {}).get("window")
         if isinstance(win, dict):
-            out.append((str(scope["host"]), win))
+            out.append((host, win))
     return out
 
 
@@ -291,20 +300,27 @@ def xor_lock(store: Any, twin: str, holder: str, *, ttl_s: float = 300.0) -> Ite
 
 
 def window_marker(*, open: bool, leg_iface: Optional[str] = None,
-                  expires_at: Optional[str] = None, now: Optional[str] = None) -> dict[str, Any]:
+                  expires_at: Optional[str] = None, now: Optional[str] = None,
+                  router_vmid: Optional[int] = None, twin_token: Optional[str] = None,
+                  win_ip: Optional[str] = None) -> dict[str, Any]:
     """The `window` dict the orchestrator merges onto the twin's
     `configure-router` row (via `StateStore.merge_op_outputs`) when it
     attaches/detaches the leg -- the operator-facing record `te info` reads.
     Closing writes `open: false` (not a delete), so the row always carries the
-    last known state rather than reverting to 'never had a window'."""
+    last known state rather than reverting to 'never had a window'. An OPEN
+    marker also records the leg's identity (`router_vmid`/`twin_token`/`win_ip`)
+    so a close can detach it from recorded state alone, without the inventory."""
     stamp = now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
+    out: dict[str, Any] = {
         "open": bool(open),
         "since": stamp if open else None,
         "closed_at": None if open else stamp,
         "leg_iface": leg_iface,
         "expires_at": expires_at,
     }
+    if open:
+        out.update({"router_vmid": router_vmid, "twin_token": twin_token, "win_ip": win_ip})
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -404,8 +420,16 @@ def _twin_routers(store: Any, twin: str) -> tuple[list[WindowRouter], Any]:
 
     try:
         inv = build_twin_inventory(store, twin)
-    except Exception:  # noqa: BLE001 -- unreadable inventory: only the singular resolve is possible
+    except Exception as e:  # noqa: BLE001 -- unreadable inventory: only the singular resolve is possible
         inv = None
+        n_rows = len(_configure_router_rows(store, twin))
+        if n_rows > 1:
+            raise WindowError(
+                f"cannot read the inventory of {twin} and it has {n_rows} configure-router rows "
+                f"({e}); refusing to guess a single-router window -- other routers' hosts would "
+                "be stranded. Retry once the inventory is readable",
+                status=503,
+            ) from e
     routers = [h for h in inv.hosts if str(h.kind or "").lower() == "router"] if inv else []
     contained = [h for h in routers if not any(n.external for n in h.nets)]
     if not contained:
@@ -416,10 +440,8 @@ def _twin_routers(store: Any, twin: str) -> tuple[list[WindowRouter], Any]:
     deploy = store.get_deploy(twin)
     plan_id = str(getattr(deploy, "plan_id", None) or twin)
     cr_by_host: dict[str, Any] = {}
-    for op in store.ops_for_deploy(twin):
-        name, scope, _i, _o = op_fields(op)
-        if name == "configure-router" and scope.get("host"):
-            cr_by_host.setdefault(str(scope["host"]), op)
+    for host_id, op in _configure_router_rows(store, twin):
+        cr_by_host.setdefault(host_id, op)
     multi = len(contained) > 1
     out: list[WindowRouter] = []
     used_ips: set[str] = set()
@@ -560,6 +582,7 @@ def open_window(
                     )
                 marker = window_marker(
                     open=True, leg_iface=res.get("win_iface"), expires_at=deadline, now=now,
+                    router_vmid=r.vmid, twin_token=r.token, win_ip=res.get("win_ip") or ip,
                 )
                 store.merge_op_outputs(twin, r.cr_row.op_id, {"window": marker})
                 done[-1] = (r, True)
@@ -770,6 +793,39 @@ def run_provisioning_window(
     )
 
 
+def _union_with_open_markers(
+    store: Any, twin: str, routers: list[WindowRouter],
+) -> tuple[list[WindowRouter], list[str]]:
+    """`routers` (inventory-derived) UNIONed with every router carrying an OPEN
+    `window` marker, keyed by `router_vmid`. A router known only from its marker
+    is rebuilt from the recorded identity, so a drifted or unreadable inventory
+    can never prevent closing a leg that state says is open. Where both exist
+    the marker's token/ip win (they are what was actually attached). Returns
+    `(routers, hosts whose open marker has no usable identity)`."""
+    by_vmid = {r.vmid: r for r in routers}
+    by_host = {r.host: r for r in routers if r.host}
+    rows = dict(_configure_router_rows(store, twin))
+    unrecoverable: list[str] = []
+    for host, w in _window_markers(store, twin):
+        if not w.get("open"):
+            continue
+        vmid, token = w.get("router_vmid"), w.get("twin_token")
+        if vmid is None or not token:
+            if host not in by_host:     # legacy marker: only the inventory can name the leg
+                unrecoverable.append(host)
+            continue
+        vmid = int(vmid)
+        cur = by_vmid.get(vmid)
+        plan_id = cur.plan_id if cur else str(
+            getattr(store.get_deploy(twin), "plan_id", None) or twin)
+        by_vmid[vmid] = WindowRouter(
+            cur.cr_row if cur else rows[host],
+            vmid, plan_id, str(token), str(w.get("win_ip") or (cur.win_ip if cur else "")),
+            host,
+        )
+    return [by_vmid[k] for k in sorted(by_vmid)], unrecoverable
+
+
 def close_window(
     store: Any, twin: str, *, backend: Any, node: str, now: Optional[str] = None,
     timeout_s: int = 60,
@@ -782,9 +838,23 @@ def close_window(
     record saying 'open' (fail closed). BEST-EFFORT-COMPLETE: every router is
     attempted even if an earlier one raises; the first error is re-raised only
     after all were tried, so a close is never left half-done."""
-    routers = _all_window_routers(store, twin)
+    derive_err: Optional[BaseException] = None
+    try:
+        routers = _all_window_routers(store, twin)
+    except Exception as e:  # noqa: BLE001 -- recorded open markers can still be closed
+        routers, derive_err = [], e
+    routers, unrecoverable = _union_with_open_markers(store, twin, routers)
+    if derive_err is not None and not routers and not unrecoverable:
+        raise derive_err
     statuses: list[str] = []
-    first_err: Optional[BaseException] = None
+    err: Optional[BaseException] = None         # a detach/marker failure: a leg may still be up
+    cancel_err: Optional[BaseException] = None  # cosmetic: the node timer stays, detach still ran
+    if unrecoverable:
+        err = WindowError(
+            f"open window marker(s) on {unrecoverable} of {twin} record no leg identity and the "
+            "inventory does not cover them; their legs cannot be detached from state",
+            status=500,
+        )
     with xor_lock(store, twin, f"window-close:{twin}"):
         cancel = getattr(backend, "cancel_window_expiry", None)
         for r in routers:
@@ -793,15 +863,17 @@ def close_window(
                     try:
                         cancel(node=node, twin_token=r.token)
                     except Exception as e:  # noqa: BLE001 -- still detach; surface after
-                        if first_err is None:
-                            first_err = e
+                        if cancel_err is None:
+                            cancel_err = e
                 statuses.append(str(backend.detach_window_leg(
                     node=node, vmid=r.vmid, twin_token=r.token, timeout_s=timeout_s,
                 )))
                 store.merge_op_outputs(twin, r.cr_row.op_id, {"window": window_marker(open=False, now=now)})
             except Exception as e:  # noqa: BLE001 -- attempt every router, then raise the first
-                if first_err is None:
-                    first_err = e
-        if first_err is not None:
-            raise first_err
+                if err is None:
+                    err = e
+        if err is not None:
+            raise err
+        if cancel_err is not None:
+            raise cancel_err
     return statuses[0] if len(set(statuses)) == 1 else ",".join(statuses)

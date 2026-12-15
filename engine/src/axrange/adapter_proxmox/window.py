@@ -329,7 +329,7 @@ if [ "$ok" != 1 ]; then
   echo "AXR_WIN_SRC_FAIL mirror unreachable ({mirror_ip})" >&2
   exit 1
 fi
-upd=$(apt-get update -o Dir::Etc::sourcelist={shlex.quote(MIRROR_SOURCES_LIST)} \\
+upd=$(LANG=C LC_ALL=C apt-get update -o Dir::Etc::sourcelist={shlex.quote(MIRROR_SOURCES_LIST)} \\
   -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 2>&1) || {{
   echo "AXR_WIN_SRC_FAIL apt-get update failed: $upd" >&2
   exit 1
