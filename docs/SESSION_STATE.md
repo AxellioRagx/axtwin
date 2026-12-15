@@ -49,7 +49,7 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
   python3 http.server; offline signature-checked install verified. Still to build: the
   window-leg (`qm set`), the window↔arm XOR gates (+ arm-gate in the D10 path), the per-twin
   lock, and the hypervisor-side expiry. **Sign-off:** D4 & D8 signed off 2026-12-14; **D11 out of
-  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). **D2 signed off 2026-12-14** (option a, ragx-dev on-corp orchestrator). **D12 Phase 1 built + live-validated 2026-12-15** (`axrange contain status`; Phase 2 Prometheus wiring pending a scrape-path decision). Still open for sign-off: D7, D10.
+  scope 2026-12-14** (dev45 mgmt stays corp-reachable by operator choice; residual accepted). **D2 signed off 2026-12-14** (option a, ragx-dev on-corp orchestrator). **D12 Phase 1 built + live-validated 2026-12-15** (`axrange contain status`; Phase 2 Prometheus wiring deferred by user decision 2026-12-15 — tackle later). Still open for sign-off: D7, D10.
 - **dev45: `corp-hq-trex` is live** (deployed 2026-12-10, from 06:07 UTC):
   - te `corp-hq-trex-f513b88d` completed in 33 min.
   - tfc `tfc-corp-hq-trex-f513b88d-55e425d2` (trex-only: 4 generators, 6 lines).
@@ -106,9 +106,10 @@ That work is in git: trafficgen T14–T17a, `dc-baseline-ad`, and twin egress co
    SNAT; and a missing/incomplete `axr_contain` FORWARD guard — the per-bridge `forwarding=1` sysctl is
    NOT flagged, it's PVE's steady state). `--format prometheus` + nonzero exit on violation. Validated on
    dev45: clean on the healthy lab; a deliberate veth/netns probe to a host IP on an engine-glob interface
-   raised the input-drop counter 0→5 and the check reported it. **Phase 2 (not built):** node_exporter
-   textfile exporter + systemd timer + `prometheus.yml` scrape job + alert rule — blocked on a scrape-path
-   decision (Prometheus is on lab-mgmt; containment data is on dev45/ragx-dev on corp — no clean path yet).
+   raised the input-drop counter 0→5 and the check reported it. **Phase 2 deferred by user decision
+   2026-12-15 — tackle later.** (Prometheus is lab-side and pulls; containment data is corp-side and
+   lab→corp is closed. Recommended path when resumed: Pushgateway on o2-host + a staleness alert — ragx-dev
+   pushes through the proxy on the already-allowed corp→lab direction. Full analysis in design §8.2 D12.)
    **D2 signed off 2026-12-14** — option (a): ragx-dev stays the on-corp orchestrator, hardened as a crown jewel.
    Residual accepted (corp-side compromise of ragx-dev reaches the hypervisor). `config/adapter.conf` tightened
    0644→0600 on ragx-dev 2026-12-15 (its SSH key was already 0600).
